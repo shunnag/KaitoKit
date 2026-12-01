@@ -63,6 +63,7 @@ enum CompressedNaming {
         .init(suffix: ".lz", formats: [.lzip], impliesTar: false, isContainerAlias: false),
         .init(suffix: ".br", formats: [.brotli], impliesTar: false, isContainerAlias: false),
         .init(suffix: ".lzfse", formats: [.lzfse], impliesTar: false, isContainerAlias: false),
+        // .lzvn は名前から除くだけ。中身は bvxn block header 付きの stream に限る。
         .init(suffix: ".lzvn", formats: [.lzfse], impliesTar: false, isContainerAlias: false),
         .init(suffix: ".sz", formats: [.snappy], impliesTar: false, isContainerAlias: false),
         .init(suffix: ".z", formats: [.compress], impliesTar: false, isContainerAlias: false),

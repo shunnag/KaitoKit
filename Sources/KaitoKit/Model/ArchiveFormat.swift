@@ -98,14 +98,17 @@ public enum ArchiveFormat: String, Sendable, CaseIterable {
     case brotli
 
     /// pbzx chunked XZ containers (the `Payload` of Apple flat packages); a cpio payload is
-    /// listed directly as `.cpio`.
+    /// listed directly as `.cpio`. A pbzx stream whose first block holds an Apple Archive
+    /// header is reported as `.appleArchive`.
     case pbzx
 
     /// Apple Archive (`.aar` / `.yaa`) containers, uncompressed (`AA01` / `YAA1`) or
     /// parallel-compressed (`pbze` LZFSE, `pbz4` LZ4, `pbzx` LZMA, `pbzz` Zlib, `pbzb` LZBitmap).
     case appleArchive = "aar"
 
-    /// LZFSE / LZVN block streams (`bvx-` / `bvx1` / `bvx2` / `bvxn` / `bvx$`).
+    /// LZFSE / LZVN block streams framed by `bvx` block headers (`bvx-` / `bvx1` / `bvx2` /
+    /// `bvxn` / `bvx$`), as written by Apple Compression. A raw LZVN stream without the
+    /// `bvxn` block header is not recognized.
     case lzfse
 
     /// Electron ASAR (`.asar`) Chromium Pickle + JSON file archives.

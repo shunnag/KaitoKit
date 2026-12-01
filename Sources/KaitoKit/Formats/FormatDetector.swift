@@ -10,10 +10,14 @@ import Foundation
 ///    MacBinary / AppleSingle / BinHex wrapper) is unwrapped one level unless
 ///    a native signature from step 3 rules it out.
 /// 3. Native markers at offset zero, in this order: ZIP, RAR, 7-Zip; the UDIF
-///    (dmg) trailer; XZ, lzip, pbzx, WIM, CFB, CHM, ARJ (main header
-///    authenticated), xar, LZ4, Zstandard (skippable frames resolved by the
-///    first regular frame), RPM, CAB, structurally plausible LHA, gzip, bzip2,
-///    UNIX compress, `!<arch>` / `!<thin>` ar, structurally valid ASCII cpio.
+///    (dmg) trailer; XZ, lzip, Apple Archive (a raw `AA01` / `YAA1` header, or
+///    a `pbze` / `pbz4` / `pbzz` / `pbzb` block stream), pbzx (reported as
+///    Apple Archive when its first block holds an archive header), LZFSE
+///    (`bvx` block magic), framed Snappy (stream identifier), WIM, CFB, CHM,
+///    ARJ (main header authenticated), xar, LZ4, Zstandard (skippable frames
+///    resolved by the first regular frame), RPM, CAB, structurally plausible
+///    LHA, gzip, bzip2, UNIX compress, `!<arch>` / `!<thin>` ar, structurally
+///    valid ASCII cpio.
 ///    LHA precedes the two-byte stream markers because its header supplies a
 ///    method and a bounded size envelope.
 /// 4. A native ZIP whose first local marker is damaged is still recognized
@@ -24,7 +28,8 @@ import Foundation
 ///    self-extractor.
 /// 6. ISO 9660 / UDF volume descriptors at sector 16, on the plain image and
 ///    on a raw-sector (BIN/CUE, .img, .mdf) image; then a raw Apple disk image
-///    (GPT / APM / bare HFS+).
+///    (GPT / APM / bare HFS+); then an Electron ASAR header (a Chromium Pickle
+///    whose JSON starts with an object holding `"files"`).
 /// 7. File-name hints follow content evidence: `.tar`, `.Z`, an empty
 ///    `.lha` / `.lzh`, LZMA_Alone (`.lzma` / `.tlz` with a plausible header),
 ///    brotli (`.br` / `.tbr` with a valid header and a trial decode).

@@ -207,6 +207,11 @@ LHA level 0 / 1 の DOS 日時も parse 単位の `DOSTimestampDecoder` を使�
 | (c) システム libarchive | dlopen/tbd リンク | 実装ゼロで多形式 | ヘッダ未提供・App Store 審査リスク、rar/7z の暗号化非対応、ランダムアクセスとエントリ生バイト名の扱いが弱い、Apple のビルド構成不明 |
 | (d) 既存 C ライブラリ同梱 | LZMA SDK(公開ドメイン)、unrar(UnRAR ライセンス)、lhasa(ISC)、libdeflate(MIT) | 成熟・高速 | XADMaster と同じ C の危険性(今回の 48 件の教訓)、ライセンス混在、"新しい安全な設計" という目的に反する |
 
+2026-12-01 の利用者の判断（[形式候補の調査](verification/2026-09-20-format-candidates.md) の裁定 7）: Apple Archive（AAR / YAA）に限り、
+閉じた C ライブラリである libAppleArchive（AppleArchive.framework）による header の解釈と並列圧縮 stream の展開を
+システムライブラリとして使ってよい。framework に渡す前の上限照合と、field の意味づけ（DAT の共有、CKS の照合）は
+KaitoKit 側で行う。
+
 判断: **(a) 純 Swift + システムライブラリ**を採用し、コーデック層を差し替え可能な設計にする(将来、性能上どうしても必要なコーデックだけ Rust/C を差し込める)。RAR はクリーンルームとし、RAR5 は RARLab technote、RAR4 は bitplane/rar-research の非公式ノートと libarchive `archive_read_support_format_rar.c` の挙動だけを形式固有の参照資料にする。RAR3 standard filter は E8 / E8E9 / Itanium / Delta / RGB / Audio、RAR5 filter は Delta / E8 / E8E9 / ARM をネイティブ実装し、custom VM は実行しない。
 
 ## 7. API 設計方針
@@ -1132,6 +1137,26 @@ XADMaster の source は KaitoKit の実装入力にしない。
 (`theunarchiver.com` および GitHub wiki mirror `mietek/theunarchiver`)から取得しており、
 source を実装入力にしていない。是正として、以後 The Unarchiver 関連の URL を取得する際は
 prose ページであることを確認し、`source-archive` を含む URL は取得しない。
+
+**Apple Archive・LZFSE・ASAR・framed Snappy の出自（2026-12-01、0.24.0）。** 4 形式は外部の AI agent が
+書いた実装（PR #98）を review で直したもので、実装入力と修正時の参照は次のとおり。GPL / LGPL の実装（XADMaster、
+The Unarchiver を含む）は開いていない。同じ PR で加えた残り 2 形式は、GPL の実装を参照元に挙げていたか出自の記録が
+無かったため出荷前に削除した（理由と再着手の条件は [検証記録](verification/2026-12-01-format-review.md)）。
+
+| 形式 | 入力 | 性質 | 独立した oracle |
+|---|---|---|---|
+| Apple Archive | macOS SDK の公開 header（AppleArchive/AADefs.h・AAByteStream.h・AAFlagSet.h）、AppleArchive.framework（§6 の裁定 7）、`aa(1)` の man page | Apple の公開 header と system framework | `/usr/bin/aa`（archive / manifest）、`/usr/bin/cksum`、AppleArchive.framework の encoder（重複除去 flag） |
+| LZFSE | Apple Compression（`COMPRESSION_LZFSE`、黒箱）。終端検出の block header 長は LZFSE 参照実装 github.com/lzfse/lzfse の `lzfse_internal.h` の定義 | system framework、BSD-3-Clause | Apple Compression の encoder、`compression_tool` |
+| Electron ASAR | @electron/asar（MIT）の README と `src/filesystem.ts`・`src/asar.ts` の書き方（link の値は root 相対）、Electron（MIT）の `shell/common/asar/archive.cc` と Chromium（BSD）の `base/json/json_reader.h`（入れ子の上限 200）、Chromium Pickle の配置 | MIT / BSD のソースと文書 | @electron/asar 4.3.4 の `asar pack` / `asar extract` |
+| framed Snappy | Google Snappy（BSD-3-Clause）の `format_description.txt` と `framing_format.txt`、RFC 3720（CRC-32C の既知値） | 公開仕様 | snzip 1.0.5（BSD-2-Clause）の `-t framing2` |
+
+> **Provenance of Apple Archive, LZFSE, ASAR and framed Snappy (2026-12-01, 0.24.0).** These readers were
+> written by an external AI agent (PR #98) and fixed after review. Inputs: Apple's public SDK headers and
+> AppleArchive.framework (ruling 7), Apple Compression as a black box plus the block-header definitions
+> of the BSD-3-Clause LZFSE reference implementation, the MIT @electron/asar and Electron sources and the
+> BSD Chromium JSON reader limit, and Google's BSD-3-Clause Snappy format documents. No GPL / LGPL source
+> was opened. The two other formats of the same PR named GPL code as their reference or had no provenance
+> record, and were removed before release (see the verification record).
 
 ## 11. 実装記録(2026-09-06〜13)
 

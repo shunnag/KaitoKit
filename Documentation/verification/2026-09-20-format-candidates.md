@@ -187,6 +187,8 @@ FLZMA2 → 7z）は case を増やさない。
 5. 開示済みの ARJ / ar002 `read_pt_len` スニペットが ARJ codec の汚染になるか。
 6. メディア抽出（SWF tier A、MIME）を範囲に入れるか。
 7. libAppleArchive（閉じた C ライブラリ内の container 解析）を §6 の許可リストに加えるか（AAR / YAA 用）。
+   **2026-12-01 に承認**（Apple Archive reader を 0.24.0 で出荷。[検証記録](2026-12-01-format-review.md)）。
+   同じ日に、lzop（質問 4 の libarchive の挙動参照を含む）と SquashFS は出自を示せない実装を外し、未着手のまま残した。
 8. design.md §8「XADMaster は性能基準のみ」と 2026-09-09 gap queue「XADMaster 実行ファイルが
    オラクル」の矛盾をどちらに寄せるか（StuffIt / xar の前例は後者）。
 

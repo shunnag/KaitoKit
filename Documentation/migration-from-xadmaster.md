@@ -628,9 +628,9 @@ XADMaster は UDF を読めません。BIN/CUE などの生 sector image（2352 
 - StuffIt の method 4/7/9〜12 と classic の暗号 flag `0x10`、StuffIt X の Iron version 1・その他の
   前処理・Root 暗号・recovery・segment・base-N transport。
 
-gzip、bzip2、xz、zstd、LZ4、LZMA (`.lzma`)、lzip (`.lz`)、brotli (`.br`)、UNIX compress (`.Z`)、pbzx（cpio でないもの）は単一 entry として扱います。
+gzip、bzip2、xz、zstd、LZ4、LZMA (`.lzma`)、lzip (`.lz`)、brotli (`.br`)、LZFSE (`.lzfse`)、framed Snappy (`.sz`)、UNIX compress (`.Z`)、pbzx（cpio でないもの）は単一 entry として扱います。
 `.tar.gz` / `.tgz`、`.tar.bz2` / `.tbz2` / `.tbz`、`.tar.xz` / `.txz`、`.tar.zst` / `.tzst`、`.tar.lz4`、
-`.tar.lzma` / `.tlz`、`.tar.lz`、`.tar.br` / `.tbr`、`.tar.Z` / `.taz` / `.tz` は展開した stream を `TarReader` へ渡し、tar entry を直接
+`.tar.lzma` / `.tlz`、`.tar.lz`、`.tar.br` / `.tbr`、`.tar.lzfse`、`.tar.sz`、`.tar.Z` / `.taz` / `.tz` は展開した stream を `TarReader` へ渡し、tar entry を直接
 列挙します。method と encryption/multi-volume の全表は README の「対応状況」を参照してください。
 追加候補の整理は [2026-09-20 の候補調査](verification/2026-09-20-format-candidates.md) を参照してください。
 
@@ -669,9 +669,9 @@ gzip、bzip2、xz、zstd、LZ4、LZMA (`.lzma`)、lzip (`.lz`)、brotli (`.br`)�
 > - StuffIt: methods 4/7/9–12 and the classic encryption flag `0x10`; StuffIt X: Iron version 1, the
 >   other preprocessors, Root-level encryption, recovery records, segments and base-N transport.
 >
-> gzip, bzip2, xz, zstd, LZ4, LZMA (`.lzma`), lzip (`.lz`), brotli (`.br`), UNIX compress (`.Z`) and non-cpio pbzx are treated as a single entry.
+> gzip, bzip2, xz, zstd, LZ4, LZMA (`.lzma`), lzip (`.lz`), brotli (`.br`), LZFSE (`.lzfse`), framed Snappy (`.sz`), UNIX compress (`.Z`) and non-cpio pbzx are treated as a single entry.
 > `.tar.gz` / `.tgz`, `.tar.bz2` / `.tbz2` / `.tbz`, `.tar.xz` / `.txz`, `.tar.zst` / `.tzst`, `.tar.lz4`,
-> `.tar.lzma` / `.tlz`, `.tar.lz`, `.tar.br` / `.tbr` and `.tar.Z` / `.taz` / `.tz` hand their expanded stream to `TarReader` and list the
+> `.tar.lzma` / `.tlz`, `.tar.lz`, `.tar.br` / `.tbr`, `.tar.lzfse`, `.tar.sz` and `.tar.Z` / `.taz` / `.tz` hand their expanded stream to `TarReader` and list the
 > tar entries directly. For the full table of methods, encryption and multi-volume support, see
 > "対応状況" (Supported formats) in the README. The candidates for further formats are collected in
 > [the 2026-09-20 survey](verification/2026-09-20-format-candidates.md).

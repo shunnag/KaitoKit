@@ -171,8 +171,9 @@ public enum FormatDetector {
             [0xfd, 0x37, 0x7a, 0x58, 0x5a, 0], [0x04, 0x22, 0x4d, 0x18], [0x02, 0x21, 0x4c, 0x18], [0x1f, 0x8b], [0x1f, 0x9d],
             [0xed, 0xab, 0xee, 0xdb], [0x4d, 0x53, 0x43, 0x46],
             LzipMember.magic, PbzxHeader.magic, WIMHeader.signature, CFBHeader.signature,
-            CHMHeader.signature, ARJHeader.identifier
-        ]
+            CHMHeader.signature, ARJHeader.identifier,
+            SquashFSReader.magic, SnappyFrameDecompressor.streamIdentifier, LZOPHeader.magic
+        ] + AppleArchiveReader.rawMagics + AppleArchiveReader.dedicatedCompressedMagics.map(\.0) + LZFSEDecompressor.blockMagics
         if nativePrefixes.contains(where: { hasPrefix(bytes, $0) }) || XarHeader.isPlausibleHeader(bytes)
             || ZstdFrameHeader.hasMagic(bytes) || isBzip2Header(bytes)
             || ArReader.isPlausibleArchive(bytes, sourceLength: source.length) { return nil }
@@ -230,7 +231,19 @@ public enum FormatDetector {
         if hasPrefix(prefix, LzipMember.magic), prefix.count > 4 {
             return .lzip
         }
-        if hasPrefix(prefix, PbzxHeader.magic) { return .pbzx }
+        if AppleArchiveReader.isRawHeader(prefix) || AppleArchiveReader.isDedicatedCompressedPrefix(prefix) {
+            return .appleArchive
+        }
+        if hasPrefix(prefix, PbzxHeader.magic) {
+            if AppleArchiveReader.isCompressedAppleArchive(source: source, prefix: prefix, limits: limits) {
+                return .appleArchive
+            }
+            return .pbzx
+        }
+        if LZFSEDecompressor.hasMagic(prefix) { return .lzfse }
+        if SquashFSReader.hasMagic(prefix) { return .squashfs }
+        if SnappyFrameDecompressor.hasMagic(prefix) { return .snappy }
+        if LZOPHeader.hasMagic(prefix) { return .lzop }
         if hasPrefix(prefix, WIMHeader.signature) { return .wim }
         if hasPrefix(prefix, CFBHeader.signature) { return .compoundFile }
         if hasPrefix(prefix, CHMHeader.signature), prefix.count >= 8, [2, 3].contains(CHMBytes.u32(prefix, 4)) { return .chm }
@@ -296,6 +309,8 @@ public enum FormatDetector {
         }
         // 生の Apple disk image: GPT / APM / bare の HFS+ volume（koly 付きは上で判定済み）。
         if try DMGReader.detect(source: source, limits: limits) { return .dmg }
+        // Electron ASAR: magic なしだが Chromium Pickle 構造 + JSON `{"files":...}` で一意に検証できる。
+        if AsarReader.detect(source: source, prefix: prefix, limits: limits) { return .asar }
 
         if let fileName {
             let pathExtension = URL(fileURLWithPath: fileName).pathExtension

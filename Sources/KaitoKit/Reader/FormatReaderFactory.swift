@@ -219,7 +219,13 @@ enum FormatReaderFactory {
             reader = try RpmReader(source: source, options: options)
         case .xar:
             reader = try XarReader(source: source, options: options)
-        case .gzip, .bzip2, .xz, .zstd, .lz4, .compress, .lzma, .lzip, .brotli, .pbzx:
+        case .appleArchive:
+            reader = try AppleArchiveReader(source: source, options: options)
+        case .asar:
+            reader = try AsarReader(source: source, options: options)
+        case .squashfs:
+            reader = try SquashFSReader(source: source, options: options)
+        case .gzip, .bzip2, .xz, .zstd, .lz4, .compress, .lzma, .lzip, .brotli, .pbzx, .lzfse, .snappy, .lzop:
             return try openCompressedContainer(detected.format, source: source, sourceURL: sourceURL,
                                                recordsTarLayout: recordsTarLayout, tarOptions: tarOptions, options: options)
         }

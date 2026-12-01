@@ -34,3 +34,15 @@
 - **制限を解除する設定**。KaitoFinder では、閲覧と編集の双方で有限の設定を既定とし、すべての出力制限を解除する UI は追加しなかった。埋め込みアプリは読取時の絶対上限と展開倍率を別々に指定できる。
 
 最終の KaitoKit と Compat の全テストは計 2,164 件の結果で失敗 0。Release の Thread Sanitizer は関連 109 件中 108 件成功、外部の大容量 XZ を使う任意試験 1 件がスキップ、診断 0 だった。Address Sanitizer は展開・容量境界の 49 件と、PPMd 最適化候補の 11 件が成功した。最終の framework は arm64 と x86_64 の両方を含む。
+
+## 追加確認（2026-12-01）Apple Archive・LZFSE・ASAR・framed Snappy
+
+0.24.0 で加える 4 形式の reader は、外部の AI agent が CI の review を経ずに main へ入れたもの（PR #98）を、静的 review の指摘に沿って直した。同じ PR の残り 2 形式は出自を示せないため出荷前に外した。経緯と試験は [検証記録](verification/2026-12-01-format-review.md)。
+
+- **信頼できない入力を渡す先**。Apple Archive の header の解釈と並列圧縮 stream の展開は AppleArchive.framework、LZFSE と Apple Archive の検出時の先頭 block は Apple Compression、ASAR の JSON は JSONSerialization に渡す。framework に渡す前に、書庫の大きさ・展開後の長さ（`maxTotalUncompressedSize` と `expansionLimit`）・header 数（`maxEntryCount` + `maxMetadataRecordCount`）・block size（framework の上限 128 MiB）を照合する。framework の展開 stream には `ReaderOptions` の復号並列数を渡し、framework から呼ばれる入力 adapter の状態は Mutex で守る。
+- **検出時の展開**。並列圧縮の Apple Archive は先頭 block だけを展開して header か調べ、stream 全体の索引は作らない。`pbzx` の先頭 block は KaitoKit の XZ decoder で `maxDictionarySize` を守って展開し、他の方式は高々 4 MiB の圧縮 byte だけを渡す。
+- **stack の深さ**。JSONSerialization は入れ子 1 段に約 1 KiB の stack を使い、512 KiB の secondary thread では約 480 段で stack overflow（SIGBUS）になることを確かめた。ASAR は解析前に入れ子を数え、Electron 自身の上限と同じ 200 段で `limitExceeded` にする。JSONSerialization は BOM の無い UTF-16 / UTF-32 も受け付け、その header では UTF-8 前提の数え方が外れて同じ overflow に至ったため（2 回目の review で再現）、NUL を含まない妥当な UTF-8 の header だけを解析する。directory の走査も反復にした。
+- **path と link**。ASAR の entry 名は空・`.`・`..`・`/`・NUL を拒否する。ASAR の symlink は root 相対の値を link の directory 相対に変換し、絶対 path・`..`・NUL を含む値は書庫ごと拒否する。Apple Archive の PAT は先頭の `/` を除き、`..` や NUL を含む名前と root の外を指す symlink は Extractor が展開時に拒否する（試験で確認）。
+- **計算量**。framed Snappy の copy は出力配列の slice を自身へ append して copy ごとに出力全体を複製していた。展開後の長さで一度確保した出力へ copy の長さに比例する手間で書くようにした。stream 全体の chunk 数は `maxMetadataRecordCount` で数えず、入力長と entry の上限・展開予算で止める。
+- **検証**。Apple Archive の CKS は POSIX cksum（`/usr/bin/cksum` と一致）、SH2 は SHA-256、ASAR は file 全体の SHA-256、framed Snappy は chunk ごとの masked CRC-32C を照合する。LZFSE は `bvx$` の後に入力が残れば（2 本目の stream を含む）`malformed`。
+- **変異試験**。`Scripts/fuzz/mutate.py` に 4 形式の payload locator を加え、CI の ASan/UBSan smoke の seed に含めた。手元では新しい seed 5 個から作った 300 個の変異を debug build の `kaito sha` に通し、crash と hang は無かった。

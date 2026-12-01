@@ -51,9 +51,12 @@
   concatenated stream は一つの entry として連結した出力を返します。
 - lzip の version 0（2008 年以前の lzip 0.x）は `unsupportedMethod` です。空 member は単独 file のときだけ受理します。
 - tar の旧 GNU sparse（typeflag `S`、header 内の sparse 表と拡張 block）は展開できます。star の `SCHILY.filetype=sparse`、Solaris の `SUN.holesdata` は `unsupportedMethod` です。GNU sparse の major.minor が 1.0 以外の 1.x も同様です。[検証記録](verification/2026-09-22-small-method-gaps.md)。
-- pbzx は展開結果の先頭が cpio magic でなければ単一 stream として公開します。chunk の展開後サイズの合計を open 時に確定し、`maxEntrySize` と chunk 数の上限（`maxMetadataRecordCount`）を適用します。
+- pbzx は展開結果の先頭が cpio magic でなければ単一 stream として公開します。chunk の展開後サイズの合計を open 時に確定し、`maxEntrySize` と chunk 数の上限（`maxMetadataRecordCount`）を適用します。先頭 chunk の展開結果が Apple Archive の header なら Apple Archive として開きます。辞書が `maxDictionarySize` を超えて先頭 chunk を調べられないときは pbzx のままです。
+- Apple Archive は AEA（暗号化）と `pbze` / `pbz4` / `pbzx` / `pbzz` / `pbzb` 以外の圧縮 stream を開きません。`pbze` / `pbz4` / `pbzz` / `pbzb` の block size が 0 なら `malformed`、128 MiB を超えれば `unsupportedMethod`、`maxDictionarySize`（16 MiB 未満なら 16 MiB）を超えれば `limitExceeded` です。`pbzx` の block size が 0 か 128 MiB を超えるときは単一 stream の pbzx として扱います。archive でない payload を同じ形式で圧縮した stream は Apple Archive として扱わず、`pbzx` 以外は `unsupportedFormat` になります。xattr・ACL・BSD flags・作成日時などは復元せず、xattr と ACL は `hasExtendedAttributes` / `hasACL` の印だけを公開します。DAT の無い file は同じ hard link / clone / 同一内容の cluster の DAT を共有し、共有先が無く SIZ が 0 より大きい file（`aa manifest` の出力など）は一覧のみで読み取りは `unsupportedMethod` です。この entry の `uncompressedSize` は nil で、SIZ は `formatSpecific["declaredSize"]` に出し、出力の上限には数えません。
+- Electron ASAR の `unpacked` の file は外部の `.asar.unpacked` にあるため一覧のみで、読み取りは `unsupportedMethod` です。symbolic link の値（archive root からの相対 path）は link の directory からの相対 path に変換し、絶対 path・`..`・NUL を含む値は書庫ごと `malformed` にします。`\` は区切りとして扱わないため、Windows で作った書庫の link は名前として残ります。header は NUL を含まない UTF-8 の JSON に限り（UTF-16 / UTF-32 は `malformed`）、64 MiB まで、JSON の入れ子は Electron 自身と同じ 200 段までです。`integrity.blocks` は照合せず、file 全体の SHA-256 だけを検証します。
+- LZFSE は `bvx` の block header を持つ stream だけを対象とし、生の LZVN は識別しません。`bvx1` block の長さは参照実装の header 定義から求めますが、現行の encoder は `bvx1` を書かないため実物では未検証です。
 - brotli は名前のない Data / ByteSource からは識別しません。checksum が無いため、破損した stream が error なく別の出力になることがあります。RFC 9841 の shared brotli framing（署名 `91 0A 42 52`）は brotli として識別せず `unsupportedFormat` になります。framing の無い shared dictionary 依存の stream は RFC 7932 と byte 上区別できないため識別できず、辞書の参照が先頭 64 KiB の試し復号に掛かれば `unsupportedFormat`、それより後ろなら読み取り中に `malformed`（または別の出力）になります。
-- gzip/bzip2/xz/brotli/`.Z` の出力サイズは読み終えるまで不明です。modern API では `nil`、compat API では
+- gzip/bzip2/xz/brotli/LZFSE/framed Snappy/`.Z` の出力サイズは読み終えるまで不明です。modern API では `nil`、compat API では
   `entryHasSize == false` / `Int64.max` になります。
 - 圧縮 tar の判定には URL の拡張子 hint を使います。filename を持たない Data/任意 `ByteSource` は
   単一 file stream として開きます。
@@ -137,14 +140,36 @@
 >   major.minor other than 1.0 in the 1.x family.
 > - pbzx exposes a single stream unless the expanded bytes start with a cpio magic. The sum of the
 >   chunks' unpacked sizes is fixed at open and checked against `maxEntrySize`; the chunk count is
->   bounded by `maxMetadataRecordCount`.
+>   bounded by `maxMetadataRecordCount`. When the first chunk expands to an Apple Archive header, the file
+>   opens as an Apple Archive; when the dictionary exceeds `maxDictionarySize` and the first chunk cannot be
+>   inspected, it stays pbzx.
+> - Apple Archive does not open AEA (encrypted) archives or compressed streams other than `pbze` / `pbz4` /
+>   `pbzx` / `pbzz` / `pbzb`. For `pbze` / `pbz4` / `pbzz` / `pbzb`, a block size of 0 is `malformed`, one above
+>   128 MiB is `unsupportedMethod`, and one above `maxDictionarySize` (at least 16 MiB) is `limitExceeded`; a `pbzx`
+>   stream with a block size of 0 or above 128 MiB is treated as a plain pbzx stream. A non-archive payload
+>   compressed in the same container is not treated as Apple Archive (`unsupportedFormat` except for
+>   `pbzx`). Extended attributes, ACLs, BSD flags and creation times are not restored; extended attributes
+>   and ACLs are flagged by `hasExtendedAttributes` / `hasACL`. A file without DAT shares the DAT of its
+>   hard-link, clone or same-content cluster; one without any such DAT and with SIZ above zero (for example
+>   an `aa manifest`) is listed but reads as `unsupportedMethod`; its `uncompressedSize` is nil, SIZ is published as
+>   `formatSpecific["declaredSize"]`, and it is not counted against the output limits.
+> - Electron ASAR `unpacked` files live in the external `.asar.unpacked` directory, so they are listed but
+>   read as `unsupportedMethod`. Symbolic-link values (relative to the archive root) are converted to paths
+>   relative to the link's directory; an absolute value or one with `..` or NUL makes the archive
+>   `malformed`. `\` is not a separator, so links in Windows-built archives stay literal names. Headers must be
+>   UTF-8 JSON without NUL bytes (UTF-16 / UTF-32 is `malformed`) and are limited to 64 MiB and JSON nesting to
+>   200 levels, as in Electron itself. `integrity.blocks` are not
+>   checked; the whole-file SHA-256 is.
+> - LZFSE covers only streams with `bvx` block headers; raw LZVN is not identified. The length of a `bvx1`
+>   block follows the reference header definition but is unverified on real data because current
+>   encoders do not write `bvx1`.
 > - brotli is never identified from an unnamed `Data` / `ByteSource`. Because the format has no checksum, a
 >   corrupted stream may decode to different output without an error. The RFC 9841 shared brotli framing
 >   (signature `91 0A 42 52`) is not identified as brotli and yields `unsupportedFormat`. A stream that depends
 >   on a shared dictionary without framing is byte-compatible with RFC 7932 and cannot be told apart: it yields
 >   `unsupportedFormat` when the dictionary reference falls inside the 64 KiB trial decode, and `malformed`
 >   (or different output) during the read otherwise.
-> - The output size of gzip, bzip2, xz, brotli and `.Z` is unknown until the read completes. The modern API
+> - The output size of gzip, bzip2, xz, brotli, LZFSE, framed Snappy and `.Z` is unknown until the read completes. The modern API
 >   reports `nil`; the compat API reports `entryHasSize == false` and `Int64.max`.
 > - Compressed tar detection uses the extension hint of the URL. A `Data` or custom `ByteSource`
 >   with no filename is opened as a single-file stream.

@@ -71,6 +71,23 @@ final class SevenZipFolderPrefetcher: @unchecked Sendable {
         }
     }
 
+    /// 葉が復号中だけ持つ予約。`release()` 以後は何も保持しない。
+    private final class ReservationHold: @unchecked Sendable {
+        private let lock = NSLock()
+        private var reservations: Reservations?
+        init(_ reservations: Reservations) { self.reservations = reservations }
+
+        func release() {
+            let released = lock.withLock {
+                let current = reservations
+                reservations = nil
+                return current
+            }
+            // 予約の deinit（予算への返却）は hold の lock の外で行う。
+            withExtendedLifetime(released) {}
+        }
+    }
+
     private final class BatchState {
         let batch: Batch
         var remainingFolders: Set<Int>
@@ -140,8 +157,12 @@ final class SevenZipFolderPrefetcher: @unchecked Sendable {
         let group = self.group
         condition.unlock()
 
+        // 葉は復号中だけ予約を持つ（放棄された batch の復号器と出力も予算に数える）。結果を batch の状態へ
+        // 渡したら、消費側が受け取る前に手放す。Dispatch が葉の closure を解放する時刻に予算の返却を
+        // 左右させない（closure の capture に予約を残すと、consumer が stream を解放した直後にはまだ返らない）。
+        let hold = ReservationHold(reservations)
         let ticket = LeafDecodePool.shared.submit(group: group) { [self] in
-            defer { withExtendedLifetime(reservations) {} }
+            defer { hold.release() }
             guard !isDropped(id) else { return }
             let decoded = Self.decode(batch, isDropped: { [self] in isDropped(id) })
             condition.lock()
@@ -154,6 +175,7 @@ final class SevenZipFolderPrefetcher: @unchecked Sendable {
                     inFlight -= 1
                 }
             }
+            hold.release()
             condition.broadcast()
             condition.unlock()
         }

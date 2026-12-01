@@ -16,7 +16,7 @@
 | Apple Disk Image / `.dmg` `.img` | UDIF（koly + blkx: zero-fill / raw / zlib / bzip2 / lzfse / lzma(xz) の chunk、直近 4 chunk の cache）と生の HFS+ image（GPT / Apple Partition Map / bare volume）。HFS Plus / HFSX の catalog（file、directory、symlink、hard link は indirect node の本文、resource fork は `name/..namedfork/rsrc`）、extents overflow、更新日時、permissions、type / creator。decmpfs（zlib / LZVN / LZFSE / stored、type 1 は raw、type 9 は `0xCC` + raw）。type 3 / 4 / 7 / 8 / 9 は 7-Zip 26.03 でも展開して原本と照合済み。UDIF に包まれた ISO 9660 / UDF はその reader へ | なし | ADC（UDCO）chunk と APFS は `unsupportedMethod`。decmpfs（UF_COMPRESSED）は type 1 / 3 / 4 / 7 / 8 / 9 / 10 / 11 / 12（stored / zlib / LZVN / LZFSE、inline xattr または resource fork の 64 KiB chunk）を読める。type 5 / 13 / 14・未知の type・fork 格納の属性は一覧のみ。複数 volume は最初の HFS+ だけ。app 配布 DMG の `/Applications` への絶対 symlink は extractor の方針で作らない |
 | UDF / `.udf` `.iso` `.img` | ECMA-167 / OSTA UDF 1.02〜2.60、block 512〜4096、type 1 / sparable（sparing table）/ virtual（VAT、1.50 形式と 2.x 形式）/ metadata partition（mirror へ fallback）、FE / EFE、inline data、複数 entry の ICB（strategy 4。strategy 4096 の indirect entry は仕様どおり実装したが macOS の driver が拒むため未検証）、symlink（path component 列と hdiutil の生 path）、`*UDF Macintosh Resource Fork` named stream を `..namedfork/rsrc` として公開 | なし | 単一 volume。tag checksum / CRC / 位置を検証 |
 | ar / .deb | BSD 長名、SysV/GNU 文字列表、stored | なし | symbol table を公開、長名表 `//` のみ非公開、thin archive は明示的に拒否 |
-| cpio | bin（両 byte order）、odc、newc、crc、hpbin、hpodc、stored。`.cpgz` / `.cpio.<codec>`（gz / bz2 / xz / zst / lz4 / lzma / lz / br / Z）と pbzx の Payload は展開後に CpioReader で列挙 | なし | 連結書庫、symlink、宣言サイズどおりの hard link |
+| cpio | bin（両 byte order）、odc、newc、crc、hpbin、hpodc、stored。`.cpgz` / `.cpio.<codec>`（gz / bz2 / xz / zst / lz4 / lzma / lz / br / lzfse / sz / Z）と pbzx の Payload は展開後に CpioReader で列挙 | なし | 連結書庫、symlink、宣言サイズどおりの hard link |
 | xar / .pkg | TOC XML（部分集合 pull parser）、zlib / bzip2 / lzma / xz / stored の heap、入れ子ディレクトリ、symlink、hard link、`<name enctype="base64">`、macOS flat package | なし | なし。TOC checksum と `<extracted-checksum>` を検証、`<subdoc>` 内の `<file>` は entry にしない |
 | CAB | CFHEADER / CFFOLDER / CFFILE / CFDATA、None / MSZIP / LZX（15〜21 bit の辞書、CFDATA をまたぐ履歴）、予約領域、UTF-8 名 (attribs 0x80)、上限付き PE / Mach-O SFX prefix | なし | 多分割フラグがあっても手元の cabinet の file は読み、実際にまたぐ file だけ拒否。Quantum は一覧のみ |
 | RPM | lead / signature header / main header、classic cpio と stripped `07070X`（rpm ≥ 4.12 の 4 GB 超 file、rpm 6 の既定）の entry を直接公開、gzip / bzip2 / xz / lzma / zstd / stored payload | なし | stripped の名前・サイズ・mode は header tags から復元。hard link は非 ghost の最大 index に本文、他は 0 byte。ghost は省略。codec は payload の magic で決定 |
@@ -28,10 +28,14 @@
 | LZ4 frame | `.lz4` / `.tar.lz4`、独立／連続block、stored block、header/block/contentのXXH32、宣言サイズ、legacy 8 MiB block | なし | 連結・skippable frame対応。外部辞書は非対応。legacyにはchecksum・宣言サイズがない |
 | UNIX compress (`.Z`) | LZW、9〜16 bit、block mode | なし | なし |
 | LZMA_Alone (`.lzma` / `.tlz`) | 13 byte header + raw LZMA。magic が無いため拡張子・properties・辞書サイズ・range coder 先頭 byte がすべて揃ったときだけ受理し、判定は最後に回す | なし | なし |
-| pbzx | `pbzx` + chunk size、chunk ごとの展開後サイズ / 格納長、XZ stream または生の chunk（macOS `pkgbuild --compression latest` の Payload、OTA）。展開結果が cpio なら cpio として列挙し、そうでなければ単一 stream | なし | なし。chunk ごとの宣言サイズを検証 |
+| pbzx | `pbzx` + chunk size、chunk ごとの展開後サイズ / 格納長、XZ stream または生の chunk（macOS `pkgbuild --compression latest` の Payload、OTA）。展開結果が cpio なら cpio として列挙し、そうでなければ単一 stream。先頭 chunk の展開結果が Apple Archive の header なら Apple Archive として開く | なし | なし。chunk ごとの宣言サイズを検証 |
 | lzip (`.lz` / `.tar.lz`) | `LZIP` + version 1 + 辞書サイズ 1 byte + LZMA-302eos（lc=3/lp=0/pb=2、end marker）+ CRC-32 / data size / member size の trailer。末尾の member size を辿って索引を作り、展開後サイズを open 時に確定 | なし | multimember 対応。member ごとに CRC-32・data size・LZMA stream の消費長を検証。末尾の余分な byte は `malformed` |
 | brotli (`.br` / `.tar.br` / `.tbr`) | RFC 7932 の stream（Apple Compression `COMPRESSION_BROTLI` で復号）。RFC 9841 の large window header（WBITS 10〜62）を解釈し、window を `maxDictionarySize` と照合。magic・サイズ・checksum が無いため、`.br` / `.tbr` の名前と有効な header、先頭 64 KiB の試し復号がそろったときだけ受理し、判定は最後に回す | なし | なし。単一 stream で、END 後の余分な byte は `malformed` |
-| 圧縮 tar | `.tgz` / `.tar.gz`、`.tbz` / `.tbz2` / `.tar.bz2`、`.tar.lzma` / `.tlz`、`.txz` / `.tar.xz`、`.tar.zst` / `.tzst`、`.tar.lz4`、`.tar.lz`（`.tlz` は署名で LZMA_Alone / lzip を判別）、`.tar.br` / `.tbr`、`.taz` / `.tz` / `.tar.Z` を展開後に TarReader で列挙 | なし | なし |
+| LZFSE (`.lzfse` / `.lzvn` / `.tar.lzfse`) | Apple Compression の `bvx-` / `bvx1` / `bvx2` / `bvxn` / `bvx$` block 列（`COMPRESSION_LZFSE` で復号）。`bvx` の block header を持たない生の LZVN は対象外 | なし | なし。単一 stream で、`bvx$` の後の byte（2 本目の stream を含む）は `malformed` |
+| framed Snappy (`.sz` / `.tar.sz`) | Google の framing format（stream identifier、圧縮 / 非圧縮 data chunk、padding と予約済みの読み飛ばせる chunk）と raw Snappy。各 data chunk の masked CRC-32C を検証。予約済みの読み飛ばせない chunk（0x02〜0x7F）は `unsupportedMethod` | なし | 連結した stream（途中の stream identifier）に対応。chunk は展開後 65,536 byte まで |
+| Apple Archive (`.aar` / `.yaa`) | `AA01` / `YAA1` header 列（AppleArchive.framework で header を解析）、並列圧縮の `pbze` / `pbz4` / `pbzx` / `pbzz` / `pbzb`（block size 128 MiB まで、random access で展開）。file・directory・symlink、更新日時・permissions、SH2（SHA-256）と CKS（POSIX cksum）の検証。DAT の無い file は同じ hard link / clone / 同一内容 cluster の DAT を共有し、共有先の無い `aa manifest` の file は一覧のみ | なし（AEA は非対応） | なし。xattr・ACL は `hasExtendedAttributes` / `hasACL` の印だけで復元しない |
+| Electron ASAR (`.asar`) | Chromium Pickle の header と JSON の木、連続する非圧縮 data。file の SHA-256（`integrity.hash`）を検証、executable bit、symbolic link（root 相対の値を link の directory からの相対 path に変換）。`unpacked` の file は一覧のみ（`unsupportedMethod`） | なし | なし。header は UTF-8・64 MiB・JSON の入れ子は 200 段まで |
+| 圧縮 tar | `.tgz` / `.tar.gz`、`.tbz` / `.tbz2` / `.tar.bz2`、`.tar.lzma` / `.tlz`、`.txz` / `.tar.xz`、`.tar.zst` / `.tzst`、`.tar.lz4`、`.tar.lz`（`.tlz` は署名で LZMA_Alone / lzip を判別）、`.tar.br` / `.tbr`、`.tar.lzfse`、`.tar.sz`、`.taz` / `.tz` / `.tar.Z` を展開後に TarReader で列挙 | なし | なし |
 | ZIP / ZIP64 | stored (0)、Shrink (1、連続する部分クリア後も未使用 code を再利用)、Reduce (2〜5)、Implode (6)、Deflate (8)、Deflate64 (9)、BZip2 (12)、LZMA (14)、Zstandard (20/93)、XZ (95)、PPMd (98)、中央 directory、SFX。Finder / ditto の `__MACOSX/._name` AppleDouble sidecar は既定で resource fork に統合（`ReaderOptions.appleDoublePolicy`） | ZipCrypto、WinZip AES-128/192/256 (AE-1/AE-2) | `.zip.001` のバイト分割、`.z01`…`.zip` / `.zx01`…`.zipx` の split ZIP（ZIP64・100 巻以上）対応。最終巻・途中巻から URL open |
 | 7z | Copy、LZMA1、LZMA2、PPMd7 var.H、Deflate、Deflate64、BZip2、Zstandard（7-Zip ZS / NanaZip / libarchive の coder 04F71101）、Delta、Swap2/Swap4、BCJ (x86/ARM/ARMT/ARM64/PPC/SPARC/IA-64/RISC-V)、BCJ2、coder 連鎖 (byte を消費する coder が他 coder の出力を入力にする folder)、solid folder、上限付き Mach-O/PE SFX prefix | 7zAES-256、data/header encryption | `.001` 分割巻（7-Zip `-v`）、solid/block split 対応 |
 | RAR 1.3 / 1.4 | `RE~^` container、stored、Unpack15（raw UnpVer 2）の adaptive Huffman + LZ77、main / file flag の solid、16-bit rolling checksum、packed archive comment・stored file comment、`RSFX` marker と MZ 画像サイズを検証した SFX | 旧暗号（ASCII password） | URL-backed old `.r00`（Data からの継続巻は非対応） |
@@ -107,7 +111,7 @@
 >   only the `//` long-name table is hidden; a thin archive is explicitly rejected.
 > - **cpio**: bin (both byte orders), odc, newc, crc, hpbin, hpodc, stored. Concatenated archives,
 >   symbolic links, and hard links keeping their declared size. `.cpgz` / `.cpio.<codec>` (gz / bz2 /
->   xz / zst / lz4 / lzma / lz / br / Z) and pbzx payloads are expanded and listed with CpioReader.
+>   xz / zst / lz4 / lzma / lz / br / lzfse / sz / Z) and pbzx payloads are expanded and listed with CpioReader.
 > - **xar / .pkg**: TOC XML through a subset pull parser; a zlib, bzip2, lzma, xz or stored heap;
 >   nested directories; symbolic links; hard links; `<name enctype="base64">`; the macOS flat
 >   package. No multi-volume. The TOC checksum and `<extracted-checksum>` are verified, and a
@@ -142,6 +146,7 @@
 > - **pbzx**: `pbzx` + chunk size, then per chunk an unpacked size, a stored length and an XZ stream or
 >   raw bytes (the `Payload` of macOS `pkgbuild --compression latest` packages and OTA updates). A cpio
 >   result is listed as cpio; anything else is a single stream. Every chunk's declared size is verified.
+>   When the first chunk expands to an Apple Archive header, the file opens as an Apple Archive.
 > - **lzip (`.lz` / `.tar.lz`)**: `LZIP`, version 1, one coded dictionary-size byte, an LZMA-302eos stream
 >   (lc=3 / lp=0 / pb=2, end marker) and a trailer of CRC-32, data size and member size. The member sizes
 >   are walked backwards to index the file, so the expanded size is known at open. Multimember files are
@@ -152,9 +157,28 @@
 >   against `maxDictionarySize`. The format has no magic, size or checksum, so it is accepted only when a
 >   `.br` / `.tbr` name, a valid header and a trial decode of the first 64 KiB all agree, and detection is
 >   left until last. One stream only; bytes after the end are `malformed`.
+> - **LZFSE (`.lzfse` / `.lzvn` / `.tar.lzfse`)**: Apple Compression's `bvx-` / `bvx1` / `bvx2` / `bvxn` /
+>   `bvx$` block streams, decoded with `COMPRESSION_LZFSE`. Raw LZVN without the `bvx` block header is not
+>   covered. One stream only; bytes after `bvx$` (including a second stream) are `malformed`.
+> - **framed Snappy (`.sz` / `.tar.sz`)**: Google's framing format (stream identifier, compressed and
+>   uncompressed data chunks, padding and reserved skippable chunks) around raw Snappy. Every data chunk's
+>   masked CRC-32C is verified; reserved unskippable chunks (0x02–0x7F) are `unsupportedMethod`.
+>   Concatenated streams are supported; a chunk expands to at most 65,536 bytes.
+> - **Apple Archive (`.aar` / `.yaa`)**: `AA01` / `YAA1` header streams (headers decoded by
+>   AppleArchive.framework) and the parallel-compressed `pbze` / `pbz4` / `pbzx` / `pbzz` / `pbzb` streams
+>   (block size up to 128 MiB, read with random access). Files, directories and symbolic links with
+>   modification times and permissions; SH2 (SHA-256) and CKS (POSIX cksum) are verified. A file without DAT
+>   shares the DAT of its hard-link, clone or same-content cluster; files of an `aa manifest` without any
+>   DAT are listed only. Extended attributes and ACLs are only flagged (`hasExtendedAttributes` /
+>   `hasACL`), not restored. AEA (encrypted) archives are not supported.
+> - **Electron ASAR (`.asar`)**: the Chromium Pickle header, the JSON tree and the contiguous stored data.
+>   File SHA-256 values (`integrity.hash`) are verified, the executable bit is kept, and symbolic links
+>   (stored relative to the archive root) are converted to paths relative to the link's directory.
+>   `unpacked` files are listed only (`unsupportedMethod`). Headers must be UTF-8 and are limited to 64 MiB
+>   and JSON nesting to 200 levels.
 > - **Compressed tar**: `.tgz` / `.tar.gz`, `.tbz` / `.tbz2` / `.tar.bz2`, `.tar.lzma` / `.tlz`, `.txz` / `.tar.xz` and
 >   `.tar.zst` / `.tzst`, `.tar.lz4`, `.tar.lz` (`.tlz` is resolved to LZMA_Alone or lzip by signature),
->   `.tar.br` / `.tbr` and `.taz` / `.tz` / `.tar.Z` are expanded and then listed with TarReader.
+>   `.tar.br` / `.tbr`, `.tar.lzfse`, `.tar.sz` and `.taz` / `.tz` / `.tar.Z` are expanded and then listed with TarReader.
 > - **ZIP / ZIP64**: stored (0), Shrink (1), Reduce (2-5), Implode (6), Deflate (8), Deflate64 (9), BZip2 (12), LZMA (14),
 >   Zstandard (20/93), XZ (95), PPMd (98), the central directory, SFX, `.zip.001` byte splits and split ZIP sets (`.z01`…`.zip`, `.zx01`…`.zipx`)
 >   are supported, including ZIP64 and more than 99 segments. Open the last or a numbered segment by URL.

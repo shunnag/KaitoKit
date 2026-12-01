@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import random
 import struct
 import zlib
@@ -772,6 +773,104 @@ def dmg_payload_ranges(data: bytes) -> list[tuple[int, int]]:
     return ranges
 
 
+def snappy_payload_ranges(data: bytes) -> list[tuple[int, int]]:
+    """Locate the data of framed Snappy chunks 0x00 / 0x01 after their masked CRC (framing_format.txt)."""
+    if not data.startswith(b"\xff\x06\x00\x00sNaPpY"):
+        return []
+    ranges = []
+    cursor = 0
+    while cursor + 4 <= len(data) and len(ranges) < MAX_LOCATOR_RECORDS:
+        kind = data[cursor]
+        end = cursor + 4 + int.from_bytes(data[cursor + 1:cursor + 4], "little")
+        if end > len(data):
+            break
+        if kind in (0x00, 0x01) and end > cursor + 8:
+            ranges.append((cursor + 8, end))
+        cursor = end
+    return ranges
+
+
+def lzfse_payload_ranges(data: bytes) -> list[tuple[int, int]]:
+    """Locate the block payloads of an LZFSE stream through its bvx block headers (lzfse_internal.h, BSD-3-Clause)."""
+    ranges = []
+    cursor = 0
+    while cursor + 4 <= len(data) and len(ranges) < MAX_LOCATOR_RECORDS:
+        magic = data[cursor:cursor + 4]
+        if magic == b"bvx-" and cursor + 8 <= len(data):
+            start = cursor + 8
+            end = start + struct.unpack_from("<I", data, cursor + 4)[0]
+        elif magic == b"bvxn" and cursor + 12 <= len(data):
+            start = cursor + 12
+            end = start + struct.unpack_from("<I", data, cursor + 8)[0]
+        elif magic == b"bvx1" and cursor + 28 <= len(data):
+            literal, lmd = struct.unpack_from("<II", data, cursor + 20)
+            start = cursor + 772
+            end = start + literal + lmd
+        elif magic == b"bvx2" and cursor + 32 <= len(data):
+            fields0, fields1, fields2 = struct.unpack_from("<QQQ", data, cursor + 8)
+            start = cursor + (fields2 & 0xFFFFFFFF)
+            end = start + ((fields0 >> 20) & 0xFFFFF) + ((fields1 >> 40) & 0xFFFFF)
+        else:
+            break
+        if end > len(data) or start < cursor + 4:
+            break
+        if end > start:
+            ranges.append((start, end))
+        cursor = end
+    return ranges
+
+
+def apple_archive_payload_ranges(data: bytes) -> list[tuple[int, int]]:
+    """Locate the compressed blocks of a pbze / pbz4 / pbzx / pbzz / pbzb stream (big-endian block sizes)."""
+    if len(data) < 12 or data[:3] != b"pbz" or data[3:4] not in (b"e", b"4", b"x", b"z", b"b"):
+        return []
+    ranges = []
+    cursor = 12
+    while cursor + 16 <= len(data) and len(ranges) < MAX_LOCATOR_RECORDS:
+        raw, packed = struct.unpack_from(">QQ", data, cursor)
+        cursor += 16
+        end = cursor + packed
+        if packed == 0 or end > len(data):
+            break
+        if packed != raw:
+            ranges.append((cursor, end))
+        cursor = end
+    return ranges
+
+
+def asar_payload_ranges(data: bytes) -> list[tuple[int, int]]:
+    """Locate the stored file bodies of an Electron ASAR archive (Chromium Pickle header + JSON tree)."""
+    if len(data) < 16 or struct.unpack_from("<I", data, 0)[0] != 4:
+        return []
+    header_size, _, json_size = struct.unpack_from("<III", data, 4)
+    if 16 + json_size > len(data):
+        return []
+    try:
+        stack = [json.loads(data[16:16 + json_size])]
+    except (ValueError, RecursionError):
+        return []
+    base = 8 + header_size
+    ranges = []
+    while stack and len(ranges) < MAX_LOCATOR_RECORDS:
+        node = stack.pop()
+        if not isinstance(node, dict):
+            continue
+        files = node.get("files")
+        if isinstance(files, dict):
+            stack.extend(files.values())
+            continue
+        size = node.get("size")
+        if node.get("unpacked") or not isinstance(size, int) or size <= 0:
+            continue
+        try:
+            start = base + int(node.get("offset"))
+        except (TypeError, ValueError):
+            continue
+        if 0 <= start and start + size <= len(data):
+            ranges.append((start, start + size))
+    return ranges
+
+
 def compressed_payload_ranges(data: bytes) -> list[tuple[int, int]]:
     return (
         zip_payload_ranges(data)
@@ -784,6 +883,10 @@ def compressed_payload_ranges(data: bytes) -> list[tuple[int, int]]:
         + chm_payload_ranges(data)
         + arj_payload_ranges(data)
         + dmg_payload_ranges(data)
+        + snappy_payload_ranges(data)
+        + lzfse_payload_ranges(data)
+        + apple_archive_payload_ranges(data)
+        + asar_payload_ranges(data)
     )
 
 

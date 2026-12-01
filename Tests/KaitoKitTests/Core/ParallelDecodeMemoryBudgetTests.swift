@@ -151,6 +151,37 @@ final class ParallelDecodeMemoryBudgetTests: XCTestCase {
         }
     }
 
+    /// 葉を実行した Dispatch の worker が、結果を渡した後も closure を手放さずに止まっている間に消費側が
+    /// stream を解放しても、予算はその時点で戻る（macOS 26 の CI で起きた順序を hook で固定する）。
+    func testPrefetchedBatchBudgetDoesNotWaitForTheWorkerToReleaseItsClosure() throws {
+        let budget = ParallelDecodeMemoryBudget(capacity: 2)
+        let parked = DispatchSemaphore(value: 0), resume = DispatchSemaphore(value: 0)
+        defer { resume.signal() }
+        try LeafDecodePool.$testingAfterWorkerJob.withValue({
+            parked.signal()
+            _ = resume.wait(timeout: .now() + 10)
+        }) {
+            try withBudget(budget) {
+                let prefetcher = SevenZipFolderPrefetcher(workers: 2, memoryBudget: 2)
+                let batch = try SevenZipFolderPrefetcher.Batch(units: [
+                    .init(folderIndex: 0, entryIndex: 0, outputSize: 1, expectedCRC32: nil,
+                          folderCRC32: nil, scratchBytes: 0) {
+                        try CopyDecompressor(source: DataByteSource(Data([7])), offset: 0, compressedSize: 1)
+                    }
+                ])
+                XCTAssertTrue(prefetcher.submit(batch))
+                // 葉は worker で実行され、結果を渡した後で止まる（take より先に待つので inline にならない）。
+                XCTAssertEqual(parked.wait(timeout: .now() + 10), .success)
+                var stream = try XCTUnwrap(prefetcher.take(folder: 0)) as SevenZipFolderPrefetcher.FolderDecompressor?
+                prefetcher.reset()
+                XCTAssertEqual(budget.availableBytes, 0)
+                XCTAssertEqual(try readAll(XCTUnwrap(stream)), Data([7]))
+                stream = nil
+                XCTAssertEqual(budget.availableBytes, 2)
+            }
+        }
+    }
+
     func testAbandonedDecoderKeepsGrantUntilItsLastWorkerExits() throws {
         let budget = ParallelDecodeMemoryBudget(capacity: 6)
         let entered = DispatchSemaphore(value: 0), resume = DispatchSemaphore(value: 0)

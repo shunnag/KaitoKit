@@ -5,6 +5,9 @@ import Foundation
 final class LeafDecodePool: @unchecked Sendable {
     static let shared = LeafDecodePool(capacity: CPUTopology.current.activeLogicalCPUs)
     @TaskLocal static var testingSubmission: (@Sendable () -> Void)?
+    /// Test hook: Dispatch の worker が葉の body を終えた後、body（とその capture）を手放す前に呼ぶ。
+    /// worker がそこで止まる順序（消費側が先に進む）を再現する。
+    @TaskLocal static var testingAfterWorkerJob: (@Sendable () -> Void)?
 
     final class Group: Sendable {}
     /// claim と body の所有権は pool の lock が守る。実行先を一度だけ選び、保持領域を渡す。
@@ -13,8 +16,9 @@ final class LeafDecodePool: @unchecked Sendable {
         fileprivate let group: Group
         fileprivate var state = State.unclaimed
         fileprivate var body: (@Sendable () -> Void)?
-        fileprivate init(group: Group, body: @escaping @Sendable () -> Void) {
-            self.group = group; self.body = body
+        fileprivate let afterWorkerJob: (@Sendable () -> Void)?
+        fileprivate init(group: Group, afterWorkerJob: (@Sendable () -> Void)?, body: @escaping @Sendable () -> Void) {
+            self.group = group; self.afterWorkerJob = afterWorkerJob; self.body = body
         }
     }
 
@@ -43,7 +47,7 @@ final class LeafDecodePool: @unchecked Sendable {
     func submit(group: Group, _ body: @escaping @Sendable () -> Void) -> Ticket {
         Self.testingSubmission?()
         let budget = ParallelDecodeMemoryBudget.active
-        let job = Ticket(group: group) {
+        let job = Ticket(group: group, afterWorkerJob: Self.testingAfterWorkerJob) {
             // Inline execution may be claimed from a different task's budget scope.
             ParallelDecodeMemoryBudget.$active.withValue(budget, operation: body)
         }
@@ -109,6 +113,7 @@ final class LeafDecodePool: @unchecked Sendable {
         executor { [self] in
             let body = lock.withLock { claim(job, as: .claimedByWorker) }
             body?()
+            if body != nil, let hook = job.afterWorkerJob { withExtendedLifetime(body) { hook() } }
             // inline 済みでも Dispatch の枠はここで返す。pending 除去では running を変えない。
             let next: Ticket? = lock.withLock {
                 if !pending.isEmpty { return pending.removeFirst() }

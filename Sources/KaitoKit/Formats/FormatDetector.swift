@@ -10,10 +10,17 @@ import Foundation
 ///    MacBinary / AppleSingle / BinHex wrapper) is unwrapped one level unless
 ///    a native signature from step 3 rules it out.
 /// 3. Native markers at offset zero, in this order: ZIP, RAR, 7-Zip; the UDIF
-///    (dmg) trailer; XZ, lzip, pbzx, WIM, CFB, CHM, ARJ (main header
-///    authenticated), xar, LZ4, Zstandard (skippable frames resolved by the
-///    first regular frame), RPM, CAB, structurally plausible LHA, gzip, bzip2,
-///    UNIX compress, `!<arch>` / `!<thin>` ar, structurally valid ASCII cpio.
+///    (dmg) trailer; XZ, lzip, Apple Archive (a raw `AA01` / `YAA1` header whose
+///    first field key is plausible, or a `pbze` / `pbz4` / `pbzx` / `pbzz` /
+///    `pbzb` block stream whose first block decodes to such a header; only that
+///    first block is decoded; a `pbze` / `pbz4` / `pbzz` / `pbzb` header with a
+///    block size of 0 or above 128 MiB is also reported so that the reader can
+///    reject it), pbzx (any other `pbzx` stream), LZFSE (`bvx`
+///    block magic), framed Snappy (stream identifier), WIM, CFB, CHM,
+///    ARJ (main header authenticated), xar, LZ4, Zstandard (skippable frames
+///    resolved by the first regular frame), RPM, CAB, structurally plausible
+///    LHA, gzip, bzip2, UNIX compress, `!<arch>` / `!<thin>` ar, structurally
+///    valid ASCII cpio.
 ///    LHA precedes the two-byte stream markers because its header supplies a
 ///    method and a bounded size envelope.
 /// 4. A native ZIP whose first local marker is damaged is still recognized
@@ -24,7 +31,8 @@ import Foundation
 ///    self-extractor.
 /// 6. ISO 9660 / UDF volume descriptors at sector 16, on the plain image and
 ///    on a raw-sector (BIN/CUE, .img, .mdf) image; then a raw Apple disk image
-///    (GPT / APM / bare HFS+).
+///    (GPT / APM / bare HFS+); then an Electron ASAR header (a Chromium Pickle
+///    whose JSON starts with an object holding `"files"`).
 /// 7. File-name hints follow content evidence: `.tar`, `.Z`, an empty
 ///    `.lha` / `.lzh`, LZMA_Alone (`.lzma` / `.tlz` with a plausible header),
 ///    brotli (`.br` / `.tbr` with a valid header and a trial decode).
@@ -172,7 +180,7 @@ public enum FormatDetector {
             [0xed, 0xab, 0xee, 0xdb], [0x4d, 0x53, 0x43, 0x46],
             LzipMember.magic, PbzxHeader.magic, WIMHeader.signature, CFBHeader.signature,
             CHMHeader.signature, ARJHeader.identifier,
-            SquashFSReader.magic, SnappyFrameDecompressor.streamIdentifier, LZOPHeader.magic
+            SnappyFrameDecompressor.streamIdentifier
         ] + AppleArchiveReader.rawMagics + AppleArchiveReader.dedicatedCompressedMagics.map(\.0) + LZFSEDecompressor.blockMagics
         if nativePrefixes.contains(where: { hasPrefix(bytes, $0) }) || XarHeader.isPlausibleHeader(bytes)
             || ZstdFrameHeader.hasMagic(bytes) || isBzip2Header(bytes)
@@ -231,19 +239,29 @@ public enum FormatDetector {
         if hasPrefix(prefix, LzipMember.magic), prefix.count > 4 {
             return .lzip
         }
-        if AppleArchiveReader.isRawHeader(prefix) || AppleArchiveReader.isDedicatedCompressedPrefix(prefix) {
+        if AppleArchiveReader.isPlausibleRawArchive(prefix, sourceLength: source.length) {
+            return .appleArchive
+        }
+        // 並列圧縮 stream は先頭 block だけを展開して Apple Archive の header か調べる。pbzx は flat package の
+        // Payload（cpio）などにも使われるので、header でなければ従来どおり単一 stream の pbzx。他の 4 方式で
+        // header でなければ Apple Archive として扱わない。判断できないときは magic に従う。
+        if AppleArchiveReader.compressedStreamName(prefix) != nil {
+            let isPbzx = hasPrefix(prefix, PbzxHeader.magic)
+            switch AppleArchiveReader.probeCompressedStream(source: source, prefix: prefix, limits: limits) {
+            case .archive: return .appleArchive
+            case .notArchive: if isPbzx { return .pbzx }
+            case .undecided: return isPbzx ? .pbzx : .appleArchive
+            }
+        } else if AppleArchiveReader.hasDedicatedCompressedMagic(prefix) {
+            // pbze / pbz4 / pbzz / pbzb で block size が 0 か 128 MiB 超。reader が malformed /
+            // unsupportedMethod を返す。pbzx は従来どおり単一 stream の pbzx として扱う。
             return .appleArchive
         }
         if hasPrefix(prefix, PbzxHeader.magic) {
-            if AppleArchiveReader.isCompressedAppleArchive(source: source, prefix: prefix, limits: limits) {
-                return .appleArchive
-            }
             return .pbzx
         }
         if LZFSEDecompressor.hasMagic(prefix) { return .lzfse }
-        if SquashFSReader.hasMagic(prefix) { return .squashfs }
         if SnappyFrameDecompressor.hasMagic(prefix) { return .snappy }
-        if LZOPHeader.hasMagic(prefix) { return .lzop }
         if hasPrefix(prefix, WIMHeader.signature) { return .wim }
         if hasPrefix(prefix, CFBHeader.signature) { return .compoundFile }
         if hasPrefix(prefix, CHMHeader.signature), prefix.count >= 8, [2, 3].contains(CHMBytes.u32(prefix, 4)) { return .chm }

@@ -1,3 +1,4 @@
+import Compression
 import CryptoKit
 import CoreFoundation
 import Foundation
@@ -429,6 +430,59 @@ final class CLISmokeTests: XCTestCase {
             XCTAssertEqual(listing.split(separator: "\n").count, 1, name)
             XCTAssertTrue(listing.contains("\t\(method)\tplain\t"), "\(name): \(listing)")
         }
+    }
+
+    /// 2026-12-01 に加えた形式の `detect` 名と `list` の method 名。LZFSE は Apple Compression、
+    /// Apple Archive は /usr/bin/aa で試験の中で作る。
+    func testDetectAndListNameTheFormatsAddedOn20261201() throws {
+        let temp = try TarTestSupport.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: temp) }
+        var inputs: [(url: URL, detected: String, method: String)] = []
+        for (fixture, name, detected, method) in [
+            ("snappy/text.sz.b64", "text.sz", "snappy", "Snappy"),
+            ("asar/app.asar.b64", "app.asar", "asar", "ASAR (stored)"),
+        ] {
+            let text = try String(contentsOf: TestFixtures.url(fixture), encoding: .utf8)
+            let url = temp.appendingPathComponent(name)
+            try XCTUnwrap(Data(base64Encoded: text, options: .ignoreUnknownCharacters)).write(to: url)
+            inputs.append((url, detected, method))
+        }
+
+        let payload = Data(String(repeating: "KaitoKit LZFSE CLI\n", count: 64).utf8)
+        let lzfseURL = temp.appendingPathComponent("notes.txt.lzfse")
+        try XCTUnwrap(Self.lzfse(payload)).write(to: lzfseURL)
+        inputs.append((lzfseURL, "lzfse", "LZFSE"))
+
+        let source = temp.appendingPathComponent("aa-src", isDirectory: true)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try payload.write(to: source.appendingPathComponent("a.txt"))
+        let aarURL = temp.appendingPathComponent("tree.aar")
+        let aa = Process()
+        aa.executableURL = URL(fileURLWithPath: "/usr/bin/aa")
+        aa.arguments = ["archive", "-d", source.path, "-o", aarURL.path, "-a", "lzfse"]
+        try aa.run()
+        aa.waitUntilExit()
+        XCTAssertEqual(aa.terminationStatus, 0)
+        inputs.append((aarURL, "aar", "Apple Archive (LZFSE)"))
+
+        for (url, detected, method) in inputs {
+            let name = url.lastPathComponent
+            XCTAssertEqual(try KaitoCLI.run(["detect", url.path]).trimmingCharacters(in: .whitespacesAndNewlines), detected, name)
+            let listing = try KaitoCLI.run(["list", url.path])
+            XCTAssertTrue(listing.contains("\t\(method)\tplain\t"), "\(name): \(listing)")
+        }
+    }
+
+    private static func lzfse(_ data: Data) -> Data? {
+        var output = [UInt8](repeating: 0, count: data.count + 4_096)
+        let count = data.withUnsafeBytes { input in
+            compression_encode_buffer(
+                &output, output.count,
+                input.bindMemory(to: UInt8.self).baseAddress!, data.count,
+                nil, COMPRESSION_LZFSE
+            )
+        }
+        return count == 0 ? nil : Data(output[..<count])
     }
 
     /// UDF 専用 image は `udf`、hybrid は `iso` と検出し、どちらも UDF の木を `UDF (stored)` で一覧する。

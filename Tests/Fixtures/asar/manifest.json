@@ -1,0 +1,93 @@
+{
+  "writer": "@electron/asar v4.3.4 (asar pack)",
+  "reader": "@electron/asar v4.3.4 (asar extract)",
+  "fixtures": [
+    {
+      "file": "app.asar.b64",
+      "size": 76475,
+      "sha256": "0736df1457718c0d882809acaaaa312079c56eebb8fe5a59913050103fb82dff",
+      "command": "asar pack app app.asar --unpack '*.node'",
+      "unpacked": [
+        "native/addon.node"
+      ],
+      "files": {
+        "bin/run.sh": {
+          "size": 21,
+          "sha256": "42bd03881ce9d56ad35821b82de334df67161545a6b370adc4aad6ce6116eeed",
+          "executable": true
+        },
+        "data/blob.bin": {
+          "size": 70000,
+          "sha256": "2cb0932fbf84f1e6e8ed7fafdb604ddb4f3b0a59e16d065ba3e7f5199f26294a",
+          "executable": false
+        },
+        "index.js": {
+          "size": 35,
+          "sha256": "2c61faed1dc047caca4c937b8b9364cec50f4fd8048be86d770b76e93c689e16",
+          "executable": false
+        },
+        "lib/empty.txt": {
+          "size": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "executable": false
+        },
+        "lib/util.js": {
+          "size": 3723,
+          "sha256": "1316fb632ec74d3147cfdf09b10fec4c458ba73ee8aed5d0187fc276a7a4daef",
+          "executable": false
+        },
+        "native/addon.node": {
+          "size": 1024,
+          "sha256": "785b0751fc2c53dc14a4ce3d800e69ef9ce1009eb327ccf458afe09c242c26c9",
+          "executable": false
+        },
+        "node_modules/foo/bin/foo.js": {
+          "size": 24,
+          "sha256": "50475615fedd41c592f8c65e58b30865072e10c38e00fa8beb27364cff797f1c",
+          "executable": false
+        },
+        "node_modules/foo/package.json": {
+          "size": 34,
+          "sha256": "a970a0494f88a9b2783f843a24c41d6471f5738635628dedaf4e69d9f42a12fb",
+          "executable": false
+        },
+        "package.json": {
+          "size": 66,
+          "sha256": "408d294689453b52e8bdc3523d76a789db7f9d0fd7cace09da110f4ddaff9597",
+          "executable": false
+        }
+      },
+      "headerLinks": {
+        "alias.js": "index.js",
+        "lib/foo-dir": "node_modules/foo",
+        "lib/up.js": "index.js",
+        "node_modules/.bin/foo": "node_modules/foo/bin/foo.js"
+      },
+      "extractedLinks": {
+        "alias.js": "index.js",
+        "lib/foo-dir": "../node_modules/foo",
+        "lib/up.js": "../index.js",
+        "node_modules/.bin/foo": "../foo/bin/foo.js"
+      },
+      "sourceLinks": {
+        "alias.js": "index.js",
+        "node_modules/.bin/foo": "../foo/bin/foo.js",
+        "lib/up.js": "../index.js",
+        "lib/foo-dir": "../node_modules/foo"
+      }
+    },
+    {
+      "file": "root-link.asar.b64",
+      "size": 306,
+      "sha256": "f79cac9fed9f2e2544a3e80d2af5767c05391603a295bcf6661bb80fe93aa4db",
+      "command": "asar pack rooted root-link.asar",
+      "headerLinks": {
+        "lib/root": ""
+      },
+      "sourceLinks": {
+        "lib/root": ".."
+      },
+      "asarExtractExitCode": 1
+    }
+  ]
+}

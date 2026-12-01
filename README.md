@@ -1,6 +1,6 @@
 # KaitoKit (解凍Kit)
 
-KaitoKit は macOS 向けの純 Swift 書庫読み取りライブラリです。書庫の検出・列挙・ストリーミング読み取り・安全な展開を一つの API で扱えます。tar、ZIP、7z、RAR などの書庫と、LZ4・LZMA（`.lzma` / `.tlz`）などの圧縮形式に対応します。書き込みには姉妹ライブラリ [GyoshukuKit](https://github.com/shunnag/GyoshukuKit) を組み合わせてください。
+KaitoKit は macOS 向けの純 Swift 書庫読み取りライブラリです。書庫の検出・列挙・ストリーミング読み取り・安全な展開を一つの API で扱えます。tar、ZIP、7z、RAR、Apple Archive、Electron ASAR などの書庫と、LZ4・LZMA（`.lzma` / `.tlz`）・LZFSE・framed Snappy などの圧縮形式に対応します。書き込みには姉妹ライブラリ [GyoshukuKit](https://github.com/shunnag/GyoshukuKit) を組み合わせてください。
 
 ## 動作要件
 
@@ -13,21 +13,21 @@ KaitoKit は macOS 向けの純 Swift 書庫読み取りライブラリです。
 > **KaitoKit (解凍Kit)**
 >
 > A pure-Swift archive reader for macOS: detect, list, stream and extract archives through one API.
-> Supports tar, ZIP, 7z, RAR and more, including LZ4 and LZMA (`.lzma` / `.tlz`). Pair it with GyoshukuKit for writing.
+> Supports tar, ZIP, 7z, RAR, Apple Archive, Electron ASAR and more, including LZ4, LZMA (`.lzma` / `.tlz`), LZFSE and framed Snappy. Pair it with GyoshukuKit for writing.
 > Runs on macOS 26+ (Apple Silicon and Intel); building requires Xcode 27 / Swift 6.4+.
 > Uses only OS-bundled libraries. MIT licensed; no XADMaster or The Unarchiver code is incorporated.
 > The [full format matrix](Documentation/formats.md) and the linked guides include English summaries.
 
 ## SwiftPM
 
-現行リリースは **0.23.0** です（[変更履歴](CHANGELOG.md)）。`Package.swift` に依存を追加します。
-次の指定は 0.23.x の更新を受け取ります。
+現行リリースは **0.24.0** です（[変更履歴](CHANGELOG.md)）。`Package.swift` に依存を追加します。
+次の指定は 0.24.x の更新を受け取ります。
 
 ```swift
 dependencies: [
     .package(
         url: "https://github.com/shunnag/KaitoKit.git",
-        .upToNextMinor(from: "0.23.0")
+        .upToNextMinor(from: "0.24.0")
     )
 ],
 targets: [
@@ -131,7 +131,9 @@ print(encrypted.entries.count)
 | LHA / LZH（`.lha` / `.lzh`） | 主要な圧縮方式、自己解凍書庫 | なし |
 | StuffIt classic / StuffIt 5（`.sit` / `.sea`） | data / resource fork、classic の分割書庫 | classic 改変 DES（条件あり）、StuffIt 5 RC4 |
 | StuffIt X（`.sitx`） | data / resource fork、JPEG の復元 | AES / Blowfish / DES / RC4、暗号化 catalog |
-| gzip / bzip2 / xz / zstd / LZ4 / LZMA / lzip / brotli / `.Z` / pbzx（`.gz` / `.bz2` / `.xz` など） | 単一ファイルと圧縮 tar / cpio | なし |
+| gzip / bzip2 / xz / zstd / LZ4 / LZMA / lzip / brotli / LZFSE / framed Snappy / `.Z` / pbzx（`.gz` / `.bz2` / `.xz` / `.lzfse` / `.sz` など） | 単一ファイルと圧縮 tar / cpio | なし |
+| Apple Archive（`.aar` / `.yaa`） | 非圧縮・並列圧縮（LZFSE / LZ4 / LZMA / Zlib / LZBitmap）の書庫、hard link・clone の重複除去 | なし（AEA の暗号化書庫は非対応） |
+| Electron ASAR（`.asar`） | ファイル一覧・展開・SHA-256 検証、symbolic link（`.asar.unpacked` の本体は一覧のみ） | なし |
 | ISO 9660 / UDF・BIN/CUE（`.iso` / `.udf` / `.bin` / `.cue` など） | 通常・生 sector image、BIN/CUE の data track | なし |
 | MacBinary / AppleSingle / BinHex（`.bin` / `.as` / `.hqx`） | data / resource fork、名前・日時 | なし（StuffIt の本文は形式側で処理） |
 | Windows Imaging（`.wim` / `.swm`） | 複数 image のファイル一覧・展開（分割に制限あり） | なし |

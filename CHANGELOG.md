@@ -4,6 +4,14 @@
 [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に、
 バージョニングは [Semantic Versioning](https://semver.org/lang/ja/) に従う。
 
+## [0.24.0] - 2026-12-01
+
+- Apple Archive（`.aar` / `.yaa`）を読めるようにした。非圧縮の `AA01` / `YAA1` と並列圧縮の `pbze` / `pbz4` / `pbzx` / `pbzz` / `pbzb`（block size 128 MiB まで）に対応し、header の解釈と展開は AppleArchive.framework に任せる。SH2 と CKS（POSIX cksum）を照合し、DAT の無い file は同じ hard link / clone / 同一内容の cluster の中身を共有する。共有先の無い file（`aa manifest` など）は一覧のみ。xattr・ACL は印だけで復元しない。CKS は zlib の CRC-32 ではないため `ArchiveEntry.crc32` には出さない。これまで `.pbzx` として単一 stream で開いていた入力のうち、先頭 block が Apple Archive の header である `aa archive -a lzma` などの書庫は `.appleArchive` として報告する。
+- LZFSE（`.lzfse` / `.tar.lzfse` / `.cpio.lzfse`）と framed Snappy（`.sz` / `.tar.sz` / `.cpio.sz`）の単一 stream を読めるようにした。LZFSE は Apple Compression で復号し、終端の後の入力を `malformed` にする。Snappy は chunk ごとの masked CRC-32C を照合する。どちらも展開後サイズは読み終えるまで不明。
+- Electron ASAR（`.asar`）を読めるようにした。file の SHA-256 を照合し、root 相対の symlink を link の directory からの相対 path に変換する。`.asar.unpacked` にある file は一覧のみ。header は NUL を含まない UTF-8 の JSON で 64 MiB まで、JSON の入れ子は 200 段まで。
+- 公開 enum `ArchiveFormat` に `.appleArchive`（raw value `aar`）、`.lzfse`、`.asar`、`.snappy` を追加した。網羅的な `switch` を書いている利用側は case の追加が必要。
+- 新形式の出自と review の経緯は [検証記録](Documentation/verification/2026-12-01-format-review.md) と design.md §10 に記録した。
+
 ## [0.23.0] - 2026-11-28
 
 - 読み取り時に、項目ごと・書庫全体の絶対上限に加え、入力サイズに応じた展開上限 `ArchiveExpansionLimit` を設定できるようにした。展開先ボリュームの空き容量と単一ファイル上限を調べ、書き込み中も空き容量を確保できる。

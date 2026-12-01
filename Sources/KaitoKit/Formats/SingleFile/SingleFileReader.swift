@@ -32,7 +32,6 @@ final class SingleFileReader: FormatReader {
 
         var storedName = Self.fallbackName(fallbackFileName, format: format)
         var modificationDate: Date? = nil
-        var posixPermissions: UInt16? = nil
         var uncompressedSize: UInt64?
         switch format {
         case .gzip:
@@ -84,14 +83,6 @@ final class SingleFileReader: FormatReader {
         case .snappy:
             try SnappyFrameDecompressor.validateHeader(source: source)
 
-        case .lzop:
-            let header = try LZOPHeader.parse(source: source, limits: options.limits)
-            if let originalName = header.originalName {
-                storedName = StoredName(bytes: originalName, declaredEncoding: nil)
-            }
-            modificationDate = header.modificationDate
-            posixPermissions = header.mode
-
         default:
             throw KaitoError.unsupportedFormat
         }
@@ -125,7 +116,7 @@ final class SingleFileReader: FormatReader {
             uncompressedSize: uncompressedSize,
             compressedSize: source.length,
             modificationDate: modificationDate,
-            posixPermissions: posixPermissions,
+            posixPermissions: nil,
             isEncrypted: false,
             solidGroup: -1,
             crc32: nil,
@@ -226,15 +217,13 @@ final class SingleFileReader: FormatReader {
             return try LZFSEDecompressor(source: source)
         case .snappy:
             return try SnappyFrameDecompressor(source: source, limits: limits)
-        case .lzop:
-            return try LZOPDecompressor(source: source, limits: limits)
         default:
             throw KaitoError.unsupportedFormat
         }
     }
 
     static let supportedFormats: Set<ArchiveFormat> = [
-        .gzip, .bzip2, .xz, .zstd, .lz4, .compress, .lzma, .lzip, .brotli, .pbzx, .lzfse, .snappy, .lzop
+        .gzip, .bzip2, .xz, .zstd, .lz4, .compress, .lzma, .lzip, .brotli, .pbzx, .lzfse, .snappy
     ]
 
     private struct StoredName {
@@ -319,7 +308,6 @@ final class SingleFileReader: FormatReader {
         case .pbzx: "XZ (pbzx)"
         case .lzfse: "LZFSE"
         case .snappy: "Snappy"
-        case .lzop: "LZO1X (lzop)"
         default: format.rawValue
         }
     }

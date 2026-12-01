@@ -4,6 +4,9 @@ import Foundation
 /// Apple Compression (`COMPRESSION_LZFSE`) に委ねる LZFSE / LZVN block stream の streaming decoder。
 /// LZFSE stream は `bvx-`（無圧縮）・`bvx1`（非圧縮表）・`bvx2`（圧縮表）・`bvxn`（LZVN）・`bvx$`（終端）の
 /// 4 byte block magic 列で構成される。単一 stream で、END の後に入力が残れば `malformed`。
+///
+/// Apple の decoder は `bvx$` の後の入力も消費済みとして END を返すため、END の後で block header
+/// だけを辿って stream の終わりを求め、入力の終わりと照合する（`streamEnd`）。
 final class LZFSEDecompressor: Decompressor {
     static let chunkSize = 256 * 1_024
 
@@ -31,6 +34,9 @@ final class LZFSEDecompressor: Decompressor {
     }
 
     private var input: ChunkedSourceInput
+    private let source: any ByteSource
+    private let startOffset: UInt64
+    private let endOffset: UInt64
     private let endsWithEndMarker: Bool
     private var stream = compression_stream(
         dst_ptr: UnsafeMutablePointer<UInt8>(bitPattern: 1)!,
@@ -51,6 +57,9 @@ final class LZFSEDecompressor: Decompressor {
         try Self.validateHeader(source: source, offset: offset)
         let trailer = try readByteRange(source: source, offset: Checked.sub(end, 4), count: 4)
         self.endsWithEndMarker = trailer == Self.endMarker
+        self.source = source
+        self.startOffset = offset
+        self.endOffset = end
         self.input = ChunkedSourceInput(
             source: source, offset: offset, endOffset: end, chunkSize: Self.chunkSize
         )
@@ -111,8 +120,8 @@ final class LZFSEDecompressor: Decompressor {
 
             switch status {
             case COMPRESSION_STATUS_END:
-                let consumedEnd = try input.consumedSourceOffset
-                guard consumedEnd == input.endOffset, endsWithEndMarker else {
+                let streamEnd = try Self.streamEnd(source: source, offset: startOffset, endOffset: endOffset)
+                guard streamEnd == endOffset else {
                     throw KaitoError.malformed("LZFSE stream has trailing bytes")
                 }
                 finished = true
@@ -135,5 +144,63 @@ final class LZFSEDecompressor: Decompressor {
             }
         }
         return totalProduced
+    }
+    private static let uncompressedMagic: [UInt8] = [0x62, 0x76, 0x78, 0x2D] // bvx-
+    private static let compressedV1Magic: [UInt8] = [0x62, 0x76, 0x78, 0x31] // bvx1
+    private static let compressedV2Magic: [UInt8] = [0x62, 0x76, 0x78, 0x32] // bvx2
+    private static let lzvnMagic: [UInt8] = [0x62, 0x76, 0x78, 0x6E] // bvxn
+    /// `lzfse_compressed_block_header_v1` の大きさ（uint32 × 7、int32、uint16 × 4、int32、uint16 × 3、
+    /// uint16 の頻度表 20 + 20 + 64 + 256 個 = 770 byte を 4 byte 境界に揃えた値）。
+    private static let compressedV1HeaderSize: UInt64 = 772
+
+    /// `offset` から `bvx$` までの block 列を header だけで辿り、`bvx$` の直後の offset を返す。
+    /// block の長さは LZFSE 参照実装（github.com/lzfse/lzfse、BSD-3-Clause）の lzfse_internal.h の
+    /// block header 定義による。値はすべて little-endian。
+    /// - `bvx$`: 4 byte
+    /// - `bvx-`: 8 byte（magic・n_raw_bytes）+ n_raw_bytes
+    /// - `bvxn`: 12 byte（magic・n_raw_bytes・n_payload_bytes）+ n_payload_bytes
+    /// - `bvx1`: 772 byte + n_literal_payload_bytes（offset 20）+ n_lmd_payload_bytes（offset 24）
+    /// - `bvx2`: header_size（packed_fields[2] の下位 32 bit）+ n_literal_payload_bytes
+    ///   （packed_fields[0] の bit 20...39）+ n_lmd_payload_bytes（packed_fields[1] の bit 40...59）。
+    ///   packed_fields は offset 8 から 3 個の 64 bit 値。
+    static func streamEnd(source: any ByteSource, offset: UInt64, endOffset: UInt64) throws -> UInt64 {
+        var cursor = offset
+        var blocks = 0
+        while true {
+            try checkCancellation(every: blocks)
+            blocks &+= 1
+            func header(_ count: Int) throws -> [UInt8] {
+                guard try Checked.add(cursor, UInt64(count)) <= endOffset else { throw KaitoError.truncated }
+                return try readByteRange(source: source, offset: cursor, count: count)
+            }
+            let magic = try header(4)
+            let size: UInt64
+            switch magic {
+            case endMarker:
+                return try Checked.add(cursor, 4)
+            case uncompressedMagic:
+                let bytes = try header(8)
+                size = 8 + UInt64(LittleEndian.uint32(bytes, at: 4))
+            case lzvnMagic:
+                let bytes = try header(12)
+                size = 12 + UInt64(LittleEndian.uint32(bytes, at: 8))
+            case compressedV1Magic:
+                let bytes = try header(28)
+                size = compressedV1HeaderSize
+                    + UInt64(LittleEndian.uint32(bytes, at: 20))
+                    + UInt64(LittleEndian.uint32(bytes, at: 24))
+            case compressedV2Magic:
+                let bytes = try header(32)
+                let fields0 = LittleEndian.uint64(bytes, at: 8)
+                let fields1 = LittleEndian.uint64(bytes, at: 16)
+                let fields2 = LittleEndian.uint64(bytes, at: 24)
+                let headerSize = fields2 & 0xFFFF_FFFF
+                guard headerSize >= 32 else { throw KaitoError.malformed("LZFSE block header size is invalid") }
+                size = headerSize + ((fields0 >> 20) & 0xF_FFFF) + ((fields1 >> 40) & 0xF_FFFF)
+            default:
+                throw KaitoError.malformed("LZFSE block magic is invalid")
+            }
+            cursor = try Checked.add(cursor, size)
+        }
     }
 }

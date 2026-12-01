@@ -116,4 +116,42 @@ final class LZFSETests: XCTestCase {
             guard case KaitoError.truncated = error else { return XCTFail("Expected truncated, got \(error)") }
         }
     }
+    /// end-of-stream (`bvx$`) の後の入力は、末尾が `bvx$` でも受け付けない（連結した 2 本目の stream も）。
+    /// 終端が入力 chunk（256 KiB）の境界の前にある場合と後にある場合の両方を確かめる。
+    func testRejectsDataAfterEndOfStreamMarker() throws {
+        var generator = SystemRandomNumberGenerator()
+        let small = try compressLZFSE(Data("first stream\n".utf8))
+        let second = try compressLZFSE(Data("second stream\n".utf8))
+        let large = try compressLZFSE(Data((0..<300_000).map { _ in UInt8.random(in: 0...255, using: &generator) }))
+        XCTAssertGreaterThan(large.count, LZFSEDecompressor.chunkSize)
+        let endMarker = Data("bvx$".utf8)
+        let cases: [(String, Data)] = [
+            ("small + small stream", small + second),
+            ("small + junk + bvx$", small + Data([1, 2, 3, 4]) + endMarker),
+            ("small + bvx$", small + endMarker),
+            ("large + small stream", large + second),
+            ("large + junk + bvx$", large + Data([1, 2, 3, 4]) + endMarker),
+            ("small + large stream", small + large),
+        ]
+        for (label, data) in cases {
+            XCTAssertThrowsError(try decodeAll(data), label) { error in
+                guard case KaitoError.malformed = error else { return XCTFail("\(label): \(error)") }
+            }
+        }
+        XCTAssertEqual(try decodeAll(small), Data("first stream\n".utf8))
+        XCTAssertEqual(try decodeAll(large).count, 300_000)
+    }
+
+    private func decodeAll(_ data: Data) throws -> Data {
+        let decoder = try LZFSEDecompressor(source: DataByteSource(data: data))
+        var output = Data()
+        var buffer = [UInt8](repeating: 0, count: 65_536)
+        while true {
+            let count = try buffer.withUnsafeMutableBytes { try decoder.read(into: $0) }
+            if count == 0 { break }
+            output.append(Data(buffer[..<count]))
+        }
+        XCTAssertTrue(decoder.isFinished)
+        return output
+    }
 }

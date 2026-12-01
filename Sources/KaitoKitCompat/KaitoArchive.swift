@@ -339,6 +339,12 @@ public final class KaitoArchive {
         case .lzip: "Lzip"
         case .brotli: "Brotli"
         case .pbzx: "pbzx"
+        case .appleArchive: "Apple Archive"
+        case .lzfse: "LZFSE"
+        case .asar: "ASAR"
+        case .squashfs: "SquashFS"
+        case .snappy: "Snappy"
+        case .lzop: "LZOP"
         }
     }
 

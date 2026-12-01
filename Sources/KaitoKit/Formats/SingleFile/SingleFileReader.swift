@@ -32,6 +32,7 @@ final class SingleFileReader: FormatReader {
 
         var storedName = Self.fallbackName(fallbackFileName, format: format)
         var modificationDate: Date? = nil
+        var posixPermissions: UInt16? = nil
         var uncompressedSize: UInt64?
         switch format {
         case .gzip:
@@ -77,6 +78,20 @@ final class SingleFileReader: FormatReader {
             // chunk 表を歩いて展開後サイズを確定する（chunk 数と合計は上限で制限）。
             uncompressedSize = try PbzxDecompressor.contentSize(source: source, limits: options.limits)
 
+        case .lzfse:
+            try LZFSEDecompressor.validateHeader(source: source)
+
+        case .snappy:
+            try SnappyFrameDecompressor.validateHeader(source: source)
+
+        case .lzop:
+            let header = try LZOPHeader.parse(source: source, limits: options.limits)
+            if let originalName = header.originalName {
+                storedName = StoredName(bytes: originalName, declaredEncoding: nil)
+            }
+            modificationDate = header.modificationDate
+            posixPermissions = header.mode
+
         default:
             throw KaitoError.unsupportedFormat
         }
@@ -110,7 +125,7 @@ final class SingleFileReader: FormatReader {
             uncompressedSize: uncompressedSize,
             compressedSize: source.length,
             modificationDate: modificationDate,
-            posixPermissions: nil,
+            posixPermissions: posixPermissions,
             isEncrypted: false,
             solidGroup: -1,
             crc32: nil,
@@ -207,13 +222,19 @@ final class SingleFileReader: FormatReader {
             return try BrotliDecompressor(source: source, limits: limits)
         case .pbzx:
             return try PbzxDecompressor(source: source, limits: limits)
+        case .lzfse:
+            return try LZFSEDecompressor(source: source)
+        case .snappy:
+            return try SnappyFrameDecompressor(source: source, limits: limits)
+        case .lzop:
+            return try LZOPDecompressor(source: source, limits: limits)
         default:
             throw KaitoError.unsupportedFormat
         }
     }
 
     static let supportedFormats: Set<ArchiveFormat> = [
-        .gzip, .bzip2, .xz, .zstd, .lz4, .compress, .lzma, .lzip, .brotli, .pbzx
+        .gzip, .bzip2, .xz, .zstd, .lz4, .compress, .lzma, .lzip, .brotli, .pbzx, .lzfse, .snappy, .lzop
     ]
 
     private struct StoredName {
@@ -296,6 +317,9 @@ final class SingleFileReader: FormatReader {
         case .lzip: "LZMA (lzip)"
         case .brotli: "Brotli"
         case .pbzx: "XZ (pbzx)"
+        case .lzfse: "LZFSE"
+        case .snappy: "Snappy"
+        case .lzop: "LZO1X (lzop)"
         default: format.rawValue
         }
     }

@@ -129,6 +129,17 @@ destination.write_bytes(gzip.decompress(base64.b64decode(b"".join(source.read_by
 PY
 done
 
+# framed Snappy（snzip 1.0.5）と Electron ASAR（@electron/asar 4.3.4）の fixture。
+install_seed "$ROOT_DIR/Tests/Fixtures/snappy/text.sz.b64" "$OUTPUT_DIR/snappy-text.sz"
+install_seed "$ROOT_DIR/Tests/Fixtures/asar/app.asar.b64" "$OUTPUT_DIR/asar-app.asar"
+
+# LZFSE stream と Apple Archive の並列圧縮 stream は macOS 同梱の compression_tool / aa で作る。
+/usr/bin/compression_tool -encode -a lzfse -i "$WORK_DIR/payload.bin" -o "$OUTPUT_DIR/lzfse-payload.lzfse"
+mkdir -p "$WORK_DIR/aa-tree"
+cp "$WORK_DIR/payload.bin" "$WORK_DIR/aa-tree/payload.bin"
+/usr/bin/aa archive -d "$WORK_DIR/aa-tree" -o "$OUTPUT_DIR/aar-lzfse.aar" -a lzfse
+/usr/bin/aa archive -d "$WORK_DIR/aa-tree" -o "$OUTPUT_DIR/aar-lzma.aar" -a lzma
+
 python3 - "$SCRIPT_DIR/mutate.py" \
     "$OUTPUT_DIR/rar4-lz.rar" \
     "$OUTPUT_DIR/rar4-ppmd.rar" \
@@ -142,7 +153,12 @@ python3 - "$SCRIPT_DIR/mutate.py" \
     "$OUTPUT_DIR/zip-implode.zip" \
     "$OUTPUT_DIR/chm-lzx.chm" \
     "$OUTPUT_DIR/arj-method1.arj" \
-    "$OUTPUT_DIR/dmg-zlib.dmg" <<'PY'
+    "$OUTPUT_DIR/dmg-zlib.dmg" \
+    "$OUTPUT_DIR/snappy-text.sz" \
+    "$OUTPUT_DIR/asar-app.asar" \
+    "$OUTPUT_DIR/lzfse-payload.lzfse" \
+    "$OUTPUT_DIR/aar-lzfse.aar" \
+    "$OUTPUT_DIR/aar-lzma.aar" <<'PY'
 import importlib.util
 from pathlib import Path
 import sys

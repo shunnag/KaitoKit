@@ -10,10 +10,11 @@ import Foundation
 ///    MacBinary / AppleSingle / BinHex wrapper) is unwrapped one level unless
 ///    a native signature from step 3 rules it out.
 /// 3. Native markers at offset zero, in this order: ZIP, RAR, 7-Zip; the UDIF
-///    (dmg) trailer; XZ, lzip, Apple Archive (a raw `AA01` / `YAA1` header, or
-///    a `pbze` / `pbz4` / `pbzz` / `pbzb` block stream), pbzx (reported as
-///    Apple Archive when its first block holds an archive header), LZFSE
-///    (`bvx` block magic), framed Snappy (stream identifier), WIM, CFB, CHM,
+///    (dmg) trailer; XZ, lzip, Apple Archive (a raw `AA01` / `YAA1` header whose
+///    first field key is plausible, or a `pbze` / `pbz4` / `pbzx` / `pbzz` /
+///    `pbzb` block stream whose first block decodes to such a header; only that
+///    first block is decoded), pbzx (any other `pbzx` stream), LZFSE (`bvx`
+///    block magic), framed Snappy (stream identifier), WIM, CFB, CHM,
 ///    ARJ (main header authenticated), xar, LZ4, Zstandard (skippable frames
 ///    resolved by the first regular frame), RPM, CAB, structurally plausible
 ///    LHA, gzip, bzip2, UNIX compress, `!<arch>` / `!<thin>` ar, structurally
@@ -236,13 +237,21 @@ public enum FormatDetector {
         if hasPrefix(prefix, LzipMember.magic), prefix.count > 4 {
             return .lzip
         }
-        if AppleArchiveReader.isRawHeader(prefix) || AppleArchiveReader.isDedicatedCompressedPrefix(prefix) {
+        if AppleArchiveReader.isPlausibleRawArchive(prefix, sourceLength: source.length) {
             return .appleArchive
         }
-        if hasPrefix(prefix, PbzxHeader.magic) {
-            if AppleArchiveReader.isCompressedAppleArchive(source: source, prefix: prefix, limits: limits) {
-                return .appleArchive
+        // 並列圧縮 stream は先頭 block だけを展開して Apple Archive の header か調べる。pbzx は flat package の
+        // Payload（cpio）などにも使われるので、header でなければ従来どおり単一 stream の pbzx。他の 4 方式で
+        // header でなければ Apple Archive として扱わない。判断できないときは magic に従う。
+        if AppleArchiveReader.compressedStreamName(prefix) != nil {
+            let isPbzx = hasPrefix(prefix, PbzxHeader.magic)
+            switch AppleArchiveReader.probeCompressedStream(source: source, prefix: prefix, limits: limits) {
+            case .archive: return .appleArchive
+            case .notArchive: if isPbzx { return .pbzx }
+            case .undecided: return isPbzx ? .pbzx : .appleArchive
             }
+        }
+        if hasPrefix(prefix, PbzxHeader.magic) {
             return .pbzx
         }
         if LZFSEDecompressor.hasMagic(prefix) { return .lzfse }

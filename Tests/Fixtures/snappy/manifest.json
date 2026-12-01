@@ -1,0 +1,78 @@
+{
+  "writer": "snzip 1.0.5 (-t framing2)",
+  "reader": "snzip 1.0.5 (-d -t framing2)",
+  "fixtures": [
+    {
+      "file": "text.sz.b64",
+      "size": 25170,
+      "sha256": "f278e31109b374440cdf443213b55a1ba33bbb3f37fa8e169b9c828889fad12b",
+      "dataSize": 140000,
+      "dataSHA256": "8c078839f7db8eca48dfc688c8662c6da9bfd2f8af37ed042ae82a3eece8fb35",
+      "chunks": [
+        [
+          "ff",
+          6
+        ],
+        [
+          "00",
+          11675
+        ],
+        [
+          "00",
+          11771
+        ],
+        [
+          "00",
+          1702
+        ]
+      ]
+    },
+    {
+      "file": "random.sz.b64",
+      "size": 12018,
+      "sha256": "151637d5e26d0cfcdb91cee8055795531d0ee3203195ee2ddc4a63f800c70ffd",
+      "dataSize": 12000,
+      "dataSHA256": "74fb86bfad5282865ead25460d26428ad4bef9fd189a2aedfd0fe4b1224a0fde",
+      "chunks": [
+        [
+          "ff",
+          6
+        ],
+        [
+          "01",
+          12004
+        ]
+      ]
+    },
+    {
+      "file": "empty.sz.b64",
+      "size": 10,
+      "sha256": "75605fd35293ed52e316629e8d3971affee9fee08518e6657188c9e51450a66f",
+      "dataSize": 0,
+      "dataSHA256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "chunks": [
+        [
+          "ff",
+          6
+        ]
+      ]
+    },
+    {
+      "file": "bundle.tar.sz.b64",
+      "size": 4187,
+      "sha256": "74a6dd7f3e378012ce5b007d3200fa7086faa9ea91d83f1ef7a5d93a91df6cd8",
+      "dataSize": 10240,
+      "dataSHA256": "89ee624068a54bb7a15a2bbe01d23d4711a895a0140d29279a264e0d2362d840",
+      "chunks": [
+        [
+          "ff",
+          6
+        ],
+        [
+          "00",
+          4173
+        ]
+      ]
+    }
+  ]
+}

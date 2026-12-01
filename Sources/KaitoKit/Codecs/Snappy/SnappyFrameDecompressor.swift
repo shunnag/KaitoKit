@@ -7,26 +7,31 @@ final class SnappyFrameDecompressor: Decompressor {
     /// 必須の 10 byte stream identifier chunk: `0xFF 0x06 0x00 0x00 "sNaPpY"`。
     static let streamIdentifier: [UInt8] = [0xFF, 0x06, 0x00, 0x00, 0x73, 0x4E, 0x61, 0x50, 0x70, 0x59]
     static let maxUncompressedChunkSize = 65_536
-    /// 圧縮 chunk は最大 65536 byte の元データ + Snappy overhead + 4 byte CRC。
-    private static let maxCompressedChunkLength = 76_494 + 4
-    private static let maxSkippableChunkLength = 16 * 1_024 * 1_024
+    /// 圧縮 chunk の上限。raw Snappy の要素はどれも 1 byte 以上を出力し、1 出力 byte あたり最長 5 byte
+    /// （4 byte offset の copy）なので、65536 byte に展開される妥当な block は varint 5 byte +
+    /// 5 × 65536 byte を超えない。これに 4 byte の CRC を足した長さより長い chunk は必ず不正。
+    private static let maxCompressedChunkLength = 4 + 5 + 5 * maxUncompressedChunkSize
 
     static func hasMagic(_ prefix: [UInt8]) -> Bool {
         prefix.count >= streamIdentifier.count && prefix.prefix(streamIdentifier.count).elementsEqual(streamIdentifier)
     }
 
+    /// 先頭は必ず stream identifier chunk（framing_format.txt 4.1）。署名と違えば unsupportedFormat、
+    /// 署名の途中で切れていれば truncated。
     static func validateHeader(source: any ByteSource, offset: UInt64 = 0) throws {
         guard source.length > offset else { throw KaitoError.truncated }
         let remaining = try Checked.sub(source.length, offset)
-        guard remaining >= UInt64(streamIdentifier.count) else { throw KaitoError.truncated }
-        let head = try readByteRange(source: source, offset: offset, count: streamIdentifier.count)
-        guard head == streamIdentifier else { throw KaitoError.unsupportedFormat }
+        let count = Int(min(remaining, UInt64(streamIdentifier.count)))
+        let head = try readByteRange(source: source, offset: offset, count: count)
+        guard head.elementsEqual(streamIdentifier.prefix(count)) else { throw KaitoError.unsupportedFormat }
+        guard count == streamIdentifier.count else { throw KaitoError.truncated }
     }
 
     private let source: any ByteSource
     private let endOffset: UInt64
-    private let limits: ReadLimits
     private var cursor: UInt64
+    /// 取消し確認の間隔にだけ使う。stream 全体の chunk 数は制限しない（各 chunk は 4 byte 以上を
+    /// 消費するので入力長で止まり、出力は EntryStream の entry 上限と展開予算が抑える）。
     private var chunkCount: Int = 0
     private var pending: [UInt8] = []
     private var pendingOffset: Int = 0
@@ -39,7 +44,6 @@ final class SnappyFrameDecompressor: Decompressor {
         try Self.validateHeader(source: source, offset: offset)
         self.source = source
         self.endOffset = end
-        self.limits = limits
         self.cursor = offset
     }
 
@@ -73,10 +77,7 @@ final class SnappyFrameDecompressor: Decompressor {
     private func decodeNextChunk() throws {
         while cursor < endOffset {
             try checkCancellation(every: chunkCount)
-            chunkCount += 1
-            guard chunkCount <= limits.maxMetadataRecordCount else {
-                throw KaitoError.limitExceeded("Snappy chunk count")
-            }
+            chunkCount &+= 1
             guard try Checked.add(cursor, 4) <= endOffset else { throw KaitoError.truncated }
             let header = try readByteRange(source: source, offset: cursor, count: 4)
             let chunkType = header[0]
@@ -103,10 +104,12 @@ final class SnappyFrameDecompressor: Decompressor {
                 let raw = try readByteRange(source: source, offset: cursor, count: chunkLength)
                 cursor = try Checked.add(cursor, UInt64(chunkLength))
                 let expectedMaskedCRC = LittleEndian.uint32(raw, at: 0)
-                let decoded = try SnappyBlockDecoder.decode(
-                    Array(raw[4...]),
-                    maximumLength: Self.maxUncompressedChunkSize
-                )
+                let decoded = try raw.withUnsafeBufferPointer { chunk in
+                    try SnappyBlockDecoder.decode(
+                        UnsafeBufferPointer(rebasing: chunk[4...]),
+                        maximumLength: Self.maxUncompressedChunkSize
+                    )
+                }
                 let actualMaskedCRC = Self.maskedCRC32C(decoded)
                 guard actualMaskedCRC == expectedMaskedCRC else {
                     throw KaitoError.checksumMismatch(entry: 0)
@@ -139,10 +142,7 @@ final class SnappyFrameDecompressor: Decompressor {
                 }
 
             case 0x80...0xFE:
-                // Padding (0xFE) & reserved skippable chunks (0x80...0xFD)
-                guard chunkLength <= Self.maxSkippableChunkLength else {
-                    throw KaitoError.limitExceeded("Snappy skippable chunk size")
-                }
+                // Padding (0xFE) と予約済みの読み飛ばせる chunk (0x80...0xFD)。中身は読まない。
                 cursor = try Checked.add(cursor, UInt64(chunkLength))
 
             default:
@@ -182,106 +182,115 @@ final class SnappyFrameDecompressor: Decompressor {
 }
 
 /// Raw Snappy block decoder（`format_description.txt`）。
+///
+/// 展開後の長さ（先頭の varint）だけの出力を 1 回確保し、literal と copy をその場に書く。copy は
+/// 重ならなければ一括で写し、offset が length より短い（重なる）ときは前から 1 byte ずつ写して
+/// 直前に書いた byte を繰り返す。どちらも copy の長さに比例する。
 enum SnappyBlockDecoder {
     static func decode(_ input: [UInt8], maximumLength: Int) throws -> [UInt8] {
+        try input.withUnsafeBufferPointer { try decode($0, maximumLength: maximumLength) }
+    }
+
+    static func decode(_ input: UnsafeBufferPointer<UInt8>, maximumLength: Int) throws -> [UInt8] {
+        // 先頭の varint: 展開後の長さ。仕様の上限は 2^32 - 1 なので 5 byte まで。
         var cursor = 0
-        // Leading varint: uncompressed length
-        var uncompressedLength: UInt64 = 0
+        var declared: UInt64 = 0
         var shift: UInt64 = 0
         while true {
             guard cursor < input.count else { throw KaitoError.truncated }
             let byte = input[cursor]
             cursor += 1
-            guard shift < 64 else { throw KaitoError.malformed("Snappy varint overflow") }
-            let part = UInt64(byte & 0x7F)
-            if shift == 63 && part > 1 { throw KaitoError.malformed("Snappy varint overflow") }
-            uncompressedLength |= (part << shift)
-            if (byte & 0x80) == 0 { break }
+            declared |= UInt64(byte & 0x7F) << shift
+            if byte & 0x80 == 0 { break }
             shift += 7
+            guard shift < 35 else { throw KaitoError.malformed("Snappy varint overflow") }
         }
-        guard uncompressedLength <= UInt64(maximumLength) else {
+        guard declared <= UInt64(UInt32.max) else { throw KaitoError.malformed("Snappy varint overflow") }
+        guard declared <= UInt64(max(0, maximumLength)) else {
             throw KaitoError.malformed("Snappy block exceeds maximum uncompressed length")
         }
-        let targetLength = Int(uncompressedLength)
-        var output: [UInt8] = []
-        output.reserveCapacity(targetLength)
+        let targetLength = Int(declared)
+        guard targetLength > 0 else {
+            // 要素はどれも 1 byte 以上を出力するので、長さ 0 の block に要素は置けない。
+            guard cursor == input.count else { throw KaitoError.malformed("Snappy literal exceeds declared length") }
+            return []
+        }
+        guard let inputBase = input.baseAddress else { throw KaitoError.truncated }
 
-        while cursor < input.count {
-            let tag = input[cursor]
-            cursor += 1
-            switch tag & 0x03 {
-            case 0:
-                // Literal
-                let tagLen = Int(tag >> 2)
-                let length: Int
-                if tagLen < 60 {
-                    length = tagLen + 1
-                } else {
-                    let extraBytes = tagLen - 59 // 1...4
-                    guard cursor + extraBytes <= input.count else { throw KaitoError.truncated }
-                    var v: UInt64 = 0
-                    for i in 0..<extraBytes {
-                        v |= UInt64(input[cursor + i]) << UInt64(i * 8)
-                    }
-                    cursor += extraBytes
-                    guard v < UInt64(targetLength) else { throw KaitoError.malformed("Snappy literal length overflow") }
-                    length = Int(v) + 1
-                }
-                guard cursor + length <= input.count else { throw KaitoError.truncated }
-                guard output.count + length <= targetLength else {
-                    throw KaitoError.malformed("Snappy literal exceeds declared length")
-                }
-                output.append(contentsOf: input[cursor..<(cursor + length)])
-                cursor += length
-
-            case 1:
-                // Copy with 1-byte offset
-                guard cursor < input.count else { throw KaitoError.truncated }
-                let length = Int((tag >> 2) & 0x07) + 4
-                let offset = (Int(tag & 0xE0) << 3) | Int(input[cursor])
+        return try [UInt8](unsafeUninitializedCapacity: targetLength) { output, initializedCount in
+            var produced = 0
+            defer { initializedCount = produced }
+            guard let out = output.baseAddress else { throw KaitoError.malformed("Snappy output has no storage") }
+            while cursor < input.count {
+                let tag = input[cursor]
                 cursor += 1
-                try appendMatch(to: &output, offset: offset, length: length, limit: targetLength)
+                let length: Int
+                let offset: Int
+                switch tag & 0x03 {
+                case 0:
+                    // Literal: 長さ - 1 が tag の上位 6 bit。60...63 なら後続 1...4 byte の little-endian 値。
+                    var lengthMinusOne = Int(tag >> 2)
+                    if lengthMinusOne >= 60 {
+                        let extraBytes = lengthMinusOne - 59
+                        guard input.count - cursor >= extraBytes else { throw KaitoError.truncated }
+                        var value = 0
+                        for index in 0..<extraBytes {
+                            value |= Int(input[cursor + index]) << (8 * index)
+                        }
+                        cursor += extraBytes
+                        lengthMinusOne = value
+                    }
+                    guard lengthMinusOne < targetLength - produced else {
+                        throw KaitoError.malformed("Snappy literal exceeds declared length")
+                    }
+                    let literalLength = lengthMinusOne + 1
+                    guard input.count - cursor >= literalLength else { throw KaitoError.truncated }
+                    (out + produced).initialize(from: inputBase + cursor, count: literalLength)
+                    cursor += literalLength
+                    produced += literalLength
+                    continue
 
-            case 2:
-                // Copy with 2-byte offset
-                guard cursor + 2 <= input.count else { throw KaitoError.truncated }
-                let length = Int(tag >> 2) + 1
-                let offset = Int(input[cursor]) | (Int(input[cursor + 1]) << 8)
-                cursor += 2
-                try appendMatch(to: &output, offset: offset, length: length, limit: targetLength)
+                case 1:
+                    // Copy with 1-byte offset: 長さ 4...11、offset は tag の上位 3 bit + 1 byte。
+                    guard cursor < input.count else { throw KaitoError.truncated }
+                    length = Int((tag >> 2) & 0x07) + 4
+                    offset = (Int(tag >> 5) << 8) | Int(input[cursor])
+                    cursor += 1
 
-            default:
-                // Copy with 4-byte offset
-                guard cursor + 4 <= input.count else { throw KaitoError.truncated }
-                let length = Int(tag >> 2) + 1
-                let offset64 = UInt64(LittleEndian.uint32(input, at: cursor))
-                cursor += 4
-                guard offset64 <= UInt64(output.count) else {
+                case 2:
+                    // Copy with 2-byte offset: 長さ 1...64。
+                    guard input.count - cursor >= 2 else { throw KaitoError.truncated }
+                    length = Int(tag >> 2) + 1
+                    offset = Int(input[cursor]) | (Int(input[cursor + 1]) << 8)
+                    cursor += 2
+
+                default:
+                    // Copy with 4-byte offset: 長さ 1...64。
+                    guard input.count - cursor >= 4 else { throw KaitoError.truncated }
+                    length = Int(tag >> 2) + 1
+                    offset = Int(input[cursor]) | (Int(input[cursor + 1]) << 8)
+                        | (Int(input[cursor + 2]) << 16) | (Int(input[cursor + 3]) << 24)
+                    cursor += 4
+                }
+                guard offset > 0, offset <= produced else {
                     throw KaitoError.malformed("Snappy match offset out of bounds")
                 }
-                try appendMatch(to: &output, offset: Int(offset64), length: length, limit: targetLength)
+                guard length <= targetLength - produced else {
+                    throw KaitoError.malformed("Snappy match exceeds declared length")
+                }
+                let target = out + produced
+                let source = UnsafePointer(target - offset)
+                if offset >= length {
+                    target.initialize(from: source, count: length)
+                } else {
+                    for index in 0..<length {
+                        (target + index).initialize(to: source[index])
+                    }
+                }
+                produced += length
             }
-        }
-
-        guard output.count == targetLength else {
-            throw KaitoError.malformed("Snappy decoded size does not match declared length")
-        }
-        return output
-    }
-
-    private static func appendMatch(to output: inout [UInt8], offset: Int, length: Int, limit: Int) throws {
-        guard offset > 0, offset <= output.count else {
-            throw KaitoError.malformed("Snappy match offset out of bounds")
-        }
-        guard output.count + length <= limit else {
-            throw KaitoError.malformed("Snappy match exceeds declared length")
-        }
-        let start = output.count - offset
-        if offset >= length {
-            output.append(contentsOf: output[start..<(start + length)])
-        } else {
-            for i in 0..<length {
-                output.append(output[start + i])
+            guard produced == targetLength else {
+                throw KaitoError.malformed("Snappy decoded size does not match declared length")
             }
         }
     }

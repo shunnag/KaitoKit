@@ -397,6 +397,10 @@ final class FormatDetectorTests: XCTestCase {
         var lzop = Data([0x89, 0x4C, 0x5A, 0x4F, 0x00, 0x0D, 0x0A, 0x1A, 0x0A])
         lzop.append(Data(repeating: 0, count: 64))
         assertUnsupported(lzop)
+        // SquashFS 4.0 の little-endian superblock 署名 "hsqs" + 96 byte 相当の 0 埋め。
+        var squashfs = Data("hsqs".utf8)
+        squashfs.append(Data(repeating: 0, count: 92))
+        assertUnsupported(squashfs)
     }
 
     private func makeZipWithDamagedLocalHeader() throws -> Data {

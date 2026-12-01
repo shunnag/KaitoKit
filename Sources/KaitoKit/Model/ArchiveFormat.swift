@@ -111,10 +111,6 @@ public enum ArchiveFormat: String, Sendable, CaseIterable {
     /// Electron ASAR (`.asar`) Chromium Pickle + JSON file archives.
     case asar
 
-    /// SquashFS 4.0 (`.squashfs` / `.sfs`) read-only compressed filesystems
-    /// (zlib / LZMA / LZO / XZ / LZ4 / Zstandard).
-    case squashfs
-
     /// Framed Snappy (`.sz` / `.tar.sz`) streams with masked CRC-32C verification.
     case snappy
 

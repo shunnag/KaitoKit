@@ -156,6 +156,23 @@ SHA-256 と生成条件は各 directory の `manifest.json` と `Tests/Fixtures/
 | R2-9 Snappy の圧縮 chunk の上限 | 1 出力 byte あたり最長 6 byte として 4 + 5 + 6 × 65,536 byte に直した | — |
 | R2-13 / R2-14 | DocC の概要に 4 形式、CHANGELOG に pbzx の判定の変化と `ArchiveEntry.crc32` の扱いを書いた | — |
 
+## macOS 26 の CI で落ちた 7z 先行復号の予算の試験（2026-12-01）
+
+PR #99 の `macOS 26 runtime (macos-26)` job で `ParallelDecodeMemoryBudgetTests.testSevenZipPrefetchedStreamOwnsBatchUntilReleased`
+が 2 回とも `XCTAssertEqual failed: ("0") is not equal to ("2")` で失敗した（この branch は `SevenZipFolderPrefetcher`・
+`LeafDecodePool`・この試験を変えていない）。先行復号の葉は予約を closure の capture で持っていたため、予算が戻るのは
+Dispatch の worker が closure を手放した時点だった。葉が結果を渡して消費側を起こした後、worker が closure を手放す前に
+消費側が stream を受け取り・読み・解放すると、解放の直後には予算がまだ 0 のままになる。main の 2 回の run では worker が
+先に終わって通り、この branch の run では消費側が先に進んだ（試験の 0.58 s は失敗の記録に掛かる時間で、手元の失敗も
+0.41〜0.48 s）。手元で worker の終了を 20 ms 遅らせると同じ assertion で失敗した。
+
+葉は復号中だけ予約を持ち、結果を batch の状態へ渡したら lock の内で手放すようにした（`ReservationHold`）。
+`LeafDecodePool.testingAfterWorkerJob` で worker を body の後に止める試験
+`testPrefetchedBatchBudgetDoesNotWaitForTheWorkerToReleaseItsClosure` を加え、修正前の prefetcher では同じ assertion で
+失敗し、修正後は通ることを確かめた。`ParallelIndependentDecompressor` は「最後の worker が終わるまで予約を持つ」設計で、
+worker を止めると `testIndependentDecodersReserveUntilUnreadOutputIsReleased` も同じ形で失敗しうるが、CI では一度も
+失敗していないので今回は変えていない。
+
 ## 試験結果
 
 手元（macOS 27.3、Xcode 27）で `swift build` と次の対象を実行し、失敗 0。全 suite は試験 host で別に実行する。

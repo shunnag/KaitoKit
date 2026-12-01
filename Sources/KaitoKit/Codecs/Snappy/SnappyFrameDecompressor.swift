@@ -7,10 +7,11 @@ final class SnappyFrameDecompressor: Decompressor {
     /// 必須の 10 byte stream identifier chunk: `0xFF 0x06 0x00 0x00 "sNaPpY"`。
     static let streamIdentifier: [UInt8] = [0xFF, 0x06, 0x00, 0x00, 0x73, 0x4E, 0x61, 0x50, 0x70, 0x59]
     static let maxUncompressedChunkSize = 65_536
-    /// 圧縮 chunk の上限。raw Snappy の要素はどれも 1 byte 以上を出力し、1 出力 byte あたり最長 5 byte
-    /// （4 byte offset の copy）なので、65536 byte に展開される妥当な block は varint 5 byte +
-    /// 5 × 65536 byte を超えない。これに 4 byte の CRC を足した長さより長い chunk は必ず不正。
-    private static let maxCompressedChunkLength = 4 + 5 + 5 * maxUncompressedChunkSize
+    /// 圧縮 chunk の上限。raw Snappy の要素はどれも 1 byte 以上を出力し、1 出力 byte あたり最も長いのは
+    /// 長さを 4 byte で書いた 1 byte の literal（tag 1 + 長さ 4 + data 1 = 6 byte）。65536 byte に展開される
+    /// 妥当な block は varint 5 byte + 6 × 65536 byte を超えないので、これに 4 byte の CRC を足した長さより
+    /// 長い chunk は必ず不正。
+    private static let maxCompressedChunkLength = 4 + 5 + 6 * maxUncompressedChunkSize
 
     static func hasMagic(_ prefix: [UInt8]) -> Bool {
         prefix.count >= streamIdentifier.count && prefix.prefix(streamIdentifier.count).elementsEqual(streamIdentifier)

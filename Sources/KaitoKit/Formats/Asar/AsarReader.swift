@@ -57,7 +57,8 @@ final class AsarReader: FormatReader {
         }
         // JSON 先頭が '{' で始まり、先頭範囲に "files" キーが存在することを確認する。
         let probeCount = Int(min(jsonLength, 64))
-        guard let jsonPrefix = try? readByteRange(source: source, offset: 16, count: probeCount) else { return false }
+        guard let jsonPrefix = try? readByteRange(source: source, offset: 16, count: probeCount),
+              !jsonPrefix.contains(0) else { return false } // UTF-16 / UTF-32 の header は扱わない
         guard let firstNonWS = jsonPrefix.first(where: { $0 != 0x20 && $0 != 0x09 && $0 != 0x0A && $0 != 0x0D }),
               firstNonWS == 0x7B else { // '{'
             return false
@@ -86,6 +87,12 @@ final class AsarReader: FormatReader {
         guard dataBaseOffset <= source.length else { throw KaitoError.truncated }
 
         let jsonBytes = try readByteRange(source: source, offset: 16, count: Checked.toInt(jsonLength))
+        // @electron/asar は header を UTF-8 で書く。JSONSerialization は BOM の無い UTF-16 / UTF-32 も受け付け、
+        // その場合は下の入れ子の数え方（UTF-8 前提）が狂うので、NUL の無い妥当な UTF-8 だけを通す。
+        // JSON の構造文字は ASCII なので、UTF-16 / UTF-32 の JSON は必ず 0x00 を含む。
+        guard !jsonBytes.contains(0), String(validating: jsonBytes, as: UTF8.self) != nil else {
+            throw KaitoError.malformed("ASAR JSON header is not UTF-8")
+        }
         try Self.checkNestingDepth(jsonBytes)
         let parsedAny: Any
         do {

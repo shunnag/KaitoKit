@@ -111,15 +111,92 @@ final class AppleArchiveHardeningTests: XCTestCase {
         XCTAssertEqual(try FormatDetector.detect(url: manifest), .appleArchive)
         let reader = try ArchiveReader.open(url: manifest)
         let byName = Dictionary(uniqueKeysWithValues: reader.entries.map { ($0.name, $0) })
+        // 本文を出せない entry は大きさ不明（出力の上限に数えない）とし、SIZ は declaredSize に出す。
         let one = try XCTUnwrap(byName["one.txt"])
-        XCTAssertEqual(one.uncompressedSize, 4)
-        XCTAssertNotNil(one.formatSpecific["unsupported"])
+        XCTAssertNil(one.uncompressedSize)
+        XCTAssertEqual(one.formatSpecific["declaredSize"], "4")
+        XCTAssertEqual(one.formatSpecific["unsupported"], "Apple Archive entry without data (DAT)")
         XCTAssertThrowsError(try reader.read(one)) { error in
             guard case KaitoError.unsupportedMethod = error else { return XCTFail("\(error)") }
         }
         let empty = try XCTUnwrap(byName["empty.txt"])
         XCTAssertNil(empty.formatSpecific["unsupported"])
         XCTAssertEqual(try reader.read(empty), Data())
+
+        // SIZ の合計が展開倍率の上限を超えても一覧できる（manifest は本文を持たない）。
+        let manifestSize = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: manifest.path)[.size] as? NSNumber).uint64Value
+        XCTAssertLessThan(manifestSize * 4, 200_000)
+        var options = ReaderOptions()
+        options.expansionLimit = ArchiveExpansionLimit(minimumAllowance: 0, maximumRatio: 4)
+        XCTAssertEqual(try ArchiveReader.open(url: manifest, options: options).entries.count, reader.entries.count)
+        var limits = ReadLimits()
+        limits.maxEntrySize = 8
+        XCTAssertEqual(try ArchiveReader.open(url: manifest, options: ReaderOptions(limits: limits)).entries.count, reader.entries.count)
+    }
+
+    /// DAT の無い file は SIZ と大きさの合う cluster の DAT を共有する。空の DAT の無い file も CKS を照合する。
+    func testClusterSelectionAndEmptyFilesWithoutData() throws {
+        let dir = try TarTestSupport.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let archive = dir.appendingPathComponent("clusters.aar")
+        let key = { (name: String) in ArchiveHeader.FieldKey(name) }
+        try writeEntries([
+            (.regularFile, "a.txt", nil, Data("ab".utf8)),
+            (.regularFile, "b.txt", nil, Data("xyz".utf8)),
+            (.regularFile, "c.txt", nil, nil),
+            (.regularFile, "empty-good.txt", nil, nil),
+            (.regularFile, "empty-bad.txt", nil, nil),
+        ], to: archive, extraFields: [
+            "a.txt": [.uint(key: key("HLC"), value: 1)],
+            "b.txt": [.uint(key: key("SLC"), value: 7)],
+            // HLC 1 の DAT は 2 byte で SIZ と合わないので、SLC 7 の DAT を使う。
+            "c.txt": [.uint(key: key("HLC"), value: 1), .uint(key: key("SLC"), value: 7), .uint(key: key("SIZ"), value: 3)],
+            "empty-good.txt": [.uint(key: key("SIZ"), value: 0), .hash(key: key("CKS"), hashFunction: .crc32, value: [0xFF, 0xFF, 0xFF, 0xFF])],
+            "empty-bad.txt": [.uint(key: key("SIZ"), value: 0), .hash(key: key("CKS"), hashFunction: .crc32, value: [1, 2, 3, 4])],
+        ])
+        let reader = try ArchiveReader.open(url: archive)
+        let byName = Dictionary(uniqueKeysWithValues: reader.entries.map { ($0.name, $0) })
+        XCTAssertEqual(try reader.read(XCTUnwrap(byName["c.txt"])), Data("xyz".utf8))
+        XCTAssertEqual(try reader.read(XCTUnwrap(byName["empty-good.txt"])), Data())
+        XCTAssertThrowsError(try reader.read(XCTUnwrap(byName["empty-bad.txt"]))) { error in
+            guard case KaitoError.checksumMismatch = error else { return XCTFail("\(error)") }
+        }
+    }
+
+    /// block size が 0・128 MiB 超・辞書上限超の並列圧縮 stream は公開 API でも reader の error になる。
+    func testBlockSizeLimitsThroughThePublicAPI() throws {
+        let dir = try TarTestSupport.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let src = try makeTree(in: dir)
+        let archive = dir.appendingPathComponent("tree.aar")
+        try runAA(["archive", "-d", src.path, "-o", archive.path, "-a", "lzfse"])
+        let original = try Data(contentsOf: archive)
+        func withBlockSize(_ size: UInt64) -> Data {
+            var data = original
+            data.replaceSubrange(4..<12, with: Data((0..<8).map { UInt8(truncatingIfNeeded: size >> (8 * (7 - $0))) }))
+            return data
+        }
+        XCTAssertThrowsError(try ArchiveReader.open(data: withBlockSize(0))) { error in
+            guard case KaitoError.malformed = error else { return XCTFail("\(error)") }
+        }
+        XCTAssertThrowsError(try ArchiveReader.open(data: withBlockSize(256 * 1_024 * 1_024))) { error in
+            guard case KaitoError.unsupportedMethod = error else { return XCTFail("\(error)") }
+        }
+        let large = withBlockSize(64 * 1_024 * 1_024)
+        XCTAssertEqual(try FormatDetector.detect(data: large), .appleArchive)
+        var small = ReadLimits()
+        small.maxDictionarySize = 1 * 1_024 * 1_024
+        XCTAssertThrowsError(try ArchiveReader.open(data: large, options: ReaderOptions(limits: small))) { error in
+            guard case KaitoError.limitExceeded = error else { return XCTFail("\(error)") }
+        }
+        // reopen(options:) は新しい options の復号並列数で展開 stream を開き直す（上限の変更は ArchiveReader が拒む）。
+        let reader = try ArchiveReader.open(data: large)
+        XCTAssertGreaterThan(reader.entries.count, 0)
+        var serialOptions = ReaderOptions()
+        serialOptions.decodeThreads = 1
+        let serial = try reader.reopen(options: serialOptions)
+        let entry = try XCTUnwrap(serial.entries.first { $0.name == "sub/large.bin" })
+        XCTAssertEqual(try serial.read(entry), try Data(contentsOf: src.appendingPathComponent("sub/large.bin")))
     }
 
     // MARK: - Limits
@@ -392,7 +469,8 @@ final class AppleArchiveHardeningTests: XCTestCase {
 
     private func writeEntries(
         _ entries: [(ArchiveHeader.EntryType, String, String?, Data?)], to url: URL,
-        compression: ArchiveCompression? = nil, extraBlob: Data? = nil
+        compression: ArchiveCompression? = nil, extraBlob: Data? = nil,
+        extraFields: [String: [ArchiveHeader.Field]] = [:]
     ) throws {
         let streams = try outputStream(url, compression: compression)
         guard let encoder = ArchiveStream.encodeStream(writingTo: streams.top) else { throw KaitoError.io(EIO) }
@@ -404,6 +482,7 @@ final class AppleArchiveHardeningTests: XCTestCase {
             header.append(.uint(key: ArchiveHeader.FieldKey("MOD"), value: type == .directory ? 0o755 : 0o644))
             if let data { header.append(.blob(key: ArchiveHeader.FieldKey("DAT"), size: UInt64(data.count))) }
             if let extraBlob { header.append(.blob(key: ArchiveHeader.FieldKey("XAT"), size: UInt64(extraBlob.count))) }
+            for field in extraFields[path] ?? [] { header.append(field) }
             try encoder.writeHeader(header)
             if let data {
                 try data.withUnsafeBytes { try encoder.writeBlob(key: ArchiveHeader.FieldKey("DAT"), from: $0) }

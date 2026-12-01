@@ -145,10 +145,6 @@ final class LZFSEDecompressor: Decompressor {
         }
         return totalProduced
     }
-    private static let uncompressedMagic: [UInt8] = [0x62, 0x76, 0x78, 0x2D] // bvx-
-    private static let compressedV1Magic: [UInt8] = [0x62, 0x76, 0x78, 0x31] // bvx1
-    private static let compressedV2Magic: [UInt8] = [0x62, 0x76, 0x78, 0x32] // bvx2
-    private static let lzvnMagic: [UInt8] = [0x62, 0x76, 0x78, 0x6E] // bvxn
     /// `lzfse_compressed_block_header_v1` の大きさ（uint32 × 7、int32、uint16 × 4、int32、uint16 × 3、
     /// uint16 の頻度表 20 + 20 + 64 + 256 個 = 770 byte を 4 byte 境界に揃えた値）。
     private static let compressedV1HeaderSize: UInt64 = 772
@@ -164,36 +160,48 @@ final class LZFSEDecompressor: Decompressor {
     ///   （packed_fields[0] の bit 20...39）+ n_lmd_payload_bytes（packed_fields[1] の bit 40...59）。
     ///   packed_fields は offset 8 から 3 個の 64 bit 値。
     static func streamEnd(source: any ByteSource, offset: UInt64, endOffset: UInt64) throws -> UInt64 {
+        // block header は 64 KiB の窓からまとめて読み、小さな block が続いても block ごとに読み直さない。
+        let windowSize: UInt64 = 64 * 1_024
+        var window: [UInt8] = []
+        var windowStart: UInt64 = 0
         var cursor = offset
         var blocks = 0
+        /// `cursor` から `count` byte の header が窓のどこから始まるか。
+        func header(_ count: Int) throws -> Int {
+            let end = try Checked.add(cursor, UInt64(count))
+            guard end <= endOffset else { throw KaitoError.truncated }
+            if cursor < windowStart || end > windowStart + UInt64(window.count) {
+                window = try readByteRange(
+                    source: source, offset: cursor, count: Int(min(windowSize, endOffset - cursor))
+                )
+                windowStart = cursor
+            }
+            return Int(cursor - windowStart)
+        }
         while true {
             try checkCancellation(every: blocks)
             blocks &+= 1
-            func header(_ count: Int) throws -> [UInt8] {
-                guard try Checked.add(cursor, UInt64(count)) <= endOffset else { throw KaitoError.truncated }
-                return try readByteRange(source: source, offset: cursor, count: count)
-            }
-            let magic = try header(4)
+            let start = try header(4)
             let size: UInt64
-            switch magic {
-            case endMarker:
+            switch LittleEndian.uint32(window, at: start) {
+            case 0x2478_7662: // bvx$
                 return try Checked.add(cursor, 4)
-            case uncompressedMagic:
-                let bytes = try header(8)
-                size = 8 + UInt64(LittleEndian.uint32(bytes, at: 4))
-            case lzvnMagic:
-                let bytes = try header(12)
-                size = 12 + UInt64(LittleEndian.uint32(bytes, at: 8))
-            case compressedV1Magic:
-                let bytes = try header(28)
+            case 0x2D78_7662: // bvx-
+                let at = try header(8)
+                size = 8 + UInt64(LittleEndian.uint32(window, at: at + 4))
+            case 0x6E78_7662: // bvxn
+                let at = try header(12)
+                size = 12 + UInt64(LittleEndian.uint32(window, at: at + 8))
+            case 0x3178_7662: // bvx1
+                let at = try header(28)
                 size = compressedV1HeaderSize
-                    + UInt64(LittleEndian.uint32(bytes, at: 20))
-                    + UInt64(LittleEndian.uint32(bytes, at: 24))
-            case compressedV2Magic:
-                let bytes = try header(32)
-                let fields0 = LittleEndian.uint64(bytes, at: 8)
-                let fields1 = LittleEndian.uint64(bytes, at: 16)
-                let fields2 = LittleEndian.uint64(bytes, at: 24)
+                    + UInt64(LittleEndian.uint32(window, at: at + 20))
+                    + UInt64(LittleEndian.uint32(window, at: at + 24))
+            case 0x3278_7662: // bvx2
+                let at = try header(32)
+                let fields0 = LittleEndian.uint64(window, at: at + 8)
+                let fields1 = LittleEndian.uint64(window, at: at + 16)
+                let fields2 = LittleEndian.uint64(window, at: at + 24)
                 let headerSize = fields2 & 0xFFFF_FFFF
                 guard headerSize >= 32 else { throw KaitoError.malformed("LZFSE block header size is invalid") }
                 size = headerSize + ((fields0 >> 20) & 0xF_FFFF) + ((fields1 >> 40) & 0xF_FFFF)

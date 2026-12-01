@@ -34,7 +34,7 @@
 | LZFSE (`.lzfse` / `.lzvn` / `.tar.lzfse`) | Apple Compression の `bvx-` / `bvx1` / `bvx2` / `bvxn` / `bvx$` block 列（`COMPRESSION_LZFSE` で復号）。`bvx` の block header を持たない生の LZVN は対象外 | なし | なし。単一 stream で、`bvx$` の後の byte（2 本目の stream を含む）は `malformed` |
 | framed Snappy (`.sz` / `.tar.sz`) | Google の framing format（stream identifier、圧縮 / 非圧縮 data chunk、padding と予約済みの読み飛ばせる chunk）と raw Snappy。各 data chunk の masked CRC-32C を検証。予約済みの読み飛ばせない chunk（0x02〜0x7F）は `unsupportedMethod` | なし | 連結した stream（途中の stream identifier）に対応。chunk は展開後 65,536 byte まで |
 | Apple Archive (`.aar` / `.yaa`) | `AA01` / `YAA1` header 列（AppleArchive.framework で header を解析）、並列圧縮の `pbze` / `pbz4` / `pbzx` / `pbzz` / `pbzb`（block size 128 MiB まで、random access で展開）。file・directory・symlink、更新日時・permissions、SH2（SHA-256）と CKS（POSIX cksum）の検証。DAT の無い file は同じ hard link / clone / 同一内容 cluster の DAT を共有し、共有先の無い `aa manifest` の file は一覧のみ | なし（AEA は非対応） | なし。xattr・ACL は `hasExtendedAttributes` / `hasACL` の印だけで復元しない |
-| Electron ASAR (`.asar`) | Chromium Pickle の header と JSON の木、連続する非圧縮 data。file の SHA-256（`integrity.hash`）を検証、executable bit、symbolic link（root 相対の値を link の directory からの相対 path に変換）。`unpacked` の file は一覧のみ（`unsupportedMethod`） | なし | なし。header は 64 MiB・JSON の入れ子は 200 段まで |
+| Electron ASAR (`.asar`) | Chromium Pickle の header と JSON の木、連続する非圧縮 data。file の SHA-256（`integrity.hash`）を検証、executable bit、symbolic link（root 相対の値を link の directory からの相対 path に変換）。`unpacked` の file は一覧のみ（`unsupportedMethod`） | なし | なし。header は UTF-8・64 MiB・JSON の入れ子は 200 段まで |
 | 圧縮 tar | `.tgz` / `.tar.gz`、`.tbz` / `.tbz2` / `.tar.bz2`、`.tar.lzma` / `.tlz`、`.txz` / `.tar.xz`、`.tar.zst` / `.tzst`、`.tar.lz4`、`.tar.lz`（`.tlz` は署名で LZMA_Alone / lzip を判別）、`.tar.br` / `.tbr`、`.tar.lzfse`、`.tar.sz`、`.taz` / `.tz` / `.tar.Z` を展開後に TarReader で列挙 | なし | なし |
 | ZIP / ZIP64 | stored (0)、Shrink (1、連続する部分クリア後も未使用 code を再利用)、Reduce (2〜5)、Implode (6)、Deflate (8)、Deflate64 (9)、BZip2 (12)、LZMA (14)、Zstandard (20/93)、XZ (95)、PPMd (98)、中央 directory、SFX。Finder / ditto の `__MACOSX/._name` AppleDouble sidecar は既定で resource fork に統合（`ReaderOptions.appleDoublePolicy`） | ZipCrypto、WinZip AES-128/192/256 (AE-1/AE-2) | `.zip.001` のバイト分割、`.z01`…`.zip` / `.zx01`…`.zipx` の split ZIP（ZIP64・100 巻以上）対応。最終巻・途中巻から URL open |
 | 7z | Copy、LZMA1、LZMA2、PPMd7 var.H、Deflate、Deflate64、BZip2、Zstandard（7-Zip ZS / NanaZip / libarchive の coder 04F71101）、Delta、Swap2/Swap4、BCJ (x86/ARM/ARMT/ARM64/PPC/SPARC/IA-64/RISC-V)、BCJ2、coder 連鎖 (byte を消費する coder が他 coder の出力を入力にする folder)、solid folder、上限付き Mach-O/PE SFX prefix | 7zAES-256、data/header encryption | `.001` 分割巻（7-Zip `-v`）、solid/block split 対応 |
@@ -174,8 +174,8 @@
 > - **Electron ASAR (`.asar`)**: the Chromium Pickle header, the JSON tree and the contiguous stored data.
 >   File SHA-256 values (`integrity.hash`) are verified, the executable bit is kept, and symbolic links
 >   (stored relative to the archive root) are converted to paths relative to the link's directory.
->   `unpacked` files are listed only (`unsupportedMethod`). Headers up to 64 MiB and JSON nesting up to
->   200 levels.
+>   `unpacked` files are listed only (`unsupportedMethod`). Headers must be UTF-8 and are limited to 64 MiB
+>   and JSON nesting to 200 levels.
 > - **Compressed tar**: `.tgz` / `.tar.gz`, `.tbz` / `.tbz2` / `.tar.bz2`, `.tar.lzma` / `.tlz`, `.txz` / `.tar.xz` and
 >   `.tar.zst` / `.tzst`, `.tar.lz4`, `.tar.lz` (`.tlz` is resolved to LZMA_Alone or lzip by signature),
 >   `.tar.br` / `.tbr`, `.tar.lzfse`, `.tar.sz` and `.taz` / `.tz` / `.tar.Z` are expanded and then listed with TarReader.

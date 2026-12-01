@@ -322,6 +322,53 @@ final class AsarTests: XCTestCase {
         guard case KaitoError.limitExceeded? = rejected.error else { return XCTFail("\(String(describing: rejected.error))") }
     }
 
+    /// BOM の無い UTF-16 / UTF-32 の header は、入れ子を数える前に malformed にする。JSONSerialization は
+    /// これらも受け付けるため、UTF-8 前提の入れ子の数え方を素通りして stack overflow に至っていた。
+    func testNonUTF8HeadersAreRejectedBeforeParsing() throws {
+        // "files" の各文字を U+6622 などで包み、byte 列としては '"files"' が見える UTF-16LE の header。
+        var text = "{\"\u{6622}\u{6C69}\u{7365}\":"
+        let depth = 2_000
+        text += String(repeating: "{\"d\":{\"files\":", count: depth) + "{}" + String(repeating: "}", count: depth * 2 + 1)
+        for (label, encoding) in [("UTF-16LE", String.Encoding.utf16LittleEndian), ("UTF-32LE", .utf32LittleEndian)] {
+            let json = try XCTUnwrap(text.data(using: encoding))
+            let archive = buildAsar(json: json, payload: Data())
+            XCTAssertThrowsError(try FormatDetector.detect(data: archive), label) { error in
+                guard case KaitoError.unsupportedFormat = error else { return XCTFail("\(label): \(error)") }
+            }
+            let direct = openReaderOnSmallStack(archive)
+            guard case KaitoError.malformed? = direct else { return XCTFail("\(label): \(String(describing: direct))") }
+        }
+        // 浅い UTF-16LE の header も同じ。
+        let shallow = try XCTUnwrap("{\"files\":{}}".data(using: .utf16LittleEndian))
+        XCTAssertThrowsError(try AsarReader(source: DataByteSource(data: buildAsar(json: shallow, payload: Data())), options: ReaderOptions())) { error in
+            guard case KaitoError.malformed = error else { return XCTFail("\(error)") }
+        }
+        // 不正な UTF-8（孤立した継続 byte）も malformed。
+        var invalid = Data("{\"files\":{\"a".utf8)
+        invalid.append(0x80)
+        invalid.append(Data("\":{\"size\":0,\"offset\":\"0\"}}}".utf8))
+        XCTAssertThrowsError(try AsarReader(source: DataByteSource(data: buildAsar(json: invalid, payload: Data())), options: ReaderOptions())) { error in
+            guard case KaitoError.malformed = error else { return XCTFail("\(error)") }
+        }
+    }
+
+    private func openReaderOnSmallStack(_ data: Data) -> Error? {
+        let result = SmallStackResult()
+        let done = DispatchSemaphore(value: 0)
+        let thread = Thread {
+            do {
+                _ = try AsarReader(source: DataByteSource(data: data), options: ReaderOptions())
+            } catch {
+                result.error = error
+            }
+            done.signal()
+        }
+        thread.stackSize = 512 * 1_024
+        thread.start()
+        done.wait()
+        return result.error
+    }
+
     // MARK: - Helpers
 
     private func manifestEntry(_ file: String) throws -> [String: Any] {

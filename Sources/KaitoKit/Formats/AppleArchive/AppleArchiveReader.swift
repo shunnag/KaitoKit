@@ -18,7 +18,8 @@ import System
 ///
 /// - `DAT` を持たない通常 file は、同じ `HLC` / `CLC` / `SLC` cluster の `DAT` を持つ entry の中身を
 ///   共有する。共有先が無く `SIZ` が 0 より大きいとき（`aa manifest` の出力など）は一覧に出し、
-///   読取は `unsupportedMethod` にする。
+///   読取は `unsupportedMethod` にする。この entry は本文を出せないので、`uncompressedSize` は nil にして
+///   出力の上限に数えず、`SIZ` は `formatSpecific["declaredSize"]` に出す。
 /// - `CKS` は POSIX 1003.2 の cksum（`/usr/bin/cksum` と同じ CRC）。読取の終わりに照合する。
 final class AppleArchiveReader: FormatReader {
     static let rawMagics: [[UInt8]] = [
@@ -73,13 +74,21 @@ final class AppleArchiveReader: FormatReader {
         case missing
     }
 
+    /// `DAT` の無い entry の一覧上の印と、読取時の error の文。
+    private static let missingDataReason = "Apple Archive entry without data (DAT)"
+
+    /// `HLC` / `CLC` / `SLC` の cluster。種類ごとに header の最初の値だけを使う。
+    private struct ClusterKey: Hashable, Sendable {
+        let kind: UInt8
+        let id: UInt64
+    }
+
     private struct SharedIndex: Sendable {
         let entries: [ArchiveEntry]
         let contents: [Content]
         let isCompressed: Bool
+        let blockSize: UInt64
         let decompressedLength: UInt64
-        let allocationLimit: Int
-        let threadCount: Int
     }
 
     let format: ArchiveFormat = .appleArchive
@@ -108,6 +117,11 @@ final class AppleArchiveReader: FormatReader {
         func keyCharacter(_ byte: UInt8) -> Bool { (0x41...0x5A).contains(byte) || (0x30...0x39).contains(byte) }
         return keyCharacter(prefix[6]) && keyCharacter(prefix[7]) && keyCharacter(prefix[8])
             && (keyCharacter(prefix[9]) || prefix[9] == 0x2A)
+    }
+
+    /// `pbze` / `pbz4` / `pbzz` / `pbzb` の magic と 12 byte の header がそろっているか（block size は問わない）。
+    static func hasDedicatedCompressedMagic(_ prefix: [UInt8]) -> Bool {
+        prefix.count >= 12 && dedicatedCompressedMagics.contains { $0.0 == Array(prefix[..<4]) }
     }
 
     /// 並列圧縮 stream の 12 byte header（magic + big-endian の block size）なら方式名を返す。
@@ -225,28 +239,24 @@ final class AppleArchiveReader: FormatReader {
 
         let compressionName: String?
         let isCompressed: Bool
+        var blockSize: UInt64 = 0
         if Self.isRawHeader(prefix) {
             compressionName = nil
             isCompressed = false
         } else if prefix.count >= 4, let match = Self.allCompressedMagics.first(where: { $0.0 == Array(prefix[..<4]) }) {
             guard prefix.count >= 12 else { throw KaitoError.truncated }
-            let blockSize = BigEndian.uint64(prefix, at: 4)
-            guard blockSize > 0 else { throw KaitoError.malformed("Apple Archive block size is invalid") }
-            guard blockSize <= Self.maxBlockSize else {
-                throw KaitoError.unsupportedMethod("Apple Archive block size \(blockSize) exceeds 128 MiB")
-            }
+            blockSize = BigEndian.uint64(prefix, at: 4)
+            try Self.checkBlockSize(blockSize, limits: limits)
             compressionName = match.1
             isCompressed = true
         } else {
             throw KaitoError.unsupportedFormat
         }
 
-        let allocationLimit = Int(min(max(limits.maxDictionarySize, 4 * 1_024 * 1_024), Self.defaultAllocationCap))
-        let threadCount = max(1, options.resolvedDecodeThreads)
         let box: CompressedStreamBox?
         let decompressedLength: UInt64
         if isCompressed {
-            let opened = try CompressedStreamBox(source: source, allocationLimit: allocationLimit, threadCount: threadCount)
+            let opened = try Self.openStream(source: source, options: options)
             decompressedLength = opened.length
             box = opened
         } else {
@@ -281,8 +291,8 @@ final class AppleArchiveReader: FormatReader {
             let posixPermissions: UInt16?
             let specific: [String: String]
             let blob: BlobRecord?
-            /// 通常 file の cluster（"HLC:1" など）。
-            let clusters: [String]
+            /// 通常 file の cluster（種類ごとに高々 1 個）。
+            let clusters: [ClusterKey]
             let declaredSize: UInt64?
             let cksum: UInt32?
             let sha256Hex: String?
@@ -320,7 +330,8 @@ final class AppleArchiveReader: FormatReader {
             var hasACL = false
             var linkPath: String?
             var hardLinkCluster: UInt64?
-            var clusters: [String] = []
+            var cloneCluster: UInt64?
+            var sameContentCluster: UInt64?
             var declaredSize: UInt64?
             var posixMode: UInt16?
             var modDate: Date?
@@ -350,14 +361,9 @@ final class AppleArchiveReader: FormatReader {
                     else if key == Self.keyUID { uid = value }
                     else if key == Self.keyGID { gid = value }
                     else if key == Self.keySIZ { declaredSize = value }
-                    else if key == Self.keyHLC {
-                        hardLinkCluster = value
-                        clusters.append("HLC:\(value)")
-                    } else if key == Self.keyCLC {
-                        clusters.append("CLC:\(value)")
-                    } else if key == Self.keySLC {
-                        clusters.append("SLC:\(value)")
-                    }
+                    else if key == Self.keyHLC { hardLinkCluster = hardLinkCluster ?? value }
+                    else if key == Self.keyCLC { cloneCluster = cloneCluster ?? value }
+                    else if key == Self.keySLC { sameContentCluster = sameContentCluster ?? value }
                 case let .timespec(key, value):
                     if key == Self.keyMTM {
                         let seconds = Double(value.tv_sec) + Double(value.tv_nsec) / 1_000_000_000.0
@@ -437,20 +443,25 @@ final class AppleArchiveReader: FormatReader {
             metadataBytes = try Checked.add(metadataBytes, entryCost)
             try Checked.size(metadataBytes, limit: limits.maxTotalMetadataSize)
 
+            let clusters = kind == .file ? [
+                hardLinkCluster.map { ClusterKey(kind: 0, id: $0) },
+                cloneCluster.map { ClusterKey(kind: 1, id: $0) },
+                sameContentCluster.map { ClusterKey(kind: 2, id: $0) },
+            ].compactMap { $0 } : []
             let blob = kind == .file ? dataOffset.map {
                 BlobRecord(offset: $0, size: dataSize, cksum: expectedCksum, sha256Hex: expectedSHA256)
             } : nil
             drafts.append(Draft(
                 rawNameBytes: rawNameBytes, name: normalizedName, components: components, kind: kind,
                 modificationDate: modDate, posixPermissions: posixMode, specific: specific, blob: blob,
-                clusters: kind == .file ? clusters : [], declaredSize: declaredSize,
+                clusters: clusters, declaredSize: declaredSize,
                 cksum: expectedCksum, sha256Hex: expectedSHA256
             ))
         }
 
         // DAT を持つ通常 file を cluster ごとに覚え（最初の 1 件）、DAT の無い file は同じ cluster の中身を
         // 共有する（AA_FLAG_ARCHIVE_DEDUPLICATE_DAT で書いた書庫は cluster の 1 件だけが DAT を持つ）。
-        var clusterBlobs: [String: BlobRecord] = [:]
+        var clusterBlobs: [ClusterKey: BlobRecord] = [:]
         for draft in drafts {
             guard let blob = draft.blob else { continue }
             for cluster in draft.clusters where clusterBlobs[cluster] == nil {
@@ -466,34 +477,39 @@ final class AppleArchiveReader: FormatReader {
         for draft in drafts {
             var specific = draft.specific
             let content: Content
-            var size: UInt64 = 0
+            var size: UInt64? = 0
             if draft.kind != .file {
                 content = .none
             } else if let blob = draft.blob {
                 // 空の DAT も CKS / SH2 があれば照合する。
                 size = blob.size
                 content = blob.size > 0 || blob.cksum != nil || blob.sha256Hex != nil ? .blob(blob) : .none
-            } else if let shared = draft.clusters.lazy.compactMap({ clusterBlobs[$0] }).first,
-                      draft.declaredSize.map({ $0 == shared.size }) ?? true {
-                // 自分の CKS / SH2 があればそれで照合する。
+            } else if let shared = draft.clusters.lazy.compactMap({ clusterBlobs[$0] })
+                .first(where: { shared in draft.declaredSize.map { $0 == shared.size } ?? true }) {
+                // SIZ と大きさの合う共有先を使い、自分の CKS / SH2 があればそれで照合する。
                 size = shared.size
-                let blob = BlobRecord(
+                content = .blob(BlobRecord(
                     offset: shared.offset, size: shared.size,
                     cksum: draft.cksum ?? shared.cksum, sha256Hex: draft.sha256Hex ?? shared.sha256Hex
-                )
-                content = .blob(blob)
+                ))
             } else if draft.declaredSize == 0 || (draft.declaredSize == nil && draft.clusters.isEmpty) {
-                // 中身の無い空 file。
-                content = .none
+                // 中身の無い空 file。CKS / SH2 があれば空の入力に対して照合する。
+                content = draft.cksum != nil || draft.sha256Hex != nil
+                    ? .blob(BlobRecord(offset: 0, size: 0, cksum: draft.cksum, sha256Hex: draft.sha256Hex))
+                    : .none
             } else {
-                // SIZ が 0 より大きいのに DAT も共有先も無い（aa manifest の出力など）。
-                size = draft.declaredSize ?? 0
-                specific["unsupported"] = "Apple Archive entry without data"
+                // SIZ が 0 より大きいのに DAT も共有先も無い（aa manifest の出力など）。本文を出せないので
+                // 大きさは不明として出力の上限に数えず、SIZ は formatSpecific に残す。
+                size = nil
+                if let declared = draft.declaredSize { specific["declaredSize"] = String(declared) }
+                specific["unsupported"] = Self.missingDataReason
                 content = .missing
             }
-            try Checked.size(size, limit: limits.maxEntrySize)
-            totalUncompressed = try Checked.add(totalUncompressed, size)
-            try Checked.size(totalUncompressed, limit: limits.maxTotalUncompressedSize)
+            if let size {
+                try Checked.size(size, limit: limits.maxEntrySize)
+                totalUncompressed = try Checked.add(totalUncompressed, size)
+                try Checked.size(totalUncompressed, limit: limits.maxTotalUncompressedSize)
+            }
             entries.append(ArchiveEntry(
                 index: entries.count,
                 rawName: RawName(bytes: draft.rawNameBytes, declaredEncoding: .utf8, isDirectoryHint: draft.kind == .directory),
@@ -502,7 +518,7 @@ final class AppleArchiveReader: FormatReader {
                 kind: draft.kind,
                 uncompressedSize: size,
                 // DAT を共有する file と中身の無い file は自分の圧縮 byte を持たない。
-                compressedSize: isCompressed ? nil : (draft.kind == .file && draft.blob == nil && size > 0 ? nil : size),
+                compressedSize: isCompressed ? nil : (draft.kind == .file && draft.blob == nil && size != 0 ? nil : size),
                 modificationDate: draft.modificationDate,
                 posixPermissions: draft.posixPermissions,
                 isEncrypted: false,
@@ -519,9 +535,8 @@ final class AppleArchiveReader: FormatReader {
             entries: entries,
             contents: contents,
             isCompressed: isCompressed,
-            decompressedLength: decompressedLength,
-            allocationLimit: allocationLimit,
-            threadCount: threadCount
+            blockSize: blockSize,
+            decompressedLength: decompressedLength
         )
         self.streamBox = box
     }
@@ -533,10 +548,34 @@ final class AppleArchiveReader: FormatReader {
     }
 
     func reopened(options: ReaderOptions) throws -> sending (any FormatReader)? {
-        let reopenedBox = index.isCompressed
-            ? try CompressedStreamBox(source: source, allocationLimit: index.allocationLimit, threadCount: index.threadCount)
-            : nil
+        // 新しい options の復号並列数・辞書上限で展開 stream を開き直す（ZipReader / SevenZipReader と同じ）。
+        guard index.isCompressed else {
+            return AppleArchiveReader(source: source, index: index, streamBox: nil)
+        }
+        try Self.checkBlockSize(index.blockSize, limits: options.limits)
+        let reopenedBox = try Self.openStream(source: source, options: options)
+        guard reopenedBox.length == index.decompressedLength else {
+            throw KaitoError.malformed("Apple Archive stream length changed on reopen")
+        }
         return AppleArchiveReader(source: source, index: index, streamBox: reopenedBox)
+    }
+
+    /// block size は 1 以上、framework の上限（128 MiB）以下、`maxDictionarySize`（16 MiB 未満なら 16 MiB。
+    /// `PbzxHeader` と同じ）以下。framework は block size に応じて上限の要求を超えて確保しうるため、
+    /// 呼出側の辞書上限をここで照合する。
+    private static func checkBlockSize(_ blockSize: UInt64, limits: ReadLimits) throws {
+        guard blockSize > 0 else { throw KaitoError.malformed("Apple Archive block size is invalid") }
+        guard blockSize <= maxBlockSize else {
+            throw KaitoError.unsupportedMethod("Apple Archive block size \(blockSize) exceeds 128 MiB")
+        }
+        try Checked.size(blockSize, limit: max(limits.maxDictionarySize, 16 * 1_024 * 1_024))
+    }
+
+    private static func openStream(source: any ByteSource, options: ReaderOptions) throws -> CompressedStreamBox {
+        let allocationLimit = Int(min(max(options.limits.maxDictionarySize, 4 * 1_024 * 1_024), defaultAllocationCap))
+        return try CompressedStreamBox(
+            source: source, allocationLimit: allocationLimit, threadCount: max(1, options.resolvedDecodeThreads)
+        )
     }
 
     func stream(for entry: ArchiveEntry, limits: ReadLimits) throws -> EntryStream {
@@ -546,7 +585,7 @@ final class AppleArchiveReader: FormatReader {
         case .none:
             return try EntryStream.empty(entryIndex: entry.index, limits: limits)
         case .missing:
-            throw KaitoError.unsupportedMethod("Apple Archive entry without data (DAT)")
+            throw KaitoError.unsupportedMethod(Self.missingDataReason)
         case let .blob(record):
             blob = record
         }

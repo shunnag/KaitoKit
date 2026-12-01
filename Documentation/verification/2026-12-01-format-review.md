@@ -12,11 +12,15 @@ Electron ASAR・SquashFS 4.0・framed Snappy・LZOP の読み取り、18 file・
 | LZOP（`.lzo` / `.tzo`）と LZO1X 復号器 | 削除 | 復号器が参照元に GPL-2.0 の Linux kernel `lzo1x_decompress_safe` を挙げ、識別子と式も minilzo / kernel の命名をなぞっていた。[design.md §10](../design.md) の clean-room 規則に反する。書き直す場合は、削除した実装を見ていない者が公開文書から行う |
 | SquashFS 4.0 | 削除（2026-12-01 の利用者の判断） | 出自の記録が無く、LZO 復号に依存し、試験は自作 image だけだった。ロジックは残していない |
 | Apple Archive | 修正して出荷 | 2026-09-20 の裁定 7（libAppleArchive を §6 の許可リストに加える）を利用者が 2026-12-01 に承認 |
-| LZFSE・ASAR・framed Snappy | 修正して出荷 | 出自は公開仕様と MIT / BSD の資料（design.md §10） |
+| LZFSE・ASAR・framed Snappy | 修正して出荷 | 修正で読んだ資料は公開仕様と MIT / BSD の資料（design.md §10）。PR #98 の作者の入力は記録が無く確かめられないため、残る不確かさは 2026-12-01 の利用者の判断で受け入れた |
 
 削除した 2 形式は公開 enum から case ごと除いた（`ArchiveFormat.lzop` / `.squashfs` は一度も release していない）。
 署名を検出しないことを `FormatDetectorTests.testWithdrawnFormatSignaturesAreUnsupported`、raw value が無いことを
 `ArchiveFormatPublicValueTests` が固定する。
+
+削除したコード（`LZOPDecompressor.swift` 481 行、`SquashFSReader.swift` 875 行と両者の試験）は、main の公開履歴
+（commit `b15f773`、merge `4aa6ffc`）に残っている。どの tag・release にも含まれていない。この branch では履歴の
+書き換え（main の force push）をしておらず、書き換えるかどうかは利用者の判断に委ねる。
 
 ## 直した指摘
 
@@ -32,7 +36,8 @@ Electron ASAR・SquashFS 4.0・framed Snappy・LZOP の読み取り、18 file・
 - **framing の規則**。先頭は stream identifier、途中の identifier は内容を照合して読み飛ばす、0x02〜0x7F は
   `unsupportedMethod`、0x80〜0xFD と 0xFE は読み飛ばす、data chunk は展開後 65,536 byte まで、CRC は展開後の
   data に対する masked CRC-32C。圧縮 chunk の上限は仕様に無い 76,498 byte をやめ、仕様から導ける
-  4 + 5 + 5 × 65,536 byte（要素はどれも 1 byte 以上を出力し、1 出力 byte あたり最長 5 byte）にした。varint は
+  4 + 5 + 6 × 65,536 byte（要素はどれも 1 byte 以上を出力し、1 出力 byte あたり最も長いのは長さを 4 byte で
+  書いた 1 byte の literal の 6 byte）にした。varint は
   5 byte・2^32 − 1 まで。
 - **独立した oracle**（指摘 35 / 73）。snzip 1.0.5（`-t framing2`）で書いた 4 本の stream（3 chunk の text、非圧縮
   chunk の random、空、USTAR）を収録。CRC-32C は RFC 3720 の既知値（`123456789` → 0xE3069283、32 byte の 0 →
@@ -77,7 +82,8 @@ Electron ASAR・SquashFS 4.0・framed Snappy・LZOP の読み取り、18 file・
 - **DAT の無い file**（指摘 14 / 79）。`AA_FLAG_ARCHIVE_DEDUPLICATE_DAT` で書くと hard link・clone・同一内容の
   cluster（HLC / CLC / SLC）の 1 件だけが DAT を持つ（AppleArchive.framework の encoder で確認）。旧実装は残りを
   0 byte の file として成功扱いにしていた。同じ cluster の DAT を共有し、共有先が無く SIZ が 0 より大きい file
-  （`aa manifest`）は SIZ を一覧に出して読取を `unsupportedMethod` にする。存在しない `HLK` field の処理を外した。
+  （`aa manifest`）は一覧に出して読取を `unsupportedMethod` にする。この entry は本文を出せないので大きさを nil
+  にして出力の上限に数えず、SIZ は `formatSpecific["declaredSize"]` に出す。存在しない `HLK` field の処理を外した。
   GyoshukuKit が読む `hardLinkCluster` と `hasExtendedAttributes` の印は変えていない。
 - **上限**（指摘 11 / 12）。header 数を `maxEntryCount + maxMetadataRecordCount` で数える（旧実装は 65,537 個目の
   header で拒否）。展開後の長さを `options.outputLimit` で `expansionLimit` とも照合する（旧実装の照合は
@@ -88,7 +94,10 @@ Electron ASAR・SquashFS 4.0・framed Snappy・LZOP の読み取り、18 file・
   streaming 非対応のため 4 MiB 以下の block を一括で展開する。archive でない payload を同じ API で圧縮した stream は
   Apple Archive にしない。
 - **framework の設定**（指摘 19 / 22）。block size の上限を AAByteStream.h の 128 MiB にし、超えれば
-  `unsupportedMethod`。展開 stream に `ReaderOptions` の復号並列数を渡し、reopen でも引き継ぐ。並列復号の
+  `unsupportedMethod`、0 は `malformed`、`maxDictionarySize`（16 MiB 未満なら 16 MiB、`PbzxHeader` と同じ）を超えれば
+  `limitExceeded`。`pbze` / `pbz4` / `pbzz` / `pbzb` はこれらの block size でも Apple Archive と検出して reader の
+  error にし、`pbzx` は単一 stream の pbzx として扱う。展開 stream に `ReaderOptions` の復号並列数を渡し、
+  `reopen(options:)` では新しい options の並列数で開き直す。並列復号の
   メモリ予算への計上は未実装（framework は block buffer を自分で確保する）。framework から呼ばれる入力 adapter の
   状態は Mutex で守る。
 - **試験**（指摘 20 / 40）。`AppleArchiveHardeningTests` は `/usr/bin/aa`・`/usr/bin/cksum`・AppleArchive.framework で
@@ -130,16 +139,34 @@ Electron ASAR・SquashFS 4.0・framed Snappy・LZOP の読み取り、18 file・
 SHA-256 と生成条件は各 directory の `manifest.json` と `Tests/Fixtures/NOTICE` に記録した。snzip と node は
 試験 host（Mac mini、Homebrew）に導入し、@electron/asar は一時 directory に入れて生成後に削除した。
 
+## 2 回目の review（2026-12-01）
+
+修正 branch を別の review にかけ、blocker は無く、次を直した。
+
+| 指摘 | 修正 | 修正前の結果 |
+|---|---|---|
+| R2-7 ASAR の入れ子の数え方が UTF-8 前提 | JSONSerialization は BOM の無い UTF-16 / UTF-32 も受け付けるため、UTF-16LE の header では入れ子を数え損ねた。NUL を含まない妥当な UTF-8 の header だけを通し、検出の 64 byte も NUL を含めば ASAR としない | 2,000 段の UTF-16LE header を 512 KiB の thread で開くと試験 process が signal 10 で終了 |
+| R2-11 / R2-12 出自の記述 | design.md §10 を、元の作者の入力が確かめられないこと・修正で読んだ資料・書き直した部分・利用者の判断で受け入れた残りの不確かさ、に分けて書き直した。削除したコードが main の履歴に残ることを上に記した | — |
+| R2-0 `reopened(options:)` | 新しい options の復号並列数と辞書上限で展開 stream を開き直す | — |
+| R2-1 `aa manifest` の SIZ | 本文を出せない entry の SIZ を `uncompressedSize` に出さず（nil）、`maxEntrySize`・合計・展開倍率に数えない | SIZ の合計が倍率 4 を超える manifest の open が `total uncompressed size` で失敗、`maxEntrySize = 8` でも失敗 |
+| R2-2 / R2-3 / R2-10 block size | block size を `maxDictionarySize` とも照合し、0 や 128 MiB 超の `pbze` / `pbz4` / `pbzz` / `pbzb` も検出して reader の error にする | 公開 API では 0 / 256 MiB の block size が `unsupportedFormat`、辞書上限を下げても 64 MiB の block を開いた |
+| R2-4 cluster の保持量 | cluster は種類ごとに header の最初の 1 個だけを固定長の key で持つ | — |
+| R2-5 / R2-6 cluster の選び方と空 file | SIZ と大きさの合う cluster の DAT を選ぶ。DAT も中身も無い空 file も CKS / SH2 を空の入力で照合する。一覧の印と読取の error の文を揃えた | HLC と SLC を持つ DAT の無い file が `unsupportedMethod`、CKS の壊れた空 file を成功扱い |
+| R2-8 LZFSE の終端の再走査 | block header を 64 KiB の窓から読み、block ごとの読取を無くした | — |
+| R2-9 Snappy の圧縮 chunk の上限 | 1 出力 byte あたり最長 6 byte として 4 + 5 + 6 × 65,536 byte に直した | — |
+| R2-13 / R2-14 | DocC の概要に 4 形式、CHANGELOG に pbzx の判定の変化と `ArchiveEntry.crc32` の扱いを書いた | — |
+
 ## 試験結果
 
 手元（macOS 27.3、Xcode 27）で `swift build` と次の対象を実行し、失敗 0。全 suite は試験 host で別に実行する。
 
 ```console
-$ swift test --filter 'AppleArchive|Asar|Snappy|LZFSE|FormatDetector|CLISmoke|Compat|DocumentationConsistency|ArchiveFormat|SingleFile|Pbzx|CompressedNaming'
-Executed 197 tests, with 0 failures (0 unexpected)   # KaitoKitTests
+$ swift test --filter 'AppleArchive|Asar|Snappy|LZFSE|FormatDetector|CLISmoke|Compat|DocumentationConsistency|ArchiveFormat|SingleFile|Pbzx|CompressedNaming|ReleaseReview'
+Executed 200 tests, with 0 failures (0 unexpected)   # KaitoKitTests（2 回目の review の修正後）
 Executed 35 tests, with 0 failures (0 unexpected)    # KaitoKitCompatTests
 ```
 
 変異試験は `Scripts/fuzz/make-compressed-seeds.sh` の新しい seed 5 個（Snappy・ASAR・LZFSE・Apple Archive の
 lzfse / lzma）から `mutate.py --count 300 --require-payload-ranges` で作った変異を debug build の `kaito sha` に通し、
-終了コード 1 が 259 件、0 が 41 件、crash・hang は 0 件だった（ASan の smoke は CI の `compressed-payload-mutants`）。
+終了コード 1 が 259 件、0 が 41 件、crash・hang は 0 件だった（2 回目の review の修正後も同じ。ASan の smoke は CI の
+`compressed-payload-mutants`）。

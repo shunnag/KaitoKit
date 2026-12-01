@@ -13,7 +13,9 @@ import Foundation
 ///    (dmg) trailer; XZ, lzip, Apple Archive (a raw `AA01` / `YAA1` header whose
 ///    first field key is plausible, or a `pbze` / `pbz4` / `pbzx` / `pbzz` /
 ///    `pbzb` block stream whose first block decodes to such a header; only that
-///    first block is decoded), pbzx (any other `pbzx` stream), LZFSE (`bvx`
+///    first block is decoded; a `pbze` / `pbz4` / `pbzz` / `pbzb` header with a
+///    block size of 0 or above 128 MiB is also reported so that the reader can
+///    reject it), pbzx (any other `pbzx` stream), LZFSE (`bvx`
 ///    block magic), framed Snappy (stream identifier), WIM, CFB, CHM,
 ///    ARJ (main header authenticated), xar, LZ4, Zstandard (skippable frames
 ///    resolved by the first regular frame), RPM, CAB, structurally plausible
@@ -250,6 +252,10 @@ public enum FormatDetector {
             case .notArchive: if isPbzx { return .pbzx }
             case .undecided: return isPbzx ? .pbzx : .appleArchive
             }
+        } else if AppleArchiveReader.hasDedicatedCompressedMagic(prefix) {
+            // pbze / pbz4 / pbzz / pbzb で block size が 0 か 128 MiB 超。reader が malformed /
+            // unsupportedMethod を返す。pbzx は従来どおり単一 stream の pbzx として扱う。
+            return .appleArchive
         }
         if hasPrefix(prefix, PbzxHeader.magic) {
             return .pbzx

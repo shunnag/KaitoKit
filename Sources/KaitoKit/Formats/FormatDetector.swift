@@ -172,7 +172,7 @@ public enum FormatDetector {
             [0xed, 0xab, 0xee, 0xdb], [0x4d, 0x53, 0x43, 0x46],
             LzipMember.magic, PbzxHeader.magic, WIMHeader.signature, CFBHeader.signature,
             CHMHeader.signature, ARJHeader.identifier,
-            SquashFSReader.magic, SnappyFrameDecompressor.streamIdentifier, LZOPHeader.magic
+            SquashFSReader.magic, SnappyFrameDecompressor.streamIdentifier
         ] + AppleArchiveReader.rawMagics + AppleArchiveReader.dedicatedCompressedMagics.map(\.0) + LZFSEDecompressor.blockMagics
         if nativePrefixes.contains(where: { hasPrefix(bytes, $0) }) || XarHeader.isPlausibleHeader(bytes)
             || ZstdFrameHeader.hasMagic(bytes) || isBzip2Header(bytes)
@@ -243,7 +243,6 @@ public enum FormatDetector {
         if LZFSEDecompressor.hasMagic(prefix) { return .lzfse }
         if SquashFSReader.hasMagic(prefix) { return .squashfs }
         if SnappyFrameDecompressor.hasMagic(prefix) { return .snappy }
-        if LZOPHeader.hasMagic(prefix) { return .lzop }
         if hasPrefix(prefix, WIMHeader.signature) { return .wim }
         if hasPrefix(prefix, CFBHeader.signature) { return .compoundFile }
         if hasPrefix(prefix, CHMHeader.signature), prefix.count >= 8, [2, 3].contains(CHMBytes.u32(prefix, 4)) { return .chm }

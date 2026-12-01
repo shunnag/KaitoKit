@@ -628,8 +628,7 @@ final class SquashFSReader: FormatReader {
             let raw = try readByteRange(source: source, offset: offset, count: Int(storedSize))
             return try LZ4BlockDecoder.decode(raw, history: [], maximumSize: maximumOutput)
         case .lzo:
-            let raw = try readByteRange(source: source, offset: offset, count: Int(storedSize))
-            return try LZO1XDecompressor.decode(raw, maximumLength: maximumOutput)
+            throw KaitoError.unsupportedMethod("SquashFS LZO")
         case .lzma:
             let view = try BoundedByteSource(source: source, baseOffset: offset, length: storedSize)
             let header = try LZMAAloneHeader.read(source: view, limits: limits)

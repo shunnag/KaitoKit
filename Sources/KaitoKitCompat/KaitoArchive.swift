@@ -344,7 +344,6 @@ public final class KaitoArchive {
         case .asar: "ASAR"
         case .squashfs: "SquashFS"
         case .snappy: "Snappy"
-        case .lzop: "LZOP"
         }
     }
 

@@ -27,7 +27,6 @@ enum CompressedNaming {
         .init(suffix: ".tar.br", formats: [.brotli], impliesTar: true, isContainerAlias: true),
         .init(suffix: ".tar.lzfse", formats: [.lzfse], impliesTar: true, isContainerAlias: true),
         .init(suffix: ".tar.sz", formats: [.snappy], impliesTar: true, isContainerAlias: true),
-        .init(suffix: ".tar.lzo", formats: [.lzop], impliesTar: true, isContainerAlias: true),
         .init(suffix: ".tar.z", formats: [.compress], impliesTar: true, isContainerAlias: true),
 
         .init(suffix: ".cpio.gz", formats: [.gzip], impliesTar: false, isContainerAlias: true),
@@ -40,7 +39,6 @@ enum CompressedNaming {
         .init(suffix: ".cpio.br", formats: [.brotli], impliesTar: false, isContainerAlias: true),
         .init(suffix: ".cpio.lzfse", formats: [.lzfse], impliesTar: false, isContainerAlias: true),
         .init(suffix: ".cpio.sz", formats: [.snappy], impliesTar: false, isContainerAlias: true),
-        .init(suffix: ".cpio.lzo", formats: [.lzop], impliesTar: false, isContainerAlias: true),
         .init(suffix: ".cpio.z", formats: [.compress], impliesTar: false, isContainerAlias: true),
 
         .init(suffix: ".tgz", formats: [.gzip], impliesTar: true, isContainerAlias: true),
@@ -51,7 +49,6 @@ enum CompressedNaming {
         // .tlz は署名で LZMA_Alone と lzip を区別する。
         .init(suffix: ".tlz", formats: [.lzma, .lzip], impliesTar: true, isContainerAlias: true),
         .init(suffix: ".tbr", formats: [.brotli], impliesTar: true, isContainerAlias: true),
-        .init(suffix: ".tzo", formats: [.lzop], impliesTar: true, isContainerAlias: true),
         .init(suffix: ".tz", formats: [.compress], impliesTar: true, isContainerAlias: true),
         .init(suffix: ".taz", formats: [.compress], impliesTar: true, isContainerAlias: true),
         .init(suffix: ".cpgz", formats: [.gzip], impliesTar: false, isContainerAlias: true),
@@ -68,7 +65,6 @@ enum CompressedNaming {
         .init(suffix: ".lzfse", formats: [.lzfse], impliesTar: false, isContainerAlias: false),
         .init(suffix: ".lzvn", formats: [.lzfse], impliesTar: false, isContainerAlias: false),
         .init(suffix: ".sz", formats: [.snappy], impliesTar: false, isContainerAlias: false),
-        .init(suffix: ".lzo", formats: [.lzop], impliesTar: false, isContainerAlias: false),
         .init(suffix: ".z", formats: [.compress], impliesTar: false, isContainerAlias: false),
         .init(suffix: ".pbzx", formats: [.pbzx], impliesTar: false, isContainerAlias: false),
     ]

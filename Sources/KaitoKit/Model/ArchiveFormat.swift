@@ -118,9 +118,6 @@ public enum ArchiveFormat: String, Sendable, CaseIterable {
     /// Framed Snappy (`.sz` / `.tar.sz`) streams with masked CRC-32C verification.
     case snappy
 
-    /// LZOP (`.lzo` / `.tzo` / `.tar.lzo`) LZO1X streams with Adler-32 / CRC-32 verification.
-    case lzop
-
     /// UNIX compress (`.Z`) streams.
     case compress
 }

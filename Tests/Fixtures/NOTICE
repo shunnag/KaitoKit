@@ -251,6 +251,11 @@ Generated fixture sets added 2026-09-20 (project-owned inputs, MIT)
                             empty.sz 75605fd35293ed52e316629e8d3971affee9fee08518e6657188c9e51450a66f,
                             bundle.tar.sz 74a6dd7f3e378012ce5b007d3200fa7086faa9ea91d83f1ef7a5d93a91df6cd8
                             (payload SHA-256 and chunk lists in snappy/manifest.json).
+  asar/*.asar.b64 (2026-12-01) — @electron/asar 4.3.4 (MIT, npm) `asar pack` writer and `asar extract` reader
+                            around generate.py's project-owned trees; archive SHA-256:
+                            app.asar 0736df1457718c0d882809acaaaa312079c56eebb8fe5a59913050103fb82dff,
+                            root-link.asar f79cac9fed9f2e2544a3e80d2af5767c05391603a295bcf6661bb80fe93aa4db
+                            (file digests, link values and the commands in asar/manifest.json).
   pbzx/*.pbzx.b64         — macOS pkgbuild Payload (pbzx) + generate.py re-wraps; checked with xz + bsdtar.
   iso/zisofs-32k.iso.gz.b64, iso/zisofs-128k.iso.gz.b64 — GNU xorriso 1.5.8 zisofs images (133,120 bytes
                             each before gzip); SHA-256 of the images:

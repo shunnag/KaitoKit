@@ -205,6 +205,10 @@ def main():
     notice = ("対象ファイル: Sources/KaitoKit/Text/LanguageExemplars.swift\n"
               f"生成元: Unicode CLDR ({SOURCE})、取得日 2026-09-14\n"
               "主・補助文字集合を加工したデータ。適用ライセンス: Unicode License v3。\n"
+              "Sources/KaitoKit/Text/NameEncodingScorer.swift のキリル文字の語頭表には、\n"
+              "Unicode CLDR 48 の common/annotations (https://github.com/unicode-org/cldr/tree/release-48/common/annotations) と、\n"
+              "国連『世界人権宣言』の翻訳 (https://www.ohchr.org/en/human-rights/universal-declaration/translations)、\n"
+              "NLTK udhr2 公開資料 (https://github.com/nltk/nltk_data/blob/gh-pages/DATASET-LICENSES.md) の語頭の集計を使用した。\n"
               "以下は配布元 inbox/cldr/LICENSE の全文です。\n\n")
     # NOTICE also contains independent third-party credits after the CLDR license.
     # Preserve them when updating the repository or generating into a new output.

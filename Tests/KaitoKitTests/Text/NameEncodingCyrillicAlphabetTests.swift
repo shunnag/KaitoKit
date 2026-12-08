@@ -7,12 +7,18 @@ final class NameEncodingCyrillicAlphabetTests: XCTestCase {
         return Array(try XCTUnwrap(name.data(using: encoding)))
     }
 
-    func testSharedCyrillicLettersNeedTheSpecificWrittenLanguage() throws {
+    func testCyrillicOpeningPairUsesIndependentEvidenceOrTheLanguageHint() throws {
         let ambiguous = try bytes("Плато", codec: "x-mac-cyrillic")
         XCTAssertEqual(ambiguous, try bytes("Џлато", codec: "windows-1251"))
         XCTAssertEqual(EncodingDetector.detect(bytes: ambiguous, policy: .automatic(likelyLanguage: "ru_RU")).string, "Плато")
         XCTAssertEqual(EncodingDetector.detect(bytes: ambiguous, policy: .automatic(likelyLanguage: "sr")).string, "Џлато")
-        XCTAssertEqual(EncodingDetector.detect(bytes: ambiguous, policy: .automatic(likelyLanguage: nil)).string, "Џлато")
+        XCTAssertEqual(EncodingDetector.detect(bytes: ambiguous, policy: .automatic(likelyLanguage: nil)).string, "Плато")
+        // Both texts contain the Serbian openings of these names; an unlisted
+        // three-letter sequence never overrules an attested initial pair.
+        for name in ["Џон", "Џакарта"] {
+            let encoded = try bytes(name, codec: "windows-1251")
+            XCTAssertEqual(EncodingDetector.detect(bytes: encoded, policy: .automatic(likelyLanguage: nil)).string, name)
+        }
         for codec in ["x-mac-cyrillic", "windows-1251"] {
             let jazz = try bytes("Џез", codec: codec)
             XCTAssertEqual(EncodingDetector.detect(bytes: jazz, policy: .automatic(likelyLanguage: "sr")).string, "Џез")

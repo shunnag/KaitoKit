@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import XCTest
 @testable import KaitoKit
@@ -28,8 +29,13 @@ final class VolumeLocalityHintTests: XCTestCase {
             }
             FileAccessPolicy.releaseIdleCachedHandles()
             try FileManager.default.moveItem(at: url, to: moved)
-            try Data([9, 8, 7]).write(to: url)
             XCTAssertEqual(try readByteRange(source: source, offset: 0, count: 3), [1, 2, 3])
+            XCTAssertTrue(byteSourceIsOnNonLocalVolume(source))
+            FileAccessPolicy.releaseIdleCachedHandles()
+            try Data([9, 8, 7]).write(to: url)
+            XCTAssertThrowsError(try readByteRange(source: source, offset: 0, count: 3)) {
+                XCTAssertEqual($0 as? KaitoError, .io(ESTALE))
+            }
             XCTAssertTrue(byteSourceIsOnNonLocalVolume(source))
             XCTAssertEqual(counter.value, 1)
         }

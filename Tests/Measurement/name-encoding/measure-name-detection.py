@@ -23,13 +23,14 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 
 
 ROOT = Path(__file__).resolve().parents[3]
 # RFC 1456 の自前 codec は生成器の表を共有する。採点・CF 正解復号の経路は変えない。
 import_module("make-name-corpus")
 BUCKETS = ("1", "2–3", "4–7", "8+")
-LABELS = {"kaito_ja": "kaito(ja)", "kaito_none": "kaito(none)", "kaito_zh": "kaito(zh)", "udet": "udet"}
+LABELS = {"kaito_ja": "kaito(ja)", "kaito_none": "kaito(none)", "kaito_match": "kaito(標本言語)", "kaito_zh": "kaito(zh)", "udet": "udet"}
 CODECS = {
     "shift-jis": "cp932", "windows-31j": "cp932", "cp932": "cp932",
     "euc-kr": "cp949", "cp949": "cp949", "windows-949": "cp949", "ks-c-5601-1987": "cp949",
@@ -195,6 +196,39 @@ def length_bucket(text):
     if count == 0:
         raise ValueError("non-ASCII corpus row has no non-ASCII scalar")
     return "1" if count == 1 else "2–3" if count <= 3 else "4–7" if count <= 7 else "8+"
+
+
+def single_non_ascii_script(text):
+    """Four or more non-ASCII letters, all in one supported writing system."""
+    count = 0
+    script = None
+    for char in text:
+        if char.isascii() or not char.isalpha():
+            continue
+        name = unicodedata.name(char, "").removeprefix("HALFWIDTH ").removeprefix("FULLWIDTH ")
+        current = name.split(" ", 1)[0]
+        if current == "CJK" and "IDEOGRAPH" in name:
+            current = "HAN"
+        elif current not in {"LATIN", "CYRILLIC", "HEBREW", "ARABIC", "GREEK",
+                             "THAI", "HANGUL", "HIRAGANA", "KATAKANA"}:
+            return None
+        if script is not None and script != current:
+            return None
+        script = current
+        count += 1
+    return script if count >= 4 else None
+
+
+def byte_gold_collisions(names, mismatches, matching_language):
+    """Empirical lower bound for an exact decoder with only these input fields."""
+    counts = defaultdict(Counter)
+    for identifier, lang, _, raw, text in names:
+        if identifier not in mismatches:
+            key = (raw.lower(), lang if matching_language else None)
+            counts[key][text] += 1
+    contested = [values for values in counts.values() if len(values) > 1]
+    return {"groups": len(contested), "rows": sum(sum(v.values()) for v in contested),
+            "minimum_incorrect": sum(sum(v.values()) - max(v.values()) for v in contested)}
 
 
 def metric():
@@ -376,6 +410,26 @@ def measure(args):
         output = run(f"archives-{detector}", [args.kaito, "detect-encoding", "--archive", *options, archives_path])
         archive_results[detector] = keyed_output(output, [r[0] for r in archives], 4)
 
+    if args.matching_language:
+        detectors.append("kaito_match")
+        with tempfile.TemporaryDirectory(prefix="language-hints-", dir=args.out_dir) as temporary:
+            for label, rows, extra, target in [("names", names, [], single_results),
+                                               ("archives", archives, ["--archive"], archive_results)]:
+                by_language = defaultdict(list)
+                for row in rows:
+                    by_language[row[1]].append(row)
+                collected = {}
+                elapsed = 0.0
+                for index, (lang, batch) in enumerate(sorted(by_language.items())):
+                    path = Path(temporary) / f"{label}-{index}.tsv"
+                    path.write_text("".join("\t".join(row) + "\n" for row in batch), encoding="utf-8")
+                    key = f"{label}-kaito_match-{index}"
+                    raw = run(key, [args.kaito, "detect-encoding", *extra, "--language", lang, path])
+                    collected.update(keyed_output(raw, [row[0] for row in batch], 4))
+                    elapsed += timings[key]
+                target["kaito_match"] = collected
+                timings[f"{label}-kaito_match"] = elapsed
+
     unknown_mimes = Counter()
     ud_names = {}
     ud_archives = {}
@@ -412,6 +466,7 @@ def measure(args):
             groups["single_by_encoding"][(entry["lang"], entry["truth_iana"])]
             for k in (1, 2, 3, 5, 10, 30, 100):
                 groups["archive_by_encoding_k"][(entry["lang"], entry["truth_iana"], k)]
+    script_competition = defaultdict(Counter)
     for identifier, lang, truth, hex_value, text in names:
         results = {}
         for detector, values in single_results.items():
@@ -426,6 +481,19 @@ def measure(args):
             mime = ud_names[identifier]
             results["udet"] = (mime, [decode_udet(bytes.fromhex(hex_value), mime)], 0)
         excluded = identifier in mismatches
+        if args.matching_language and not excluded and sum(ord(c) > 127 for c in text) >= 4:
+            gold_script = single_non_ascii_script(text)
+            for detector, (_, strings, _) in results.items():
+                if strings == [text]:
+                    continue
+                other_script = single_non_ascii_script(strings[0] or "")
+                if gold_script and other_script:
+                    key = "same_script" if gold_script == other_script else "different_scripts"
+                elif gold_script:
+                    key = "gold_only"
+                else:
+                    key = "prediction_only" if other_script else "neither"
+                script_competition[lang, detector][key] += 1
         for group in [totals["single"], groups["single_by_language"][(lang,)],
                       groups["single_by_encoding"][(lang, truth)], groups["single_by_length"][(lang, truth, length_bucket(text))]]:
             accumulate(group, excluded, [text], truth, results)
@@ -512,6 +580,15 @@ def measure(args):
                                   "archive": sum(v == "(nil)" for v in ud_archives.values())},
               "totals": {key: finish(value) for key, value in totals.items()},
               **{key: table_rows(value, dimensions[key]) for key, value in groups.items()}}
+    if args.matching_language:
+        report["single_byte_gold_collisions"] = {
+            "without_language": byte_gold_collisions(names, mismatches, False),
+            "with_language": byte_gold_collisions(names, mismatches, True),
+        }
+        report["single_script_competition"] = {
+            lang: {d: dict(script_competition[lang, d]) for d in detectors}
+            for lang in sorted({row[1] for row in names})
+        }
     if baseline is not None:
         report["baseline_comparison"] = baseline_comparison(report, baseline)
     (args.out_dir / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -563,6 +640,7 @@ def main():
     parser.add_argument("--out-dir", type=Path, default=ROOT / ".build/name-corpus")
     parser.add_argument("--corpus", type=Path, default=ROOT / ".build/name-corpus")
     parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--matching-language", action="store_true", help="also use the source language tag for each name and archive")
     parser.add_argument("--self-check", action="store_true")
     args = parser.parse_args()
     if args.self_check:

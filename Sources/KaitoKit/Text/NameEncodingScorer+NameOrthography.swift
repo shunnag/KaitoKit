@@ -14,7 +14,23 @@ extension NameEncodingScorer {
         var length = 0
         var last: UInt32 = 0
         let italian = UInt64(1) << exemplarLanguages.firstIndex(of: "it")!
-        for p in properties {
+        for (i, p) in properties.enumerated() {
+            if p.scalar == 0xE8 || p.scalar == 0xC8 {
+                // -ière / -ières has an open accented syllable before final silent e.
+                if i > 0, properties[i - 1].scalar | 0x20 == 0x69, i + 2 < properties.count,
+                   properties[i + 1].scalar | 0x20 == 0x72, properties[i + 2].scalar | 0x20 == 0x65 {
+                    var end = i + 3
+                    if end < properties.count, properties[end].scalar | 0x20 == 0x73 { end += 1 }
+                    if end < properties.count ? !properties[end].letter : end < Tuning.scoringScalarLimit { score[1] += 1 }
+                }
+                // In c’è the apostrophe joins the elided clitic ci to the verb è.
+                if i >= 2, properties[i - 2].scalar | 0x20 == 0x63,
+                   i == 2 || !properties[i - 3].letter,
+                   properties[i - 1].scalar == 0x27 || properties[i - 1].scalar == 0x2019,
+                   (i + 1 < properties.count ? !properties[i + 1].letter : i + 1 < Tuning.scoringScalarLimit) {
+                    score[0] += 1
+                }
+            }
             if p.letter {
                 length += 1
                 italianWord = italianWord && p.mainMask & italian != 0
@@ -533,10 +549,16 @@ extension NameEncodingScorer {
         }
         if values.contains(where: distinctiveVowel) {
             for word in values.split(whereSeparator: { let p = traits($0); return !p.letter && !p.mark }) {
-                guard word.count >= 3, let marked = word.firstIndex(where: distinctiveVowel) else { continue }
+                guard word.count >= 2, let marked = word.firstIndex(where: distinctiveVowel) else { continue }
                 let text = String(String.UnicodeScalarView(word.compactMap(Unicode.Scalar.init)))
                 if !isVietnameseSyllable(text) {
-                    result.reject("vi-marked-syllable", marked, values[marked], penalty: 1)
+                    // A tone written as a separate combining mark is positive Vietnamese
+                    // evidence even when a clipped filename ends inside its syllable.
+                    let hasBareMarker = word.contains { [UInt32(0x102), 0x103, 0x1A0, 0x1A1, 0x1AF, 0x1B0].contains($0) }
+                    let stronger = hasBareMarker && !word.contains(where: isVietnameseTone)
+                    if stronger || word.count >= 3 {
+                        result.reject("vi-marked-syllable", marked, values[marked], penalty: stronger ? 3 : 1)
+                    }
                 }
             }
         }

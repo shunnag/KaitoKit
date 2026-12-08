@@ -880,7 +880,8 @@ enum NameEncodingScorer {
     }
 
     static func ranked(_ results: [Result], likelyLanguage: String?, fromWindows: Bool = false,
-                       turkishIcelandicAmbiguity: Bool = false, cyrillicSamples: () -> [[UInt8]] = { [] }) -> [Result] {
+                       turkishIcelandicAmbiguity: Bool = false, singleName: () -> [UInt8]? = { nil },
+                       cyrillicSamples: () -> [[UInt8]] = { [] }) -> [Result] {
         let lang = language(likelyLanguage)
         let eligible = results.filter { result in
             guard NameEncodingCandidates.all[result.candidateIndex].nameEncoding == .tcvn3,
@@ -924,6 +925,10 @@ enum NameEncodingScorer {
                     sorted.insert(chosen, at: 0)
                 }
             }
+        }
+        if likelyLanguage == nil, let preferred = chineseOverThai(sorted, sample: singleName) {
+            let chosen = sorted.remove(at: preferred)
+            sorted.insert(chosen, at: 0)
         }
         if let preferred = cyrillicAlphabetPreference(sorted, language: lang, samples: cyrillicSamples) {
             let chosen = sorted.remove(at: preferred)

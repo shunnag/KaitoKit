@@ -37,4 +37,21 @@ final class NameEncodingWesternContextTests: XCTestCase {
         }
     }
 
+    func testFrenchSilentEndingAndItalianElision() {
+        func evidence(_ text: String) -> SIMD2<Double> {
+            NameEncodingScorer.westernEvidence(text.unicodeScalars.map { NameEncodingScorer.traits($0.value) })
+        }
+        XCTAssertGreaterThan(evidence("rivière")[1], evidence("rivièrement")[1])
+        XCTAssertGreaterThan(evidence("c’è")[0], evidence("c’č")[0])
+        XCTAssertEqual(evidence("Jelièke")[1], 0)
+    }
+
+    func testMalformedBareVietnameseMarkersAndCombiningTones() {
+        func issues(_ word: String) -> [NameEncodingScorer.Violation] {
+            NameEncodingScorer.orthography(word, language: "vi").violations.filter { $0.rule == "vi-marked-syllable" }
+        }
+        XCTAssertEqual(issues("Ơa").count, 1)
+        XCTAssertTrue(issues("Ơi").isEmpty)
+    }
+
 }

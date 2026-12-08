@@ -202,7 +202,11 @@ def main():
     lines.extend(["    ]", "", "    static let allTable = table + additionalTable", "}", ""])
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text("\n".join(lines), encoding="utf-8")
-    notice = ("対象ファイル: Sources/KaitoKit/Text/LanguageExemplars.swift\n"
+    notice = ("対象ファイル: Sources/KaitoKit/Text/ThaiAnnotationPairs.swift\n"
+              "生成元: Unicode CLDR 48 common/annotations/th.xml (https://github.com/unicode-org/cldr/blob/release-48/common/annotations/th.xml)\n"
+              "Copyright © 1991–2025 Unicode, Inc. 隣接するタイ文字対の有無を集計。適用ライセンス: 下記 Unicode License v3。\n"
+              "\n"
+              "対象ファイル: Sources/KaitoKit/Text/LanguageExemplars.swift\n"
               f"生成元: Unicode CLDR ({SOURCE})、取得日 2026-09-14\n"
               "主・補助文字集合を加工したデータ。適用ライセンス: Unicode License v3。\n"
               "Sources/KaitoKit/Text/NameEncodingScorer.swift のキリル文字の語頭表には、\n"

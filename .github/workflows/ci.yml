@@ -11,9 +11,9 @@ name: CI
 # pull_request と合わせて同じ commit に job が二重に走る(2026-09-11 PR #5 で確認)。
 # tag の push では起動しない。tag は PR で検査済みの main の merge commit に付ける。
 # tag と main の二重起動は macos-26-intel の待ちを 30 分超に伸ばした(2026-10-11/12)。
-# 文書だけの変更では起動しない。ただしテストが読む文書は除外しない
+# 文書のみの PR は軽量チェックを行う。main の文書だけの変更では起動しない。ただしテストが読む文書は除外しない
 # (Tests/KaitoKitTests/Documentation/DocumentationConsistencyTests.swift)。
-# 一覧は Scripts/ci/check_paths_filter.py が plan job で検査する。push と pull_request で同じ一覧にする。
+# 一覧は Scripts/ci/check_paths_filter.py が plan job で検査する。PR の分類も push の対象一覧を使う。
 on:
   push:
     branches: [main]
@@ -31,19 +31,6 @@ on:
       - 'Documentation/verification/2026-09-22-sevenzip-deflate64.md'
       - 'Documentation/verification/2026-09-22-small-method-gaps.md'
   pull_request:
-    paths:
-      - '**'
-      - '!Documentation/**'
-      - 'Documentation/formats.md'
-      - 'Documentation/verification/README.md'
-      - 'Documentation/verification/2026-09-19-release-review.md'
-      - 'Documentation/verification/2026-09-22-dmg.md'
-      - 'Documentation/verification/2026-09-22-hfsplus-decmpfs.md'
-      - 'Documentation/verification/2026-09-22-release-review-0.8.1.md'
-      - 'Documentation/verification/2026-09-22-release-review-0.9.0.md'
-      - 'Documentation/verification/2026-09-22-rpm-stripped-payload.md'
-      - 'Documentation/verification/2026-09-22-sevenzip-deflate64.md'
-      - 'Documentation/verification/2026-09-22-small-method-gaps.md'
   workflow_dispatch:
   schedule:
     - cron: "17 15 * * *"
@@ -66,10 +53,20 @@ jobs:
     # hang は 6 時間待たず、通常の所要時間の約2倍で失敗させる。
     timeout-minutes: 5
     outputs:
+      docs_only: ${{ steps.paths.outputs.docs_only }}
       full: ${{ steps.decide.outputs.full }}
       runtime-matrix: ${{ steps.decide.outputs.runtime-matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      - name: Classify the merged PR changes
+        if: github.event_name == 'pull_request'
+        id: paths
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          python3 Scripts/ci/check_paths_filter.py --classify-pr >> "$GITHUB_OUTPUT"
       - name: Check CI tooling and paths filter
         run: |
           set -euo pipefail
@@ -138,11 +135,14 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           SKIP: ${{ steps.lookup.outputs.skip }}
+          DOCS_ONLY: ${{ steps.paths.outputs.docs_only }}
           LOOKUP_OUTCOME: ${{ steps.lookup.outcome }}
         run: |
           set -euo pipefail
           full=true
-          if [ "$LOOKUP_OUTCOME" = success ] && [ "$SKIP" = true ]; then
+          if [ "$DOCS_ONLY" = true ]; then
+            full=false
+          elif [ "$LOOKUP_OUTCOME" = success ] && [ "$SKIP" = true ]; then
             full=false
           elif [ "$LOOKUP_OUTCOME" != success ]; then
             printf 'gate の確認に失敗したため全 CI\n' >> "$GITHUB_STEP_SUMMARY"
@@ -720,3 +720,22 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           overwrite: true
+
+  required-pr:
+    name: Required CI
+    if: always() && github.event_name == 'pull_request'
+    needs: [plan, record-tested-tree]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Verify the PR outcome
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          DOCS_ONLY: ${{ needs.plan.outputs.docs_only }}
+          SUITE_RESULT: ${{ needs.record-tested-tree.result }}
+        run: |
+          test "$PLAN_RESULT" = success
+          case "$DOCS_ONLY:$SUITE_RESULT" in
+            true:skipped|false:success) exit 0 ;;
+            *) echo "Unexpected PR result ($DOCS_ONLY, $SUITE_RESULT)" >&2; exit 1 ;;
+          esac

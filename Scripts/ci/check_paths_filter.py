@@ -2,6 +2,7 @@
 """テストと script が読む文書を CI の paths filter が除外しないことを検査する。"""
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -16,6 +17,7 @@ def parse_paths(text):
     lists = {}
     in_on = False
     event = None
+    events = set()
     in_paths = False
     for line in text.splitlines():
         if line == "on:":
@@ -28,7 +30,10 @@ def parse_paths(text):
         match = re.fullmatch(r"  ([\w_]+):", line)
         if match:
             event = match.group(1)
+            events.add(event)
             in_paths = False
+        elif event == "pull_request" and line.startswith(("    paths:", "    paths-ignore:")):
+            raise FilterError("pull_request must run for every path")
         elif line == "    paths:" and event in ("push", "pull_request"):
             if event in lists:
                 raise FilterError("duplicate paths list for " + event)
@@ -42,10 +47,8 @@ def parse_paths(text):
                 raise FilterError("unsupported paths item: " + line.strip())
             else:
                 in_paths = False
-    if not lists.get("push") or not lists.get("pull_request"):
-        raise FilterError("missing push or pull_request paths list")
-    if lists["push"] != lists["pull_request"]:
-        raise FilterError("push and pull_request paths lists differ")
+    if not lists.get("push") or "pull_request" not in events:
+        raise FilterError("provide push paths and leave pull_request unfiltered")
     return lists["push"]
 
 
@@ -66,7 +69,7 @@ def glob_regex(pattern):
         else:
             parts.append(re.escape(pattern[index]))
             index += 1
-    return re.compile("".join(parts))
+    return re.compile("".join(parts), re.DOTALL)
 
 
 def triggers(path, patterns):
@@ -124,10 +127,6 @@ on:
       - '!{doc}**'
       - '{doc}read-*.md'
   pull_request:
-    paths:
-      - '**'
-      - '!{doc}**'
-      - '{doc}read-*.md'
   workflow_dispatch:
   schedule:
     - cron: "17 15 * * *"
@@ -138,6 +137,7 @@ jobs:
     assert not triggers(doc + "ignored.md", patterns)
     assert not triggers(doc + "read-a.md", patterns + ["!" + doc + "**"])
     assert glob_regex("a/**").fullmatch("a/b/c")
+    assert triggers("Sources/a\nb.swift", patterns)
     assert not glob_regex("a/*").fullmatch("a/b/c")
     assert glob_regex("a/?.md").fullmatch("a/b.md")
     assert not glob_regex("a/?.md").fullmatch("a/bb.md")
@@ -147,8 +147,10 @@ jobs:
     assert [item[0] for item in found] == [doc + "read-a.md", doc + "read-b.md", "README.md"]
     check(patterns, found)
     failures = [
-        lambda: parse_paths(workflow.replace(f"      - '{doc}read-*.md'", f"      - '{doc}other.md'", 1)),
-        lambda: parse_paths("on:\n  push:\n    paths:\n      - '**'\n"),
+        lambda: parse_paths(workflow.replace("  pull_request:", "  pull_request:\n    paths:\n      - '**'")),
+        lambda: parse_paths("on:\n  pull_request:\n"),
+        lambda: parse_paths(workflow.replace("  pull_request:", "  unused:")),
+        lambda: parse_paths(workflow.replace("  pull_request:", "  pull_request:\n    paths-ignore:\n      - '**'")),
         lambda: check(patterns, [(doc + "ignored.md", "Tests/Mini.swift", 1)]),
         lambda: references(files, ["README.md"]),
         lambda: check([doc + "**"], []),
@@ -165,11 +167,20 @@ jobs:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--classify-pr", action="store_true")
     parser.add_argument("--workflow", type=Path, default=Path(".github/workflows/ci.yml"))
     args = parser.parse_args()
     try:
         if args.self_test:
             self_test()
+        elif args.classify_pr:
+            parent = subprocess.check_output(["git", "rev-parse", "HEAD^1"], text=True).strip()
+            if parent != os.environ["BASE_SHA"]:
+                raise FilterError("PR merge base does not match its first parent")
+            changes = subprocess.check_output(["git", "diff", "--no-renames", "--name-only", "-z", parent, "HEAD", "--"])
+            patterns = parse_paths(args.workflow.read_text(encoding="utf-8"))
+            full = any(triggers(os.fsdecode(path), patterns) for path in changes.split(b"\0") if path)
+            print("docs_only=" + ("false" if full else "true"))
         else:
             tracked = subprocess.check_output(["git", "ls-files", "-z"], text=True).split("\0")
             tracked = sorted(path for path in tracked if path)

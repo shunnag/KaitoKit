@@ -6,6 +6,7 @@
 
 ## [0.25.0] - 2026-12-08
 
+- 古い Amiga の LHA 書庫で圧縮されたガイドがフォルダとして表示される問題と、最後のファイル直後で終わる書庫を開けない問題を修正した。[公開書庫118ファイルの検証](Documentation/verification/2026-12-08-amiga-lha.md)
 - CAB の Quantum 圧縮を展開できるようにした。フォルダ内の複数ブロックにまたがる辞書と算術モデルを引き継ぐ。Microsoft DIAMOND で作成した CAB の展開結果を照合した。
 - solid 7z の個別読み取り用に `ArchiveReader.streamForRandomAccess(_:)` を追加した。独立した LZMA2 の辞書リセットを検証できた範囲では、途中のページへ直接移動できる。隣のページへ進む場合は動作中のデコーダーを引き継ぐ。[SMB での計測](Documentation/verification/2026-12-08-sevenzip-random-access-smb.md)
 - `ReaderOptions.solidHistoryBudget` で、暗号化されていない solid 書庫の最近の展開結果を、複数の読み取り処理で共有するメモリ予算内に保持できる。`ArchiveKeyDerivationScope` を共有すると、同じ本での 7z・RAR5 の鍵導出にも共通の上限がかかる。

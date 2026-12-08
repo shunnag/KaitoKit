@@ -2194,8 +2194,9 @@ data は skip size から拡張を除いた長さ、または 0x42 の 64 bit �
 ByteSource・FormatReader の要件、ReaderOptions の項目、reopen 時の記述子数は変えない。
 
 `LHAArchiveTerminator` は `.zeroByte(offset:)`・`.emptyNameDirectoryMember(range)`・`.endOfFile`。
-空名の `-lhd-` 終端は member 数に含めず、その後ろは読まない。LArc または匿名 member を含む書庫の EOF
-受理条件は従来どおり。level 2 の header 長の下位 byte が 0 の tl-S11 も、従来どおり zeroByte で止まる。
+空名の `-lhd-` 終端は member 数に含めず、その後ろは読まない。LArc・匿名 member のある書庫に加え、
+作成 OS 指定のない level 0 の最終 member の非空本文が物理 EOF で完結するときも `.endOfFile` を返す。
+level 2 の header 長の下位 byte が 0 の tl-S11 は zeroByte で止まる。
 `LHATrailingBytes` は zeroByte の後ろだけを分類し、長さ 0 は `.none`、65,536 以下はまとめて読んで
 `.zeros(count:)` / `.nonZero(count:)`、それより長ければ読まず `.unchecked(count:)`。
 zeroByte 以外では `.notApplicable`。短い read は残りを読み、読み取りの失敗は KaitoError を返す。

@@ -77,17 +77,23 @@ enum NameEncodingScorer {
     }
 
     static func language(_ tag: String?) -> String? {
-        guard let tag else { return nil }
-        let parts = tag.lowercased().split(separator: "-")
-        guard let primary = parts.first else { return nil }
-        if primary == "zh" {
-            if parts.contains("hant") { return "zh-Hant" }
-            if parts.contains("hans") { return "zh" }
-            return parts.contains("tw") || parts.contains("hk") ? "zh-Hant" : "zh"
+        guard let tag, !tag.isEmpty else { return nil }
+        if exemplars[tag] != nil { return tag }
+        // Foundation uses CLDR aliases, likely scripts and legacy locale separators.
+        let identifier = Locale.canonicalLanguageIdentifier(from: tag)
+        let locale = Locale.Language(identifier: identifier)
+        guard let code = locale.languageCode?.identifier else { return nil }
+        let script = locale.script?.identifier
+        if code == "zh" {
+            switch script {
+            case "Hant": return "zh-Hant"
+            case "Hans": return "zh"
+            default: return nil
+            }
         }
-        if primary == "sr", parts.contains("latn") { return "sr-Latn" }
-        let value = primary == "no" ? "nb" : String(primary)
-        return exemplars[value] != nil ? value : nil
+        if code == "sr", script == "Latn" { return "sr-Latn" }
+        guard exemplars[code] != nil, script == Locale.Language(identifier: code).script?.identifier else { return nil }
+        return code
     }
 
     // 設計書「採点 5」: 公知の短い頻出・識別文字リスト。コーパスから集計しない。
@@ -672,7 +678,9 @@ enum NameEncodingScorer {
             switch p.category {
             case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .otherLetter,
                  .nonspacingMark, .spacingMark, .enclosingMark, .decimalNumber: return nil
-            case .modifierLetter, .otherNumber: return 0
+            case .modifierLetter: return 0
+            case .otherNumber:
+                if !(0xBC...0xBE).contains(p.scalar) { return 0 }
             case .openPunctuation, .closePunctuation: break
             case .initialPunctuation, .finalPunctuation,
                  .otherPunctuation, .dashPunctuation, .connectorPunctuation:
@@ -685,6 +693,17 @@ enum NameEncodingScorer {
         let right = offset + 1 < properties.count ? properties[offset + 1] : nil
         let beside = left?.letter == true || right?.letter == true
         let between = left?.letter == true && right?.letter == true
+        // ¼ ½ ¾ は数量。Latin 小文字の間に数字のない分数が入る綴りは弱い反証とする。
+        if p.category == .otherNumber {
+            return left?.script == .latin && left?.lower == true
+                && right?.script == .latin && right?.lower == true ? -1 : 0
+        }
+        // Broken bar is a separator. A lexical initial directly adjoining two lowercase letters
+        // competes with ISO-8859-15 Š; spaced separators and isolated symbols remain usable.
+        if p.scalar == 0xA6, left?.letter != true, right?.script == .latin, right?.lower == true,
+           offset + 2 < properties.count, properties[offset + 2].script == .latin, properties[offset + 2].lower {
+            return -1
+        }
         // 括弧は両側が字母の位置だけを減点し、通常の括弧付き副題は許す。
         if between, p.category == .openPunctuation || p.category == .closePunctuation { return -2 }
         // ASCII の circumflex も分離した修飾記号。語頭でも字母の隣なら Sk の −5 を適用する。

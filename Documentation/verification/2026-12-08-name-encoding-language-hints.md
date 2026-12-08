@@ -42,6 +42,21 @@ Mac Cyrillic と Windows-1251 の近接候補が1字だけ違い、指定言語�
 
 `71a2053` との差は、記事名の開発分割で be・bg・mk・ru・sr・uk の標本言語を指定した場合、単名247件、書庫40件が新規正答、元の正答を失った例は0件だった。CLDR の地域表示名は単名229件が新規正答で、損失0、k=10書庫は差0。無ヒントではこの字母規則は適用しない。6言語をそれぞれ他のすべての言語の CLDR 地域名にわざと誤指定すると、延べ1,074件が新規正答、13件が正答から誤答になった。セルビア語の `Џ` が、ロシア語・ブルガリア語・ウクライナ語の誤指定では `П` に置き換わる例があった。
 
+## ヒントのない語尾の証拠
+
+非 ASCII 部分が母音点なしのヘブライ字母だけの名前で、2字以上の語幹と `ים` または `ות` が語の境界で終わる場合に弱い証拠を一度だけ与える。どちらも一般的な複数の語尾で、同じ綴りはほかの語形にも現れる。簡体字では行政区分の表記 `县`・`镇`・`乡` が3個以上の漢字に続き、語末にある場合を数える。名前にこれらがない場合や、語末が採点範囲の外にある場合の減点はない。[ヘブライ語アカデミーの文法概説](https://eng.hebrew-academy.org.il/overview-of-hebrew/)・[中国の行政区分とその表記、第30条](https://www.court.gov.cn/zixun/xiangqing/87342.html)
+
+`369d311` を基準に開発分割を無ヒントで比較すると、ヘブライ語は長い単名8件と書庫4件、簡体字は長い単名4件が新たに正答となった。38言語の開発分割で正答から誤答への変化は0件。長い単名の正答はヘブライ語1,264/1,375（91.93%）、簡体字1,500/1,631（91.97%）。標本言語を使う条件では単名、書庫とも正答の変化は0件。短い単名の識別誤りは残る。
+
+規則確定後、既存の38言語の CLDR XML の長い単位表示名と、CLDR 48 の中国語行政区画表示名を新たに評価した。無ヒントの正答は単名14,602 → 14,627/18,422（ヘブライ語24・簡体字1件の改善、損失0）、書庫2,997/3,140で同数。標本言語では単名17,132、書庫3,075で同数。地域表示名だけの先の試料では正答数は変わらなかった。中国語行政区画の原データは暫定訳や繁体字の表記も含み、生成時に表記を正規化しない。[Unicode CLDR 48 の行政区画表示名](https://github.com/unicode-org/cldr/blob/release-48/common/subdivisions/zh.xml)
+
+追加試料の生成には次を使い、同じ測定器へ `--corpus "$scratch/units"` を渡す。
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/unicode-org/cldr/release-48/common/subdivisions/zh.xml -o "$scratch/zh-subdivisions.xml"
+python3 "$tools/make-region-name-corpus.py" --kind units --cldr inbox/cldr --zh-subdivisions "$scratch/zh-subdivisions.xml" --out-dir "$scratch/units"
+```
+
 ## 再現
 
 両版の release ビルドの `kaito` への絶対パスを `KAITO_BEFORE`、`KAITO_AFTER` に指定する。記事名の取得元と分割方法は生成器と既存の測定手順を参照する。[測定手順](../../Tests/Measurement/name-encoding/README.md)

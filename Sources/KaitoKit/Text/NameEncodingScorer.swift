@@ -579,6 +579,14 @@ enum NameEncodingScorer {
                 if [UInt32(0x5E74), 0x6708, 0x65E5].contains(value),
                    (0x30...0x39).contains(previous.scalar) { total += 2 }
             }
+            // Simplified spellings of county, town and township at the end of a Han place name.
+            if candidate.form == .gb18030, offset >= 3,
+               value == 0x53BF || value == 0x9547 || value == 0x4E61,
+               ruleProperties[offset - 1].script == .han, ruleProperties[offset - 2].script == .han,
+               ruleProperties[offset - 3].script == .han,
+               (offset + 1 < ruleProperties.count ? !ruleProperties[offset + 1].letter : offset + 1 < Tuning.scoringScalarLimit) {
+                total += 2
+            }
             if candidate.isCJK, offset < zones.count, !p.bad {
                 if p.script == .han, p.letter {
                     // 設計書「採点 2」: 漢字の集合と区分類は同じ文字の妥当性を測る（Documentation/verification/2026-09-14-name-encoding-multilingual.md）。

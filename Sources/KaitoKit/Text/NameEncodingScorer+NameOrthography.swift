@@ -291,6 +291,7 @@ extension NameEncodingScorer {
             guard !context.flags.isDisjoint(with: relevant) else { return result }
         }
 
+        var plainHebrewPlural = false
         var base = Script.other
         var cyrillicCount = 0
         var hardSigns = 0
@@ -324,6 +325,15 @@ extension NameEncodingScorer {
                 }
                 if p.mark, (0x5B0...0x5C7).contains(value), base != .hebrew {
                     result.reject("he-mark-base", i, value, penalty: 3)
+                }
+                // Unpointed -im and -ot are common plural endings. Require two stem
+                // letters and a complete boundary, including a following filename dot.
+                if i >= 3, next?.letter != true, i + 1 < properties.count || i + 1 < Tuning.scoringScalarLimit,
+                   (value == 0x5DD && properties[i - 1].scalar == 0x5D9 ||
+                    value == 0x5EA && properties[i - 1].scalar == 0x5D5),
+                   properties[i - 2].script == .hebrew, properties[i - 2].letter,
+                   properties[i - 3].script == .hebrew, properties[i - 3].letter {
+                    plainHebrewPlural = true
                 }
                 if p.letter, p.script == .hebrew {
                     let internalLetter = next?.letter == true && next?.script == .hebrew
@@ -381,6 +391,10 @@ extension NameEncodingScorer {
             }
             if p.letter { base = p.script }
             else if !p.mark { base = .other }
+        }
+        if plainHebrewPlural, properties.allSatisfy({ $0.scalar < 128 || $0.script == .hebrew && $0.letter }) {
+            result.score += 1
+            result.positive += 1
         }
         // й / щ の比率はキリル各言語で観測する。ъ は母音として使う bg を含めず、短名には比率を推定しない。
         if native == .cyrillic, cyrillicCount >= 12 {

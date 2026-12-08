@@ -206,7 +206,11 @@ def main():
               f"生成元: Unicode CLDR ({SOURCE})、取得日 2026-09-14\n"
               "主・補助文字集合を加工したデータ。適用ライセンス: Unicode License v3。\n"
               "以下は配布元 inbox/cldr/LICENSE の全文です。\n\n")
-    args.notice.write_bytes(notice.encode("utf-8") + (args.cldr_dir / "LICENSE").read_bytes())
+    # NOTICE also contains independent third-party credits after the CLDR license.
+    # Preserve them when updating the repository or generating into a new output.
+    current = args.notice if args.notice.exists() else ROOT / "NOTICE"
+    suffix = current.read_bytes().partition(b"\nSPDX-License-Identifier: Unicode-3.0\n")[2]
+    args.notice.write_bytes(notice.encode("utf-8") + (args.cldr_dir / "LICENSE").read_bytes() + suffix)
     print(f"{len(counts)} 言語を生成（主/補助の範囲数）: " + ", ".join(counts))
     print(f"Swift 表: {args.output.stat().st_size:,} bytes（採点器接続済み {len(TASK_B_LANGUAGES)} 言語）")
 

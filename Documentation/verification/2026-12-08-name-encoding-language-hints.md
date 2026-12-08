@@ -77,6 +77,8 @@ python3 "$tools/make-region-name-corpus.py" --kind units --cldr inbox/cldr --zh-
 
 開発分割の単名はヒントなしで14件、正しい言語ヒントで12件が誤答から正答へ移った。両条件とも正答から誤答への変更は0件だった。開発分割とは別に集めた CLDR の38言語の言語名・通貨表示名・メタゾーン名125,388件では、いずれの条件でも正誤は変わらなかった。
 
+CLDR の補助評価は `make-region-name-corpus.py --kind display --cldr inbox/cldr --out-dir "$scratch/display"` で生成できる。言語名の別表示や、数により異なる通貨名も取り、各言語の文字列を重複除去する。記事名開発分割と同じ符号化で往復できた125,388単名を比較すると、母音列の変更後は無ヒント92,557 → 92,560（繁体字2件・ベラルーシ語1件）、標本言語108,275 → 108,277（ベトナム語2件）。いずれも正答損失は0件だった。
+
 ## 再現
 
 両版の release ビルドの `kaito` への絶対パスを `KAITO_BEFORE`、`KAITO_AFTER` に指定する。記事名の取得元と分割方法は生成器と既存の測定手順を参照する。[測定手順](../../Tests/Measurement/name-encoding/README.md)

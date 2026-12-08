@@ -40,6 +40,14 @@ enum NameEncodingScorer {
         static let scoringScalarLimit = 256
     }
 
+    private static let geographicWordEndings: Set<UInt64> = {
+        let terms = ["水库", "水庫", "街道", "冰川", "平原", "草原", "沙漠", "高原", "湿地", "濕地", "水道", "群岛", "群島", "半岛", "半島", "海峡", "海峽", "海湾", "海灣", "山脉", "山脈", "盆地", "瀑布", "运河", "運河", "河流", "湖泊", "公园", "公園", "港口", "机场", "機場", "铁路", "鐵路", "鉄路", "车站", "車站"]
+        return Set(terms.map { word in
+            let letters = word.unicodeScalars
+            return UInt64(letters.first!.value) << 32 | UInt64(letters.last!.value)
+        })
+    }()
+
     struct Result {
         let candidateIndex: Int
         let string: String
@@ -586,6 +594,13 @@ enum NameEncodingScorer {
                ruleProperties[offset - 3].script == .han,
                (offset + 1 < ruleProperties.count ? !ruleProperties[offset + 1].letter : offset + 1 < Tuning.scoringScalarLimit) {
                 total += 2
+            }
+            if candidate.isCJK, p.script == .han, offset >= 3,
+               (offset + 1 < ruleProperties.count ? !ruleProperties[offset + 1].letter : offset + 1 < Tuning.scoringScalarLimit),
+               ruleProperties[offset - 1].script == .han, ruleProperties[offset - 2].script == .han,
+               ruleProperties[offset - 3].script == .han,
+               geographicWordEndings.contains(UInt64(ruleProperties[offset - 1].scalar) << 32 | UInt64(value)) {
+                total += 4
             }
             if candidate.isCJK, offset < zones.count, !p.bad {
                 if p.script == .han, p.letter {

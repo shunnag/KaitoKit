@@ -617,7 +617,7 @@ XADMaster は UDF を読めません。BIN/CUE などの生 sector image（2352 
 - RAR4 の custom VM、dictionary size が変わる solid 構成、unpack version 15 の旧暗号。
 - RAR5 のサイズ不明の暗号化 stored entry（file copy の参照は参照先の本文を返す `.file` として公開）。
 - LHA `-pm1-` / `-pm2-` / `-lh2-` / `-lh3-`（一覧はできるが読み取りは `unsupportedMethod`）。
-- CAB の Quantum（一覧のみ）と、複数 cabinet にまたがる file。
+- 複数の CAB cabinet にまたがる file。
 - RPM の drpm、cpio でない payload、file list tags が不足した `07070X`（圧縮済み payload を 1 entry として公開）。
   stripped `07070X`（rpm ≥ 4.12 の 4 GB 超 file、rpm 6 の既定）は header tags から名前・サイズ・mode を復元して列挙・読み取り可能。
 - cpio の PWB、HP-UX device number の解釈、device node の再作成（`.cpgz` / `.cpio.<codec>` と pbzx の Payload は展開して列挙）。
@@ -655,7 +655,7 @@ gzip、bzip2、xz、zstd、LZ4、LZMA (`.lzma`)、lzip (`.lz`)、brotli (`.br`)�
 > - RAR5: encrypted stored entries of unknown size (file-copy references are
 >   exposed as `.file` entries that return the target's content).
 > - LHA: `-pm1-`, `-pm2-`, `-lh2-` and `-lh3-` (listed, but reading fails with `unsupportedMethod`).
-> - CAB: Quantum (listed only) and a file that spans several cabinets.
+> - CAB: a file that spans several cabinets.
 > - RPM: drpm, non-cpio payloads and `07070X` without usable file-list tags are exposed as one compressed
 >   payload entry. Stripped `07070X` (files over 4 GB since rpm 4.12; the default in rpm 6) can be listed
 >   and read, with names, sizes and modes restored from header tags.

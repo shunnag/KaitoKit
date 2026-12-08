@@ -138,9 +138,13 @@ final class CabReader: FormatReader {
         let file = files[entry.index]
         guard file.continued == nil else { throw KaitoError.unsupportedMethod("cab multi-cabinet set") }
         let index = Int(file.folderIndex), folder = folders[Int(file.folderIndex)]
-        guard folder.method <= 1 || folder.method == 3 else { throw KaitoError.unsupportedMethod("cab \(folder.methodName)") }
+        guard folder.method <= 3 else { throw KaitoError.unsupportedMethod("cab \(folder.methodName)") }
         try Checked.size(folderSizes[index], limit: limits.maxTotalUncompressedSize)
         if folder.method == 1 { try Checked.size(32768, limit: limits.maxDictionarySize) }
+        if folder.method == 2 {
+            guard (10...21).contains(folder.windowBits) else { throw KaitoError.malformed("cab Quantum window bits") }
+            try Checked.size(UInt64(1 << folder.windowBits), limit: limits.maxDictionarySize)
+        }
         if folder.method == 3 {
             guard (15...21).contains(folder.windowBits) else { throw KaitoError.malformed("cab LZX window bits") }
             try Checked.size(UInt64(1 << folder.windowBits), limit: limits.maxDictionarySize)
@@ -198,7 +202,8 @@ final class CabReader: FormatReader {
                     decoder = try LZXFolderDecompressor(source: source, blocks: blocks, windowBits: folder.windowBits,
                         outputSize: outputSize, dictionarySizeLimit: dictionarySizeLimit, folderContinues: folderContinues)
                 } else {
-                    decoder = MSZIPDecompressor(source: source, blocks: blocks, stored: folder.method == 0)
+                    let quantum = folder.method == 2 ? try QuantumDecoder(windowBits: folder.windowBits) : nil
+                    decoder = CabBlockDecompressor(source: source, blocks: blocks, stored: folder.method == 0, quantum: quantum)
                 }
             }
             return SolidRangeDecompressor(coordinator: self, generation: generation,

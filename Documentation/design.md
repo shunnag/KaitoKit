@@ -252,6 +252,13 @@ KaitoKit 側で行う。
 
 ## 10. 出自(プロベナンス)と参照の規則
 
+CAB Quantum の `QuantumDecoder.swift` は exav の MIT 版
+[`qtm.rs`](https://github.com/sylvinus/exav/blob/66d44c17306cc1da66a9c292e6fdc94d17baca0a/crates/exav-unpack/src/formats/cab_parse/qtm.rs)
+の Swift 移植。モジュール冒頭は機能仕様からの実装、cabextract は出力照合に使用したと記す。
+元の機能仕様の名称・著者・本文は示されていない。
+同じ版の [NOTICE §1f](https://github.com/sylvinus/exav/blob/66d44c17306cc1da66a9c292e6fdc94d17baca0a/NOTICE) が `cab_parse/` 全体に記した
+rust-cab の著作権表示と [exav の MIT 許諾](https://github.com/sylvinus/exav/blob/66d44c17306cc1da66a9c292e6fdc94d17baca0a/LICENSE) をルートの `NOTICE` に収録した。
+
 **StuffIt 対応の出自一覧（2026-09-13、bd `cooViewer-gu28`）。** StuffIt の実装入力は
 利用者所有の形式再構築レポート（`inbox/stuffit/`、SHA256SUMS）の**散文と形式定数**を基本とする。
 slice 7 の JPEG だけは、利用者が明示的に許可した独立実装 `stuffitx_jpeg*.py` 6 ファイルを
@@ -615,8 +622,7 @@ folder 内の CFDATA をまたいで引き継がれる**。zlib では block ご
 予約領域(flags 0x0004)があると CFFOLDER と CFDATA のレコード長が伸びる。
 多分割キャビネットは、フラグが立っていても手元のキャビネットのファイルは通常どおり読み、
 実際にまたぐファイルだけを個別に拒否する(XADMaster の挙動を実測して合わせた)。
-Quantum は一覧のみ対応し、展開時に具体的な unsupportedMethod を返す
-(`cooViewer-c1vj.6`)。LZX は 2026-09-12 の追補で展開に対応した。
+Quantum は CFDATA ごとに算術復号器を初期化し、適応モデルと 10〜21 bit の辞書を folder ごとに保持する。LZX は 2026-09-12 の追補で展開に対応した。
 ZIP の DOS 日時変換は `Core/DOSTimestamp.swift` へ移して両 reader で共有する。
 CAB では不正な日時を nil とし、書庫を失敗させない。
 検証値・再実行手順は [CAB 検証記録](verification/2026-09-09-cab.md)。

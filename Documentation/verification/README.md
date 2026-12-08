@@ -13,6 +13,8 @@
 | [2026-12-08-rar29-ppmd-tar.md](2026-12-08-rar29-ppmd-tar.md) | 2026-12-08 | RAR4・PPMd・LZ4の展開時間と出力の照合 | v0.25.0 |
 | [2026-12-08-archive-name-codecs.md](2026-12-08-archive-name-codecs.md) | 2026-12-08 | ペルシャ語・アイスランド語・ベトナム語の旧符号化 | v0.25.0 |
 | [2026-12-08-name-encoding-language-hints.md](2026-12-08-name-encoding-language-hints.md) | 2026-12-08 | 文字コード判定の言語・書庫構成別評価 | v0.25.0 |
+| [2026-12-08-chinese-name-detection.md](2026-12-08-chinese-name-detection.md) | 2026-12-08 | 簡体字の長名、EUC-JP・CP874 との競合と処理時間 | v0.25.0 |
+| [2026-12-08-hebrew-greek-overlap.md](2026-12-08-hebrew-greek-overlap.md) | 2026-12-08 | ギリシャ語の正答への影響と追加判定の不採用理由 | v0.25.0 |
 | [2026-12-08-hebrew-name-detection.md](2026-12-08-hebrew-name-detection.md) | 2026-12-08 | ヘブライ語の単語内の文字の並びと日付の評価 | v0.25.0 |
 | [2026-12-01-format-review.md](2026-12-01-format-review.md) | 2026-12-01 | PR #98 の新形式の review、Apple Archive・LZFSE・ASAR・framed Snappy の修正、2 形式の削除 | v0.24.0 |
 | [2026-11-05-codec-performance.md](2026-11-05-codec-performance.md) | 2026-11-05 | LZ4 小 block 集約、LArc・PPMd・RAR・LZX の最適化、0.22.1 の LZ4 早期終了・両機計測 | v0.22.0 / v0.22.1 |

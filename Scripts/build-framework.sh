@@ -35,6 +35,12 @@ done
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+# GitHub のソース配布にも含まれる変更履歴から公開版を得る。
+PACKAGE_VERSION="$(awk -F '[][]' '/^## \[[0-9]+\.[0-9]+\.[0-9]+\]/ { print $2; exit }' "$ROOT_DIR/CHANGELOG.md")"
+if [[ -z "$PACKAGE_VERSION" ]]; then
+    echo "error: missing package version in CHANGELOG.md" >&2
+    exit 1
+fi
 FRAMEWORKS_DIR="$ROOT_DIR/Frameworks"
 FRAMEWORK="$FRAMEWORKS_DIR/KaitoKit.framework"
 EXECUTABLE="$FRAMEWORK/Versions/A/KaitoKit"
@@ -65,6 +71,7 @@ SWIFT_VERSION="$(run_swift --version 2>/dev/null | sed -n '1p')"
 if [[ -f "$EXECUTABLE" && -f "$STAMP_FILE" && -f "$ARCHS_STAMP_FILE" ]] && \
         [[ "$(<"$STAMP_FILE")" == "$SWIFT_VERSION" && \
            "$(<"$ARCHS_STAMP_FILE")" == "${ARCHS[*]}" ]] && \
+        [[ "$(plutil -extract CFBundleShortVersionString raw -o - "$FRAMEWORK/Resources/Info.plist" 2>/dev/null)" == "$PACKAGE_VERSION" ]] &&
         verify_architectures >/dev/null 2>&1; then
     if [[ -z "$(find "$ROOT_DIR/Sources" "$ROOT_DIR/Package.swift" \
             "$SCRIPT_DIR/build-framework.sh" \
@@ -194,7 +201,7 @@ install_module() {
 install_module KaitoKit
 install_module KaitoKitCompat
 
-cat > "$RESOURCES_DIR/Info.plist" <<'PLIST'
+cat > "$RESOURCES_DIR/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -212,7 +219,7 @@ cat > "$RESOURCES_DIR/Info.plist" <<'PLIST'
 	<key>CFBundlePackageType</key>
 	<string>FMWK</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.1.0</string>
+	<string>$PACKAGE_VERSION</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
 	<key>LSMinimumSystemVersion</key>

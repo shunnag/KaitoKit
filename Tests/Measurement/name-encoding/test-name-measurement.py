@@ -7,17 +7,17 @@ measure = import_module('measure-name-detection')
 
 
 class MeasurementTests(unittest.TestCase):
-    def test_invalid_cf_table_is_separate_from_codec_mismatch_for_every_detector(self):
+    def test_cp861_is_counted_when_the_public_decoder_matches(self):
         detectors = list(measure.LABELS)
         results = {d: ('cp861', ['same'], 0) for d in detectors}
         group = measure.new_group(detectors)
         measure.accumulate(group, True, ['same'], 'cp861', results)
         measure.accumulate(group, False, ['same'], 'cp861', results)
         self.assertEqual(group['rows'], 2)
-        self.assertEqual(group['cf_table_invalid'], 2)
-        self.assertEqual(group['codec_mismatch'], 0)
-        self.assertEqual(group['eligible'], 0)
-        self.assertTrue(all(m['correct'] == 0 for m in group['detectors'].values()))
+        self.assertEqual(group['cf_table_invalid'], 0)
+        self.assertEqual(group['codec_mismatch'], 1)
+        self.assertEqual(group['eligible'], 1)
+        self.assertTrue(all(m['correct'] == 1 for m in group['detectors'].values()))
 
     def test_other_mismatches_and_exact_equality_are_unchanged(self):
         group = measure.new_group(['kaito_ja'])

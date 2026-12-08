@@ -13,7 +13,7 @@ enum TarParser {
     ) throws -> (
         entries: [ArchiveEntry],
         records: [TarEntryRecord],
-        nameEncoding: String.Encoding?,
+        nameCodec: ArchiveNameEncoding?,
         layout: TarLayoutStorage?
     ) {
         let layout = recordsLayout ? TarLayoutStorage.Builder(recovery: recoverDamagedArchives) : nil
@@ -335,7 +335,7 @@ enum TarParser {
             try checkCancellation(every: index)
             if pending.name.declaredEncoding == nil {
                 switch policy {
-                case .fixed:
+                case .fixed, .tcvn3:
                     undecoratedNames.append(pending.name.bytes)
                 case .automatic, .utf8Only:
                     if !EncodingDetector.isStrictUTF8(pending.name.bytes) {
@@ -344,7 +344,7 @@ enum TarParser {
                 }
             }
         }
-        let archiveEncoding = EncodingDetector.detectArchiveEncoding(
+        let archiveEncoding = EncodingDetector.detectArchiveNameEncoding(
             names: undecoratedNames,
             policy: policy,
             maximumBatchByteCount: Int(clamping: limits.maxMetadataSize)
@@ -353,7 +353,7 @@ enum TarParser {
         if let archiveEncoding {
             let decodedNames = EncodingDetector.decodeArchiveNames(
                 undecoratedNames,
-                as: archiveEncoding,
+                using: archiveEncoding,
                 maximumBatchByteCount: Int(clamping: limits.maxMetadataSize)
             )
             archiveDecodedNames.reserveCapacity(undecoratedNames.count)

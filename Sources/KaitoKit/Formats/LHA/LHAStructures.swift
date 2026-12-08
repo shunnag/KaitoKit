@@ -19,7 +19,7 @@ struct LHAUnpublishedMember: Sendable {
 struct LHAParsedArchive {
     let entries: [ArchiveEntry]
     let records: [LHAEntryRecord]
-    let nameEncoding: String.Encoding?
+    let nameCodec: ArchiveNameEncoding?
     let firstHeaderOffset: UInt64
     let terminator: LHAArchiveTerminator?
     let unpublishedMembers: [LHAUnpublishedMember]

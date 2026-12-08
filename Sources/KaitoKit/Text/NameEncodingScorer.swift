@@ -32,6 +32,7 @@ enum NameEncodingScorer {
             "iso-8859-10": 0.3, "cp437": 0.2, "cp865": 0.15, "x-mac-icelandic": 0.1,
             "iso-8859-16": 0.25, "cp852": 0.15, "x-mac-romanian": 0.05, "x-mac-croatian": 0.05,
             "cp855": 0.15, "x-mac-ukrainian": 0.05, "x-mac-thai": 0.05,
+            "cp861": 0.15, "viscii": 0.15, "tcvn3": 0.15,
         ]
         /// 採点で読む先頭の scalar 数（1 byte 候補では byte 数）。EncodingDetector の日本語経路の上限と同じ値。
         static let scoringScalarLimit = 256
@@ -319,7 +320,7 @@ enum NameEncodingScorer {
     // 同じ言語集合・同じ復号 scalar 列には同じ証拠を与える。候補間の表の差を一度だけ求め、
     // その差に入力 byte が触れない場合だけ計算を共有する。prior と厳密復号の成否は共有しない。
     static let equivalentTables: [[EquivalentTable]] = NameEncodingCandidates.all.enumerated().map { index, candidate in
-        guard candidate.form == .single, candidate.name != "windows-1258" else { return [] }
+        guard candidate.form == .single, !candidate.isVietnamese else { return [] }
         return (0..<index).compactMap { previous in
             let other = NameEncodingCandidates.all[previous]
             guard other.form == .single, other.languages == candidate.languages else { return nil }
@@ -345,7 +346,7 @@ enum NameEncodingScorer {
             // 256 bit の存在集合と未定義集合の交差で、復号・採点より先に候補を落とす。
             if candidate.form == .single, (candidate.undefinedBytes & byteEvidence.present) != .zero { continue }
             let text: String
-            if archive, candidate.form == .single, candidate.name != "windows-1258" {
+            if archive, candidate.form == .single, !candidate.isVietnamese {
                 // 書庫集計では採点に使わない文字列を生成せず、全 byte の厳密性と表引きだけを行う。
                 text = ""
             } else {
@@ -465,8 +466,11 @@ enum NameEncodingScorer {
                               requireVietnameseEvidence: Bool, nonBMP: inout [UInt32: Traits], byteEvidence: ByteEvidence, collectLanguages: Bool) -> Result? {
         let candidate = NameEncodingCandidates.all[candidateIndex]
         let candidateLanguage = languageData[candidateIndex]
-        let vietnamese = candidate.name == "windows-1258"
-        if vietnamese, requireVietnameseEvidence, !vietnameseEvidence(text) { return nil }
+        let vietnamese = candidate.isVietnamese
+        if vietnamese, requireVietnameseEvidence {
+            let eligible = candidate.nameEncoding == .tcvn3 ? tcvn3Evidence(text, likelyVietnamese: true) : vietnameseEvidence(text)
+            if !eligible { return nil }
+        }
         // 採点だけ NFC、呼出側へ返す scalar 列は保存する（Documentation/verification/2026-09-14-name-encoding-multilingual.md）。
         let scoringText = vietnamese ? String(text.unicodeScalars.prefix(Tuning.scoringScalarLimit)).precomposedStringWithCanonicalMapping : text
         let single = candidate.form == .single && !vietnamese
@@ -504,6 +508,7 @@ enum NameEncodingScorer {
         var rules = LetterRuleState(skipLatinDensity: vietnamese, greek: candidateLanguage.greek)
         var hanOnly = true
         var sawHan = false
+        var koreanScriptChanges = 0
         let halfWidth = candidate.isJapanese && properties.contains { (0xFF61...0xFF9F).contains($0.scalar) }
             && JapaneseNameEncodingResolver.isLikelyHalfWidthName(text)
         let scores: [ScalarScore]
@@ -517,6 +522,18 @@ enum NameEncodingScorer {
             let ruleProperty = ruleProperties[offset]
             if (0x2500...0x25FF).contains(ruleProperty.scalar), !cjkGeometricNotation(ruleProperties, at: offset) { rules.penalty -= 3 }
             rules.append(ruleProperty)
+            if candidate.form == .cp949 {
+                // 漢字の語幹とハングルの助詞の接続を許し、同じ綴りの中で往復した場合だけ弱く減点する。
+                if offset > 0, ruleProperty.script == .hangul || ruleProperty.script == .han {
+                    let previous = ruleProperties[offset - 1].script
+                    if previous == .han || previous == .hangul {
+                        if previous != ruleProperty.script {
+                            koreanScriptChanges += 1
+                            if koreanScriptChanges == 2 { rules.penalty -= 0.5 }
+                        }
+                    } else { koreanScriptChanges = 0 }
+                } else { koreanScriptChanges = 0 }
+            }
             if repeated[offset] { if value > 127 { count += 1 }; continue }
             if p.letter, value > 127 {
                 if p.script == .han { sawHan = true } else { hanOnly = false }
@@ -541,6 +558,19 @@ enum NameEncodingScorer {
             let tooLong = offset < excessive.count && excessive[offset]
             var fixed: Double? = symbolScore(ruleProperties, at: offset)
             if tooLong { fixed = -2 }
+            // 数字を trail に取る GB18030 の四バイト形が、隣接する漢字とともに現れるときの構造上の証拠。
+            if offset < zones.count, zones[offset].fourByteSequence, p.script == .han,
+               (offset > 0 && ruleProperties[offset - 1].script == .han ||
+                offset + 1 < ruleProperties.count && ruleProperties[offset + 1].script == .han) { total += 3 }
+
+            // GB/T 15834 §4.14 の外国名の中点と、日中で共通する年月日の位置を採点する。
+            if candidate.isCJK, offset > 0 {
+                let previous = ruleProperties[offset - 1]
+                if value == 0xB7, previous.script == .han, offset + 1 < ruleProperties.count,
+                   ruleProperties[offset + 1].script == .han { total += 5 }
+                if [UInt32(0x5E74), 0x6708, 0x65E5].contains(value),
+                   (0x30...0x39).contains(previous.scalar) { total += 2 }
+            }
             if candidate.isCJK, offset < zones.count, !p.bad {
                 if p.script == .han, p.letter {
                     // 設計書「採点 2」: 漢字の集合と区分類は同じ文字の妥当性を測る（Documentation/verification/2026-09-14-name-encoding-multilingual.md）。
@@ -569,7 +599,7 @@ enum NameEncodingScorer {
         let membership = Double((0..<candidate.languages.count).reduce(Int16.min) { max($0, totals[$1]) }) / 2
         let frequency = Double(bonuses.max()) / 2
         total += membership + frequency
-        rules.finish()
+        rules.finishName()
         var value = total / Double(max(1, count)) + rules.penalty
         let western = properties.contains(where: { $0.script == .latin && $0.scalar > 127 }) ? westernEvidence(ruleProperties) : .zero
         value += western.sum()
@@ -723,9 +753,24 @@ enum NameEncodingScorer {
         // 候補を追加するときは family 内の順序を明示し、種別だけの既定値で同点にしない。
         Tuning.priors[candidate.name]!
     }
-    static func ranked(_ results: [Result], likelyLanguage: String?, fromWindows: Bool = false) -> [Result] {
+    // Six CP1254 letters share their bytes with the Icelandic ÐÝÞ/ðýþ in CP1252.
+    static func containsTurkishIcelandicAmbiguity(_ bytes: [UInt8]) -> Bool {
+        bytes.contains { [0xD0, 0xDD, 0xDE, 0xF0, 0xFD, 0xFE].contains($0) }
+    }
+
+    static func ranked(_ results: [Result], likelyLanguage: String?, fromWindows: Bool = false,
+                       turkishIcelandicAmbiguity: Bool = false) -> [Result] {
         let lang = language(likelyLanguage)
-        let adjusted = results.map { result in
+        let eligible = results.filter { result in
+            guard NameEncodingCandidates.all[result.candidateIndex].nameEncoding == .tcvn3,
+                  !result.string.isEmpty, lang != "vi" else { return true }
+            return tcvn3Evidence(result.string, likelyVietnamese: false) &&
+                !results.contains { alternative in
+                    let codec = NameEncodingCandidates.all[alternative.candidateIndex]
+                    return codec.isVietnamese && codec.nameEncoding != .tcvn3 && vietnameseEvidence(alternative.string)
+                }
+        }
+        let adjusted = eligible.map { result in
             let candidate = NameEncodingCandidates.all[result.candidateIndex]
             var prior = prior(for: candidate)
             if let lang, candidate.languages.contains(lang) { prior += Tuning.languagePriorBonus }
@@ -741,6 +786,23 @@ enum NameEncodingScorer {
             let cb = NameEncodingCandidates.all[b.candidateIndex]
             if let lang, ca.languages.contains(lang) != cb.languages.contains(lang) { return ca.languages.contains(lang) }
             return a.candidateIndex < b.candidateIndex
+        }
+        // With at most three high bytes, let Turkish break an otherwise equal
+        // reading. Only compensate for the Western encoding's larger general
+        // prior. A language hint or stronger spelling evidence still wins.
+        if turkishIcelandicAmbiguity, let top = sorted.first, top.byteCount <= 3 {
+            let western = NameEncodingCandidates.all[top.candidateIndex]
+            if ["windows-1252", "iso-8859-15"].contains(western.name),
+               lang.map({ !western.languages.contains($0) && $0 != "tr" }) ?? true,
+               let index = sorted.firstIndex(where: { NameEncodingCandidates.all[$0.candidateIndex].name == "windows-1254" }) {
+                let turkish = NameEncodingCandidates.all[sorted[index].candidateIndex]
+                let difference = Tuning.priorWeight * (prior(for: western) - prior(for: turkish))
+                    / (Double(top.byteCount) + Tuning.priorWeight)
+                if top.score - sorted[index].score <= difference + 1e-9 {
+                    let chosen = sorted.remove(at: index)
+                    sorted.insert(chosen, at: 0)
+                }
+            }
         }
         if let top = sorted.first, top.hanOnly, let lang, ["ja", "zh", "zh-Hant"].contains(lang),
            let preferred = sorted.firstIndex(where: {

@@ -51,6 +51,13 @@ public enum EncodingDetector {
         policy: EncodingPolicy = .automatic(),
         fromWindows: Bool = false
     ) -> String.Encoding? {
+        detectArchiveNameEncoding(names: names, policy: policy, fromWindows: fromWindows)?.foundationEncoding
+    }
+
+    /// Includes filename encodings that Foundation cannot represent.
+    public static func detectArchiveNameEncoding(
+        names: [[UInt8]], policy: EncodingPolicy = .automatic(), fromWindows: Bool = false
+    ) -> ArchiveNameEncoding? {
         detectArchiveEncodingImpl(
             names: names,
             policy: policy,
@@ -62,12 +69,12 @@ public enum EncodingDetector {
 
     // 名前全体が一つの形式 metadata 領域に収まらない reader 向けの
     // 内部用上限付き経路。
-    static func detectArchiveEncoding(
+    static func detectArchiveNameEncoding(
         names: [[UInt8]],
         policy: EncodingPolicy,
         fromWindows: Bool = false,
         maximumBatchByteCount: Int
-    ) -> String.Encoding? {
+    ) -> ArchiveNameEncoding? {
         detectArchiveEncodingImpl(
             names: names,
             policy: policy,
@@ -91,7 +98,7 @@ public enum EncodingDetector {
             maximumBatchByteCount: nil,
             metrics: metrics
         )
-        return (encoding, metrics)
+        return (encoding?.foundationEncoding, metrics)
     }
 
     private static func detectArchiveEncodingImpl(
@@ -100,16 +107,18 @@ public enum EncodingDetector {
         fromWindows: Bool,
         maximumBatchByteCount: Int?,
         metrics: ArchiveEncodingDetectionMetrics?
-    ) -> String.Encoding? {
+    ) -> ArchiveNameEncoding? {
         testingArchiveDetection?()
         guard !names.isEmpty else { return nil }
 
         switch policy {
         case let .fixed(encoding):
             // 固定ポリシーは、従来どおり未宣言名すべてに適用する。
-            return encoding
+            return .foundation(encoding)
+        case .tcvn3:
+            return .tcvn3
         case .utf8Only:
-            return names.contains(where: { !isStrictUTF8($0) }) ? .utf8 : nil
+            return names.contains(where: { !isStrictUTF8($0) }) ? .foundation(.utf8) : nil
         case let .automatic(likelyLanguage):
             let legacyNames = names.filter { !isStrictUTF8($0) }
             guard !legacyNames.isEmpty else { return nil }
@@ -128,19 +137,28 @@ public enum EncodingDetector {
         bytes: [UInt8],
         policy: EncodingPolicy = .automatic(),
         fromWindows: Bool = false
-    ) -> EncodingDetection {
+    ) -> ArchiveNameDetection {
         switch policy {
         case let .fixed(encoding):
             if let string = decode(bytes: bytes, as: encoding) {
-                return (encoding, string, 1.0)
+                return ArchiveNameDetection(.foundation(encoding), string, 1.0)
             }
-            return (encoding, replacementDecode(bytes, encoding: encoding), 0.0)
+            return ArchiveNameDetection(.foundation(encoding), replacementDecode(bytes, encoding: encoding), 0.0)
+
+        case .tcvn3:
+            if let text = decode(bytes: bytes, using: .tcvn3) {
+                return ArchiveNameDetection(.tcvn3, text, 1)
+            }
+            let scalars = bytes.map { byte in
+                ArchiveNameEncoding.tcvn3Scalar(byte).flatMap(Unicode.Scalar.init) ?? "\u{FFFD}"
+            }
+            return ArchiveNameDetection(.tcvn3, String(String.UnicodeScalarView(scalars)), 0)
 
         case .utf8Only:
             if let string = decode(bytes: bytes, as: .utf8) {
-                return (.utf8, string, 1.0)
+                return ArchiveNameDetection(.foundation(.utf8), string, 1.0)
             }
-            return (.utf8, String(decoding: bytes, as: UTF8.self), 0.0)
+            return ArchiveNameDetection(.foundation(.utf8), String(decoding: bytes, as: UTF8.self), 0.0)
 
         case let .automatic(likelyLanguage):
             return automaticallyDetect(
@@ -153,7 +171,33 @@ public enum EncodingDetector {
 
     /// Strictly decodes bytes using a caller-selected encoding.
     public static func decode(bytes: [UInt8], as encoding: String.Encoding) -> String? {
-        String(data: Data(bytes), encoding: encoding)
+        if encoding != .utf8, let custom = NameEncodingCandidates.readerOverrides[encoding] {
+            return custom.decode(bytes)
+        }
+        return String(data: Data(bytes), encoding: encoding)
+    }
+
+    /// Strictly decodes a name with a Foundation or KaitoKit codec.
+    public static func decode(bytes: [UInt8], using encoding: ArchiveNameEncoding) -> String? {
+        switch encoding {
+        case let .foundation(value): return decode(bytes: bytes, as: value)
+        case .tcvn3:
+            var text = String.UnicodeScalarView()
+            text.reserveCapacity(bytes.count)
+            for byte in bytes {
+                guard let value = ArchiveNameEncoding.tcvn3Scalar(byte), let scalar = Unicode.Scalar(value) else { return nil }
+                text.append(scalar)
+            }
+            return String(text)
+        }
+    }
+
+    static func decodeArchiveNames(_ names: [[UInt8]], using encoding: ArchiveNameEncoding,
+                                   maximumBatchByteCount: Int? = nil) -> [String?] {
+        if let value = encoding.foundationEncoding {
+            return decodeArchiveNamesImpl(names, as: value, maximumBatchByteCount: maximumBatchByteCount)
+        }
+        return names.map { decode(bytes: $0, using: encoding) }
     }
 
     // StuffIt の Shift_JIS 名だけに用いる、旧 Mac 固有バイトの再試行。
@@ -321,15 +365,15 @@ public enum EncodingDetector {
     static func resolveUndeclaredName(
         bytes: [UInt8],
         policy: EncodingPolicy,
-        archiveEncoding: String.Encoding?,
+        archiveEncoding: ArchiveNameEncoding?,
         fromWindows: Bool = false
-    ) -> EncodingDetection {
+    ) -> ArchiveNameDetection {
         if case .automatic = policy, isStrictUTF8(bytes) {
-            return (.utf8, String(decoding: bytes, as: UTF8.self), 1.0)
+            return ArchiveNameDetection(.foundation(.utf8), String(decoding: bytes, as: UTF8.self), 1.0)
         }
         if let archiveEncoding,
-           let decoded = decode(bytes: bytes, as: archiveEncoding) {
-            return (archiveEncoding, decoded, 0.9)
+           let decoded = decode(bytes: bytes, using: archiveEncoding) {
+            return ArchiveNameDetection(archiveEncoding, decoded, 0.9)
         }
         return detect(bytes: bytes, policy: policy, fromWindows: fromWindows)
     }
@@ -395,20 +439,20 @@ public enum EncodingDetector {
         fromWindows: Bool,
         maximumBatchByteCount: Int?,
         metrics: ArchiveEncodingDetectionMetrics?
-    ) -> String.Encoding {
+    ) -> ArchiveNameEncoding {
         // 設計書「書庫単位」: 重複数を保持した有界 sample の加重和で、先に全候補から選ぶ。
         let multilingual = scoreArchiveNames(
             names, likelyLanguage: likelyLanguage, fromWindows: fromWindows,
             maximumByteCount: maximumBatchByteCount
         )
-        if let multilingual, multilingual != .shiftJIS, multilingual != .japaneseEUC {
+        if let multilingual, multilingual != .foundation(.shiftJIS), multilingual != .foundation(.japaneseEUC) {
             return multilingual
         }
         // 日本語の二候補は構造検査の票で決め、決まらない分だけ名前ごとの採点と Foundation の hint で決める。
         var vote = JapaneseNameEncodingResolver.ArchiveVote(names: names)
         metrics?.ambiguousNameCount = vote.ambiguousNames.count
-        if let encoding = vote.structurallyUnopposed { return encoding }
-        if let encoding = vote.decisiveMajority { return encoding }
+        if let encoding = vote.structurallyUnopposed { return .foundation(encoding) }
+        if let encoding = vote.decisiveMajority { return .foundation(encoding) }
 
         // 両構造を通る名前が勝敗を変え得る場合だけ、archive の代表列を
         // Foundation に一度渡し、その hint を各名前の一票へ反映する。
@@ -458,8 +502,8 @@ public enum EncodingDetector {
             )
             vote.resolve(ambiguousNameFrequencies[index].count, as: choice.encoding)
         }
-        if let encoding = vote.resolvedMajority { return encoding }
-        if let encoding = vote.decisiveMajority { return encoding }
+        if let encoding = vote.resolvedMajority { return .foundation(encoding) }
+        if let encoding = vote.decisiveMajority { return .foundation(encoding) }
 
         // 構造候補がない archive、または未解決票が残った archive だけがここへ来る。
         if !calledFoundation {
@@ -476,7 +520,7 @@ public enum EncodingDetector {
                 fromWindows: fromWindows
             )
         }
-        return vote.decision(foundationHint: foundation?.encoding)
+        return .foundation(vote.decision(foundationHint: foundation?.encoding))
     }
 
     // Builds a bounded, order-independent sample for the one Foundation call.
@@ -593,50 +637,51 @@ public enum EncodingDetector {
         bytes: [UInt8],
         likelyLanguage: String?,
         fromWindows: Bool
-    ) -> EncodingDetection {
+    ) -> ArchiveNameDetection {
         // 空列と ASCII は曖昧さがなく、推測器へ渡さない。
         if bytes.isEmpty || bytes.allSatisfy({ $0 < 0x80 }) {
-            return (.utf8, String(decoding: bytes, as: UTF8.self), 1.0)
+            return ArchiveNameDetection(.foundation(.utf8), String(decoding: bytes, as: UTF8.self), 1.0)
         }
 
         // 厳密 UTF-8 を最優先し、短い日本語名の誤判定を防ぐ。
         if let string = decode(bytes: bytes, as: .utf8) {
-            return (.utf8, string, 1.0)
+            return ArchiveNameDetection(.foundation(.utf8), string, 1.0)
         }
 
         // 先に全候補の勝者を固定し、日本語の時だけ既存経路へ委ねる（Documentation/verification/2026-09-14-name-encoding-multilingual.md）。
         let ranked = NameEncodingScorer.ranked(
             NameEncodingScorer.allScores(bytes, fromWindows: fromWindows),
-            likelyLanguage: likelyLanguage, fromWindows: fromWindows
+            likelyLanguage: likelyLanguage, fromWindows: fromWindows,
+            turkishIcelandicAmbiguity: NameEncodingScorer.containsTurkishIcelandicAmbiguity(bytes)
         )
         if let winner = ranked.first {
             let candidate = NameEncodingCandidates.all[winner.candidateIndex]
             if !candidate.isJapanese {
-                // CP1256 の補完と Mac Arabic / Farsi の方向制御の除去は採点専用。返す名前は既存の CF 復号を通す
+                // Mac Arabic / Farsi の方向制御の除去は採点専用。返す名前は CF 復号を通す
                 // （Documentation/verification/2026-09-14-name-encoding-languages.md）。
                 let string: String
-                if candidate.name == "windows-1256" || candidate.name == "x-mac-arabic" || candidate.name == "x-mac-farsi" {
-                    string = decode(bytes: bytes, as: candidate.encoding) ?? replacementDecode(bytes, encoding: candidate.encoding)
+                if let encoding = candidate.encoding, candidate.name == "x-mac-arabic" || candidate.name == "x-mac-farsi" {
+                    string = decode(bytes: bytes, as: encoding) ?? replacementDecode(bytes, encoding: encoding)
                 } else { string = winner.string }
-                return (candidate.encoding, string, NameEncodingScorer.confidence(ranked))
+                return ArchiveNameDetection(candidate.nameEncoding, string, NameEncodingScorer.confidence(ranked))
             }
         } else {
             let latin1 = decode(bytes: bytes, as: .isoLatin1)
                 ?? String(bytes.map { UnicodeScalar($0) }.map(Character.init))
-            return (.isoLatin1, latin1, 0.2)
+            return ArchiveNameDetection(.foundation(.isoLatin1), latin1, 0.2)
         }
 
         let japanese = JapaneseNameEncodingResolver.automaticallyDetectJapanese(
             bytes: bytes, likelyLanguage: likelyLanguage, fromWindows: fromWindows
         )
-        return (japanese.encoding, japanese.string, NameEncodingScorer.confidence(ranked))
+        return ArchiveNameDetection(.foundation(japanese.encoding), japanese.string, NameEncodingScorer.confidence(ranked))
     }
 
     // 設計書「書庫単位」「性能」: 既存 sample と同じ順序・中点抽出・byte 上限を使う。
     private static func scoreArchiveNames(
         _ names: [[UInt8]], likelyLanguage: String?, fromWindows: Bool,
         maximumByteCount: Int?
-    ) -> String.Encoding? {
+    ) -> ArchiveNameEncoding? {
         let frequencies = archiveNameFrequencies(names)
         guard !frequencies.isEmpty else { return nil }
         let sampleCount = min(names.count, maximumAutomaticDetectionSampleNameCount)
@@ -660,23 +705,33 @@ public enum EncodingDetector {
             byteCount += separatorCount + size
             selected[frequencyIndex, default: 0] += 1
         }
-        guard !selected.isEmpty else { return .isoLatin1 }
+        guard !selected.isEmpty else { return .foundation(.isoLatin1) }
         let candidates = NameEncodingCandidates.all
         var totals = [SIMD16<Double>](repeating: .zero, count: candidates.count)
         var decoded = [Int](repeating: 0, count: candidates.count)
         var evidenceCounts = [Int](repeating: 0, count: candidates.count)
         var hanOnly = [Bool](repeating: true, count: candidates.count)
         let weight = selected.values.reduce(0, +)
-        var vietnameseEvidence = false
+        let likelyVietnamese = NameEncodingScorer.language(likelyLanguage) == "vi"
+        var vietnameseEvidence = Set<Int>()
+        var turkishIcelandicAmbiguity = false
         for index in selected.keys.sorted() {
             let count = selected[index]!
+            if !turkishIcelandicAmbiguity {
+                turkishIcelandicAmbiguity = NameEncodingScorer.containsTurkishIcelandicAmbiguity(frequencies[index].bytes)
+            }
             let results = NameEncodingScorer.allScores(frequencies[index].bytes, fromWindows: fromWindows, includeHKSCS: true, archive: true)
             // 全候補で同じ byte 尺度を使い、復号不能名も分母から落とさない（Documentation/verification/2026-09-14-name-encoding-multilingual.md）。
             let n = frequencies[index].bytes.reduce(0) { $0 + ($1 >= 128 ? 1 : 0) }
             var values = [SIMD16<Double>](repeating: SIMD16(repeating: -3 * Double(n)), count: candidates.count)
             for result in results {
-                if !vietnameseEvidence, candidates[result.candidateIndex].name == "windows-1258",
-                   NameEncodingScorer.vietnameseEvidence(result.string) { vietnameseEvidence = true }
+                let codec = candidates[result.candidateIndex]
+                if codec.isVietnamese, !vietnameseEvidence.contains(result.candidateIndex) {
+                    let eligible = codec.nameEncoding == .tcvn3
+                        ? NameEncodingScorer.tcvn3Evidence(result.string, likelyVietnamese: likelyVietnamese)
+                        : NameEncodingScorer.vietnameseEvidence(result.string)
+                    if eligible { vietnameseEvidence.insert(result.candidateIndex) }
+                }
                 values[result.candidateIndex] = result.languageScores * Double(n)
                 decoded[result.candidateIndex] += count
                 hanOnly[result.candidateIndex] = hanOnly[result.candidateIndex] && result.hanOnly
@@ -688,14 +743,15 @@ public enum EncodingDetector {
         }
         let results = candidates.indices.compactMap { i -> NameEncodingScorer.Result? in
             guard decoded[i] > 0 else { return nil }
-            if candidates[i].name == "windows-1258", !vietnameseEvidence { return nil }
+            if candidates[i].isVietnamese, !vietnameseEvidence.contains(i) { return nil }
             if candidates[i].name == "big5-hkscs", decoded[NameEncodingCandidates.cp950Index] == weight { return nil }
             // 名前ごとの最大ではなく、同じ言語の証拠を全 sample で合算してから選ぶ（Documentation/verification/2026-09-14-name-encoding-multilingual.md）。
             let best = candidates[i].languages.indices.reduce(-Double.infinity) { max($0, totals[i][$1]) }
             return NameEncodingScorer.Result(candidateIndex: i, string: "", score: best / Double(max(1, evidenceCounts[i])), hanOnly: hanOnly[i], byteCount: evidenceCounts[i])
         }
-        guard let winner = NameEncodingScorer.ranked(results, likelyLanguage: likelyLanguage, fromWindows: fromWindows).first else { return .isoLatin1 }
-        return candidates[winner.candidateIndex].encoding
+        guard let winner = NameEncodingScorer.ranked(results, likelyLanguage: likelyLanguage, fromWindows: fromWindows,
+                                                   turkishIcelandicAmbiguity: turkishIcelandicAmbiguity).first else { return .foundation(.isoLatin1) }
+        return candidates[winner.candidateIndex].nameEncoding
     }
 
     private static func replacementDecode(

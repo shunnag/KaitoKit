@@ -28,7 +28,7 @@ final class RAR13Reader: FormatReader {
     private(set) var additionalVolumeBytes: UInt64 = 0
     let format: ArchiveFormat = .rar
     let entries: [ArchiveEntry]
-    let nameEncoding: String.Encoding?
+    let nameCodec: ArchiveNameEncoding?
     private let source: any ByteSource
     private let volumeLocator: RAR13VolumeLocator?
     private let records: [Record]
@@ -251,11 +251,11 @@ final class RAR13Reader: FormatReader {
         }
 
         let batchLimit = try Checked.toInt(min(limits.maxMetadataSize, UInt64(Int.max)))
-        let archiveEncoding = EncodingDetector.detectArchiveEncoding(
+        let archiveEncoding = EncodingDetector.detectArchiveNameEncoding(
             names: rawNames, policy: options.encodingPolicy,
             fromWindows: true, maximumBatchByteCount: batchLimit
         )
-        nameEncoding = archiveEncoding
+        nameCodec = archiveEncoding
         var entries: [ArchiveEntry] = []
         entries.reserveCapacity(records.count)
         for (index, record) in records.enumerated() {

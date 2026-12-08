@@ -93,7 +93,7 @@ final class AppleArchiveReader: FormatReader {
 
     let format: ArchiveFormat = .appleArchive
     var entries: [ArchiveEntry] { index.entries }
-    var nameEncoding: String.Encoding? { .utf8 }
+    var nameCodec: ArchiveNameEncoding? { .foundation(.utf8) }
 
     private let source: any ByteSource
     private let index: SharedIndex

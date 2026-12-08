@@ -18,7 +18,7 @@ final class SevenZipReader: FormatReader {
 
     let format: ArchiveFormat = .sevenZip
     let entries: [ArchiveEntry]
-    let nameEncoding: String.Encoding? = nil
+    let nameCodec: ArchiveNameEncoding? = nil
 
     private let source: any ByteSource
     private let limits: ReadLimits

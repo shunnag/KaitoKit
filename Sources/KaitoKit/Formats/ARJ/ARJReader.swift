@@ -15,7 +15,7 @@ final class ARJReader: FormatReader {
 
     let format: ArchiveFormat = .arj
     let entries: [ArchiveEntry]
-    let nameEncoding: String.Encoding?
+    let nameCodec: ArchiveNameEncoding?
     private let source: any ByteSource
     private let records: [Record]
 
@@ -79,8 +79,8 @@ final class ARJReader: FormatReader {
         // 名前: MS-DOS / OS/2 / Windows の host は書庫全体で 1 つの legacy encoding を判定する（LHA と同じ規則）。
         let policy = options.encodingPolicy
         let fromWindows = [10, 11].contains(main.hostOS)
-        let archiveEncoding = EncodingDetector.detectArchiveEncoding(names: rawNames, policy: policy, fromWindows: fromWindows)
-        nameEncoding = archiveEncoding
+        let archiveEncoding = EncodingDetector.detectArchiveNameEncoding(names: rawNames, policy: policy, fromWindows: fromWindows)
+        nameCodec = archiveEncoding
 
         var entries: [ArchiveEntry] = []
         var records: [Record] = []

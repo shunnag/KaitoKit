@@ -4,7 +4,7 @@ import Foundation
 final class TarReader: FormatReader {
     let format: ArchiveFormat = .tar
     let entries: [ArchiveEntry]
-    let nameEncoding: String.Encoding?
+    let nameCodec: ArchiveNameEncoding?
     private let records: [TarEntryRecord]
     private let source: any ByteSource
     let layoutStorage: TarLayoutStorage?
@@ -20,22 +20,22 @@ final class TarReader: FormatReader {
             highLatencyInput: options.resolvedInputLatency(for: source) == .high
         )
         entries = parsed.entries
-        nameEncoding = parsed.nameEncoding
+        nameCodec = parsed.nameCodec
         records = parsed.records
         layoutStorage = parsed.layout
     }
 
     private init(source: any ByteSource, entries: [ArchiveEntry],
-                 nameEncoding: String.Encoding?, records: [TarEntryRecord], layoutStorage: TarLayoutStorage?) {
+                 nameCodec: ArchiveNameEncoding?, records: [TarEntryRecord], layoutStorage: TarLayoutStorage?) {
         self.source = source
         self.entries = entries
-        self.nameEncoding = nameEncoding
+        self.nameCodec = nameCodec
         self.records = records
         self.layoutStorage = layoutStorage
     }
 
     func reopened(options: ReaderOptions) -> sending (any FormatReader)? {
-        TarReader(source: source, entries: entries, nameEncoding: nameEncoding, records: records, layoutStorage: layoutStorage)
+        TarReader(source: source, entries: entries, nameCodec: nameCodec, records: records, layoutStorage: layoutStorage)
     }
 
     func stream(for entry: ArchiveEntry, limits: ReadLimits) throws -> EntryStream {

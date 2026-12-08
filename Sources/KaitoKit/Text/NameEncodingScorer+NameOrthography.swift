@@ -242,6 +242,19 @@ extension NameEncodingScorer {
                properties[i + 1].script == .greek, properties[i + 1].vowel {
                 result.reject("el-initial-apostrophe-vowel", i, p.scalar, penalty: 1)
             }
+            // CP1253 と ISO-8859-7 は Ά を異なる位置に持つ。段落記号の語中使用や
+            // 大文字間に空白なく挟まるアポストロフィは弱い反証とし、語末の省略記号は保つ。
+            if p.scalar == 0xB6 || p.scalar == 0x2019, i + 1 < properties.count {
+                let next = properties[i + 1]
+                let previous = i > 0 ? properties[i - 1] : nil
+                if next.script == .greek, next.letter {
+                    if p.scalar == 0xB6, (previous?.script == .greek && previous?.letter == true) || next.lower {
+                        result.reject("el-paragraph-in-word", i, p.scalar, penalty: 2)
+                    } else if previous?.script == .greek, previous?.upper == true, next.upper {
+                        result.reject("el-apostrophe-between-capitals", i, p.scalar, penalty: 1)
+                    }
+                }
+            }
             if !p.letter && !p.mark { accents = 0; continue }
             if i > 0, properties[i - 1].scalar == 0x3C2, p.script == .greek, p.upper { accents = 0 }
             if greekTonos.contains(p.scalar) {
@@ -294,6 +307,21 @@ extension NameEncodingScorer {
             }
             let next = nextIndex < properties.count ? properties[nextIndex] : nil
             if language == "he" {
+                // ゲレシュを使う外来子音と、無母音点表記の語中で子音を表す二重 yod / vav。
+                // 孤立字・二字の略記や短い字列だけでは別の符号化とも区別できない。
+                if nativeCount >= 3, [UInt32(0x5D2), 0x5D6, 0x5E6, 0x5E5].contains(value), let next,
+                   [UInt32(0x05F3), 0x27, 0x2019].contains(next.scalar),
+                   base == .hebrew || (nextIndex + 1 < properties.count && properties[nextIndex + 1].script == .hebrew) {
+                    result.positive += 3
+                    result.score += 3
+                }
+                if (value == 0x5D9 || value == 0x5D5), i > 0, base == .hebrew, properties[i - 1].scalar != value,
+                   next?.scalar == value, nextIndex + 1 < properties.count, properties[nextIndex + 1].letter,
+                   properties[nextIndex + 1].script == .hebrew, properties[nextIndex + 1].scalar != value,
+                   (i >= 2 && properties[i - 2].script == .hebrew && properties[i - 2].letter ||
+                    nextIndex + 2 < properties.count && properties[nextIndex + 2].script == .hebrew && properties[nextIndex + 2].letter) {
+                    result.score += 1; result.positive += 1
+                }
                 if p.mark, (0x5B0...0x5C7).contains(value), base != .hebrew {
                     result.reject("he-mark-base", i, value, penalty: 3)
                 }
@@ -330,6 +358,12 @@ extension NameEncodingScorer {
                     }
                 }
                 let lower = cyrillicLowercase(value)
+                // й の両側が子音である綴りはまれ。借用語の ьй / ъй はここでは扱わない。
+                if lower == 0x439, p.lower, i > 0, let next, next.lower,
+                   properties[i - 1].script == .cyrillic, properties[i - 1].letter, !properties[i - 1].vowel,
+                   ![UInt32(0x44C), 0x44A].contains(cyrillicLowercase(properties[i - 1].scalar)), next.script == .cyrillic, !next.vowel {
+                    result.reject("cyr-short-i-between-consonants", i, value, penalty: 1)
+                }
                 if lower == 0x44A {
                     if hardSigns == 0 { firstHardSign = i }
                     hardSigns += 1
@@ -387,6 +421,12 @@ extension NameEncodingScorer {
                 } else if (0xE40...0xE44).contains(value) {
                     if index + 1 < values.count, (0xE01...0xE2E).contains(values[index + 1]) { result.score += 0.25; result.positive += 0.25 }
                     else if index + 1 < values.count { result.reject("th-leading-vowel", index, value, penalty: 2) }
+                // ฤ / ฦ だけを延ばす ๅ と、音節の後ろに置く母音の位置を区別する。
+                } else if value == 0xE45, previous != 0xE24, previous != 0xE26 {
+                    result.reject("th-length-mark-base", index, value, penalty: 2)
+                } else if (value == 0xE30 || value == 0xE32),
+                          index == 0 || traits(previous).script != .thai {
+                    result.reject("th-postposed-vowel-initial", index, value, penalty: 2)
                 } else if value == 0xE33 {
                     if consonant || (0xE48...0xE4B).contains(previous) { result.score += 0.25; result.positive += 0.25 }
                     else { result.reject("th-sara-am", index, value, penalty: 2) }
@@ -427,7 +467,30 @@ extension NameEncodingScorer {
                 for scalar in String(Unicode.Scalar(value)!).decomposedStringWithCanonicalMapping.unicodeScalars { part(scalar.value, original: value, index: index) }
             }
         }
+        // 声調付き母音だけでは、他の Latin 文字コードからの交差復号も適合する。
+        // 識別的な有標母音を含む語だけ既存の音節規則で確かめ、借用語も許す弱い減点にする。
+        if values.contains(where: { (0x1EA0...0x1EF9).contains($0) }) {
+            for word in values.split(whereSeparator: { let p = traits($0); return !p.letter && !p.mark }) {
+                guard word.count >= 3, let marked = word.firstIndex(where: { (0x1EA0...0x1EF9).contains($0) }) else { continue }
+                let text = String(String.UnicodeScalarView(word.compactMap(Unicode.Scalar.init)))
+                if !isVietnameseSyllable(text) {
+                    result.reject("vi-marked-syllable", marked, values[marked], penalty: 1)
+                }
+            }
+        }
         return result
+    }
+
+    // VN3 writes tones directly. Without a language hint, two different marked
+    // syllables distinguish a Vietnamese reading from isolated Western or CJK bytes.
+    static func tcvn3Evidence(_ text: String, likelyVietnamese: Bool) -> Bool {
+        let sample = String(text.unicodeScalars.prefix(Tuning.scoringScalarLimit)).lowercased()
+        let markedWords = Set(sample.split { !$0.isLetter }.filter { word in
+            word.unicodeScalars.contains { (0x1EA0...0x1EF9).contains($0.value) }
+        })
+        if markedWords.count >= (likelyVietnamese ? 1 : 2),
+           markedWords.allSatisfy({ isVietnameseSyllable(String($0)) }) { return true }
+        return likelyVietnamese && vietnameseEvidence(sample)
     }
 
     static func vietnameseEvidence(_ text: String) -> Bool {

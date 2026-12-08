@@ -7,7 +7,7 @@ import Foundation
 final class XarReader: FormatReader {
     let format: ArchiveFormat = .xar
     let entries: [ArchiveEntry]
-    let nameEncoding: String.Encoding? = .utf8
+    let nameCodec: ArchiveNameEncoding? = .foundation(.utf8)
     private let source: any ByteSource
     private let heapStart: UInt64
     private let records: [XarData?]
@@ -54,7 +54,7 @@ final class XarReader: FormatReader {
                 }
             }
             let component = EncodingDetector.resolveUndeclaredName(bytes: node.name, policy: options.encodingPolicy,
-                archiveEncoding: .utf8).string
+                archiveEncoding: .foundation(.utf8)).string
             let parentName = node.parent.map { entries[$0].name + "/" } ?? ""
             let name = parentName + component
             let parts = try ArchivePath.components(of: name, limit: limits.maxPathComponentCount, label: "xar path component count")

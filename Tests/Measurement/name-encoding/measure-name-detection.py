@@ -2,7 +2,7 @@
 """KaitoKit と UniversalDetector 黒箱のファイル名復号正解率を測定する。
 
 入力: kaito 実行ファイル、任意の --udet、--corpus 内の names.tsv / archives.tsv
-および任意の summary.json。CF の truth 復号と文字列が一致しない名前を除外する。
+および任意の summary.json。KaitoKit の truth 復号と文字列が一致しない名前を除外する。
 出力: --out-dir（既定 .build/name-corpus）の report.md / report.json と実行ログ。
 単名は文字列の scalar 完全一致、書庫は全構成員の完全一致を主指標とする。
 --baseline は保存済み report.json との言語別正解率差を追加する。
@@ -209,9 +209,6 @@ def new_group(detectors):
 
 def accumulate(group, excluded, expected, truth, results):
     group["rows"] += 1
-    if truth == "cp861":
-        group["cf_table_invalid"] += 1
-        return
     if excluded:
         group["codec_mismatch"] += 1
         return
@@ -363,8 +360,6 @@ def measure(args):
                 # CLI の生の判定との照合は保存し、方向制御除去後の一致を別に判定する。
                 if (status == "OK") != (status != "FAIL" and decoded[0] == row[4]):
                     raise ValueError(f"{row[0]}: inconsistent CF equality result")
-                if encoding == "cp861":
-                    continue
                 value = cf_comparison_text(decoded[0], encoding) if status != "FAIL" else None
                 if value != row[4]:
                     adjusted_status = "FAIL" if status == "FAIL" else "MISMATCH"
@@ -496,9 +491,9 @@ def measure(args):
               "kaito_sha256": sha256(args.kaito), "udet_sha256": sha256(args.udet) if args.udet else None,
               "detector_source_sha256": sha256(ROOT / "Sources/KaitoKit/Text/EncodingDetector.swift"),
               "definitions": {"accuracy": "exact Unicode scalar sequence equality; archive requires all members correct",
-                              "cf_table_invalid": "cp861: CF DOSIcelandic table equals CP775; exclude from all four denominators",
+                              "cf_table_invalid": "No exclusions by encoding; KaitoKit provides the CP861 mapping",
                               "cf_bidi_normalization": "x-mac-arabic/x-mac-farsi: strip U+202A–202E and U+2066–2069 before comparison",
-                              "codec_mismatch": "CF truth decode FAIL or MISMATCH; exclude entire archive if any member mismatches",
+                              "codec_mismatch": "KaitoKit truth decode FAIL or MISMATCH; exclude entire archive if any member mismatches",
                               "encoding_accuracy": "secondary: codec alias mapping equality; (nil) never matches an encoding name",
                               "udet_nil": "decode as windows-1252", "k": "non-ASCII members, before adding ASCII names",
                               "top_detected": "top 3 raw detector encoding names among eligible rows/groups, including correct predictions; ties sort by name",
@@ -508,9 +503,7 @@ def measure(args):
                               "archive_microseconds_per_sampled_member": {
                                   d: timings[f"archives-{d}"] * 1e6 / sampled_members if sampled_members else None for d in detectors},
                               "includes": "all timed input rows, including excluded rows; process startup, decoding and TSV IO"},
-              "cf_table_invalid": {"encoding": "cp861", "reason": "CF DOSIcelandic table equals CP775",
-                                   "single_rows": len(by_encoding.get("cp861", [])),
-                                   "archive_rows": sum(r[2] == "cp861" for r in archives)},
+              "cf_table_invalid": {"single_rows": 0, "archive_rows": 0},
               "timings_seconds": timings, "commands": commands, "detectors": detectors,
               "codec_mismatch_status_counts": dict(mismatch_counts), "codec_mismatch_examples": examples,
               "archive_codec_mismatch_member_occurrences": excluded_members,
@@ -525,7 +518,7 @@ def measure(args):
     md = ["# 名前エンコーディング判定の測定結果", "",
           "正解は復号後の Unicode scalar 列の完全一致。書庫の主指標は全構成員の一致。",
           "`--decode truth_iana` の FAIL / MISMATCH は codec-mismatch として全検出器の分母から除外する。",
-          "cp861 は CF 表が CP775 と同じため cf-table-invalid として全方式の分母から除外。Mac Arabic/Farsi は CF の方向制御を除去して比較。",
+          "cp861・viscii・windows-1256 の正解照合にも KaitoKit の復号を使う。Mac Arabic/Farsi は CF の方向制御を除去して比較。",
           "書庫では不一致の構成員を一つでも含む group 全体を除外する。k は追加 ASCII 名を含まない。",
           "udet の `(nil)` は windows-1252 で復号。文字コード名の一致率は別表。",
           "長さは非 ASCII scalar 数（結合記号も 1）で、表の — は分母 0 または未測定を表す。", "",

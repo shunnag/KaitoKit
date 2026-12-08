@@ -15,7 +15,7 @@ enum LHAEntryPublisher {
             throw KaitoError.malformed("LHA entry index is inconsistent")
         }
         let batchLimit = try Checked.toInt(min(limits.maxMetadataSize, UInt64(Int.max)))
-        let archiveEncoding: String.Encoding?
+        let archiveEncoding: ArchiveNameEncoding?
         do {
             // Keep this temporary array in a narrow scope. Once archive-wide
             // detection is complete, pending entries are released one by one
@@ -38,7 +38,7 @@ enum LHAEntryPublisher {
             }
             let fromWindows = !undeclaredNames.isEmpty
                 && windowsCount >= undeclaredNames.count - windowsCount
-            archiveEncoding = EncodingDetector.detectArchiveEncoding(
+            archiveEncoding = EncodingDetector.detectArchiveNameEncoding(
                 names: undeclaredNames,
                 policy: policy,
                 fromWindows: fromWindows,
@@ -145,7 +145,7 @@ enum LHAEntryPublisher {
         return LHAParsedArchive(
             entries: entries,
             records: publishedRecords,
-            nameEncoding: archiveEncoding,
+            nameCodec: archiveEncoding,
             firstHeaderOffset: firstHeaderOffset,
             terminator: terminator,
             unpublishedMembers: unpublishedMembers
@@ -198,7 +198,7 @@ enum LHAEntryPublisher {
         pending: LHAPendingEntry,
         linkPath: String?,
         policy: EncodingPolicy,
-        archiveEncoding: String.Encoding?
+        archiveEncoding: ArchiveNameEncoding?
     ) -> [String: String] {
         var specific: [String: String] = [
             "attribute": String(format: "0x%02x", pending.attribute),
@@ -295,7 +295,7 @@ enum LHAEntryPublisher {
         _ bytes: [UInt8],
         declaredEncoding: String.Encoding?,
         policy: EncodingPolicy,
-        archiveEncoding: String.Encoding?,
+        archiveEncoding: ArchiveNameEncoding?,
         fromWindows: Bool
     ) -> String {
         if let declaredEncoding,

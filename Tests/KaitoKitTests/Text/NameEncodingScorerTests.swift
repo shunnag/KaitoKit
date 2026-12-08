@@ -113,7 +113,7 @@ final class NameEncodingScorerTests: XCTestCase {
                                       ("警察广场1号", "gb18030", nil),
                                       ("กรมสรรพากร", "cp874", "ja")] as [(String, String, String?)] {
             let candidate = try XCTUnwrap(NameEncodingCandidates.all.first { $0.name == name })
-            let bytes = Array(try XCTUnwrap(text.data(using: candidate.encoding)))
+            let bytes = Array(try XCTUnwrap(text.data(using: XCTUnwrap(candidate.encoding))))
             let detected = EncodingDetector.detect(bytes: bytes, policy: .automatic(likelyLanguage: language))
             XCTAssertEqual(detected.encoding, candidate.encoding, text)
             XCTAssertEqual(detected.string, text)
@@ -313,7 +313,7 @@ final class NameEncodingScorerTests: XCTestCase {
         let index = try XCTUnwrap(NameEncodingCandidates.all.firstIndex { $0.name == "windows-1250" })
         let candidate = NameEncodingCandidates.all[index]
         func scores(_ text: String) throws -> NameEncodingScorer.Result {
-            let bytes = Array(try XCTUnwrap(text.data(using: candidate.encoding)))
+            let bytes = Array(try XCTUnwrap(text.data(using: XCTUnwrap(candidate.encoding))))
             return try XCTUnwrap(NameEncodingScorer.score(text, bytes: bytes, candidateIndex: index,
                                                          fromWindows: false, collectLanguages: true))
         }
@@ -325,7 +325,7 @@ final class NameEncodingScorerTests: XCTestCase {
         XCTAssertEqual(NameEncodingScorer.frequent["ko"]?.count, 50)
         let korean = try XCTUnwrap(NameEncodingCandidates.all.firstIndex { $0.name == "cp949" })
         let text = "숲에서"
-        let bytes = Array(try XCTUnwrap(text.data(using: NameEncodingCandidates.all[korean].encoding)))
+        let bytes = Array(try XCTUnwrap(text.data(using: XCTUnwrap(NameEncodingCandidates.all[korean].encoding))))
         // 完成型3音節の6点、頻出音節2個の1点、助詞0.5点を同じ3 scalar で平均する。
         XCTAssertEqual(try XCTUnwrap(NameEncodingScorer.score(text, bytes: bytes, candidateIndex: korean, fromWindows: false)).score, 2.5)
     }

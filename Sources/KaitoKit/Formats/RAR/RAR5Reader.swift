@@ -18,7 +18,7 @@ final class RAR5Reader: FormatReader {
     let additionalVolumeBytes: UInt64
     let format: ArchiveFormat = .rar
     private(set) var entries: [ArchiveEntry]
-    let nameEncoding: String.Encoding? = nil
+    let nameCodec: ArchiveNameEncoding? = nil
 
     private let source: any ByteSource
     private let sourceURL: URL?

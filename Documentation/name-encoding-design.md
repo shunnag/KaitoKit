@@ -179,7 +179,7 @@ UTF-8 優先、既存の日本語候補間の決定、書庫 sample の上限、
 
 追加候補28種類: ISO-8859-4 / 6 / 7 / 8 / 9 / 10 / 13 / 16、CP437 / 737 / 775 / 852 / 855 / 857 / 862 / 864 / 865 / 869、
 MacHebrew / MacArabic / MacFarsi / MacIcelandic / MacRomanian / MacCroatian / MacUkrainian / MacGreek / MacTurkish / MacThai。
-CP861 は CF の DOSIcelandic 表が CP775 と同一なので含めない。VISCII / TCVN3 と独自復号 API は C-C に残す。
+CP861 は Microsoft の文字表、VISCII は RFC 1456 の文字表、CP1256 は Microsoft の8文字の補完を使う。採点と reader は同じ文字表で復号する。2026-12-08 の評価用分割で、明示指定したペルシャ語199件、アイスランド語578件、ベトナム語218件はすべて正解と一致した。
 既存26候補の順位と prior は保持する。追加候補には family ごとの明示値を持たせ、Windows > ISO > DOS > Mac を厳密にする。
 既存の同点はそのままとし、全候補の値と次の順位をテストで検査する。
 
@@ -320,3 +320,22 @@ el の初回版の大きな回帰は Windows / ISO の同点priorの不備であ
 既存18言語の受け入れ比較には、新しい候補行を混ぜず旧49群だけを使う。
 CP861 を cf-table-invalid として全方式の分母から除き、Mac Arabic / Farsi は CF の方向制御だけを除いて完全一致を判定する。
 書庫の時間は同じ sample 構成員数で µs に換算し、除外行を含む実際の全入力に対応させる。
+
+### 短いトルコ語とアイスランド語の衝突
+
+CP1254 の ĞİŞ/ğış と CP1252 の ÐÝÞ/ðýþ はそれぞれ同じバイトに割り当てられる。
+非 ASCII が 1〜3 バイトのときにこの組が含まれ、西欧側が一般のエンコーディング事前値だけで
+勝っているときはトルコ語を優先する。明示された西欧言語と、より強い綴りの証拠を尊重する。
+単名と書庫の両方に適用する。
+
+2026年10月のインターネット利用者はトルコ7,950万人、アイスランド39.9万人。
+11月の全端末でのページビューに占める macOS と OS X の合計はそれぞれ1.51%と15.39%。
+言語別のMac利用者実数は公表値からは求められず、この規模の差を既定の判断材料とした。
+[トルコの利用者数](https://datareportal.com/reports/digital-2027-turkey)・
+[アイスランドの利用者数](https://datareportal.com/reports/digital-2027-iceland)・
+[トルコの閲覧統計](https://gs.statcounter.com/os-market-share/all/turkey/#monthly-202611-202611-bar)・
+[アイスランドの閲覧統計](https://gs.statcounter.com/os-market-share/all/iceland/#monthly-202611-202611-bar)
+
+評価用分割の CP1254 トルコ語・CP1252 アイスランド語のうち、非 ASCII 1〜3 バイトの903件を
+言語ヒントなしで照合した。正しく表示できたトルコ語は216/370件から336/370件、
+アイスランド語は531/533件から450/533件となった。

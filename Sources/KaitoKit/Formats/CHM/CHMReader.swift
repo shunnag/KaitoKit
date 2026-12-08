@@ -17,7 +17,7 @@ final class CHMReader: FormatReader {
 
     let format: ArchiveFormat = .chm
     let entries: [ArchiveEntry]
-    let nameEncoding: String.Encoding? = .utf8
+    let nameCodec: ArchiveNameEncoding? = .foundation(.utf8)
     private let source: any ByteSource
     private let locations: [Location]
     private let sections: [Int: CHMCompressedSection]

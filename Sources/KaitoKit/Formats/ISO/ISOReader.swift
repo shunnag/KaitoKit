@@ -36,7 +36,7 @@ final class ISOReader: FormatReader {
 
     let format: ArchiveFormat = .iso
     let entries: [ArchiveEntry]
-    let nameEncoding: String.Encoding?
+    let nameCodec: ArchiveNameEncoding?
     private let source: any ByteSource
     private let records: [Record]
     /// ISO 9660 / UDF hybrid で UDF の木を選んだときの file system。entry と stream はこちらが持つ。
@@ -69,7 +69,7 @@ final class ISOReader: FormatReader {
                 udf = fileSystem
                 entries = fileSystem.entries
                 records = []
-                nameEncoding = .utf8
+                nameCodec = .foundation(.utf8)
                 return
             } catch is CancellationError {
                 throw CancellationError()
@@ -115,7 +115,7 @@ final class ISOReader: FormatReader {
         let finalized = try Self.finalize(pending, joliet: joliet, options: options, budget: budget)
         entries = finalized.0
         records = finalized.1
-        nameEncoding = finalized.2
+        nameCodec = finalized.2
     }
 
     func stream(for entry: ArchiveEntry, limits: ReadLimits) throws -> EntryStream {
@@ -313,7 +313,7 @@ final class ISOReader: FormatReader {
     }
 
     private static func finalize(_ pending: [Pending], joliet: Bool, options: ReaderOptions,
-                                 budget: MetadataBudget) throws -> ([ArchiveEntry], [Record], String.Encoding?) {
+                                 budget: MetadataBudget) throws -> ([ArchiveEntry], [Record], ArchiveNameEncoding?) {
         let names = ArchiveNameResolver(undeclaredNames: joliet ? [] : pending.map(\.bytes), policy: options.encodingPolicy,
                                         limits: options.limits)
         var paths: [Int: [String]] = [:]
@@ -381,6 +381,6 @@ final class ISOReader: FormatReader {
                 isIncomplete: item.record.unsupported == "otherVolume"))
             records.append(item.record)
         }
-        return (entries, records, joliet ? .utf16BigEndian : names.archiveEncoding)
+        return (entries, records, joliet ? .foundation(.utf16BigEndian) : names.archiveEncoding)
     }
 }

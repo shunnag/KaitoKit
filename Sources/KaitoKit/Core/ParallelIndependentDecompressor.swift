@@ -134,6 +134,7 @@ final class ParallelIndependentDecompressor: Decompressor {
     }
 
     private let units: [Unit]
+    private let firstUnit: Int
     private let workerCount: Int
     private let coalescingReads: Bool
     private let streamsFirstUnit: Bool
@@ -153,14 +154,19 @@ final class ParallelIndependentDecompressor: Decompressor {
     /// 7z の先頭単位は consumer で逐次復号し、同じ read の充足と失敗順を保つ。
     init?(units: [Unit], limits: ReadLimits, workers: Int, diagnostics: Diagnostics? = nil,
           coalescingReads: Bool = false, streamsFirstUnit: Bool = false,
-          reservation suppliedReservation: ParallelDecodeMemoryReservation? = nil, retainedInputBytes: Int = 0) {
-        guard units.count >= 2, let maximum = units.map(\.heldBytes).max(), maximum > 0 else { return nil }
+          reservation suppliedReservation: ParallelDecodeMemoryReservation? = nil, retainedInputBytes: Int = 0,
+          startingAt firstUnit: Int = 0) {
+        guard units.indices.contains(firstUnit), units.count - firstUnit >= 2,
+              let maximum = units[firstUnit...].lazy.map(\.heldBytes).max(), maximum > 0 else { return nil }
         let reservation = suppliedReservation ?? limits.reserveParallelDecodeMemory()
         let jobBudget = max(0, reservation.amount - retainedInputBytes)
-        let count = min(max(1, workers), LeafDecodePool.shared.capacity, units.count,
+        let count = min(max(1, workers), LeafDecodePool.shared.capacity, units.count - firstUnit,
                         max(0, jobBudget / maximum - 1))
         guard count >= 2 else { return nil }
         self.units = units
+        self.firstUnit = firstUnit
+        emitted = firstUnit
+        submitted = firstUnit
         workerCount = count; self.workers = Workers(diagnostics, reservation: reservation)
         self.coalescingReads = coalescingReads
         self.streamsFirstUnit = streamsFirstUnit
@@ -178,17 +184,17 @@ final class ParallelIndependentDecompressor: Decompressor {
         do {
             try Task.checkCancellation()
             while emitted < units.count {
-                if streamsFirstUnit, emitted == 0 {
-                    if submitted == 0 {
+                if streamsFirstUnit, emitted == firstUnit {
+                    if submitted == firstUnit {
                         // consumer も一つの実行枠と予約を使う。後続の worker は count - 1
                         // 個までで、予算と失敗時の spare は従来と同じ上限を守る。
-                        firstReservation = Reservation(units[0].heldBytes, workers.diagnostics)
-                        submitted = 1
+                        firstReservation = Reservation(units[firstUnit].heldBytes, workers.diagnostics)
+                        submitted = firstUnit + 1
                     }
                     while submitted < units.count, submitted - emitted < workerCount {
                         workers.submit(units[submitted], id: submitted); submitted += 1
                     }
-                    if serial == nil { serial = try units[0].makeDecoder() }
+                    if serial == nil { serial = try units[firstUnit].makeDecoder() }
                     // written <= capacity <= buffer.count。既に返却予定の prefix を除いた
                     // 残りだけを渡し、単位境界も同じ read の中で満たす。
                     let destination = UnsafeMutableRawBufferPointer(rebasing: buffer[written..<capacity])
@@ -200,7 +206,7 @@ final class ParallelIndependentDecompressor: Decompressor {
                         continue
                     }
                     guard serial!.isFinished else { throw KaitoError.malformed("independent decoder made no progress") }
-                    guard firstOutputCount == units[0].outputSize else {
+                    guard firstOutputCount == units[firstUnit].outputSize else {
                         throw KaitoError.malformed("independent unit output size mismatch")
                     }
                     serial = nil; firstReservation = nil; emitted += 1

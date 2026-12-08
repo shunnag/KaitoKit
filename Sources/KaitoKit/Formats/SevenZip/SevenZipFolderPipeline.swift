@@ -43,6 +43,7 @@ final class SevenZipPackedStreamVerifier: @unchecked Sendable {
             var position: UInt64 = 0
             var buffer = [UInt8](repeating: 0, count: Self.bufferSize)
             while position < range.size {
+                try Task.checkCancellation()
                 let requested = try Checked.toInt(min(
                     UInt64(buffer.count),
                     try Checked.sub(range.size, position)
@@ -711,6 +712,44 @@ final class SevenZipFolderDecoderFactory {
             lastBackwardRestartKind = .scanned
             return point
         } catch KaitoError.limitExceeded { return nil }
+    }
+
+    // Only the retained result of a complete, checked header walk may serve an
+    // independent entry. Filters require their preceding state and AES stays on its
+    // existing decryption and checksum path.
+    var canSeekToIndependentEntry: Bool {
+        !isEncrypted && folder.digest.value == nil && restartableLZMA2Coder != nil
+    }
+
+    func independentForwardRestart(after current: UInt64, atOrBefore target: UInt64) throws
+        -> (decoder: any Decompressor, offset: UInt64)? {
+        guard canSeekToIndependentEntry,
+              case .success(let points?) = resetIndexCache.index,
+              case .success(let units?) = resetIndexCache.parallelUnits,
+              points.count == units.count else { return nil }
+        try Task.checkCancellation()
+        var low = 0
+        var high = points.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if points[mid].uncompressedOffset <= target { low = mid + 1 } else { high = mid }
+        }
+        guard low > 0 else { return nil }
+        let start = low - 1
+        let point = points[start]
+        guard point.isRestartable, point.uncompressedOffset > current else { return nil }
+        // An initial jump need not have opened any decoder yet. Check mandatory
+        // packed CRCs exactly as the ordinary decoder does before returning any data.
+        try packedStreamVerifier.verify(packedRanges)
+        if start + 1 < units.count {
+            guard let decoder = ParallelIndependentDecompressor(
+                units: units, limits: limits, workers: workers, diagnostics: parallelDiagnostics,
+                coalescingReads: true, streamsFirstUnit: true, startingAt: start
+            ) else { return nil }
+            return (decoder, point.uncompressedOffset)
+        }
+        guard let decoder = try makeDecoder(restartingAt: point) else { return nil }
+        return (decoder, point.uncompressedOffset)
     }
 
     private func makeParallelDecoder() throws -> ParallelIndependentDecompressor? {

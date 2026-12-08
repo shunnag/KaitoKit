@@ -197,6 +197,10 @@ final class SevenZipReader: FormatReader {
     }
 
     func stream(for entry: ArchiveEntry, limits: ReadLimits) throws -> EntryStream {
+        try stream(for: entry, limits: limits, seekingToIndependentEntry: false)
+    }
+
+    func stream(for entry: ArchiveEntry, limits: ReadLimits, seekingToIndependentEntry: Bool) throws -> EntryStream {
         let record = records[try recordIndex(of: entry, label: "7z")]
         guard let substream = record.substream else {
             let empty = DataByteSource(data: Data())
@@ -281,7 +285,8 @@ final class SevenZipReader: FormatReader {
         }
         let decompressor = try coordinator.stream(
             offset: substream.offset,
-            length: substream.size
+            length: substream.size,
+            seekingToIndependentEntry: seekingToIndependentEntry && substream.digest.value != nil && !record.isEncrypted
         )
         return try EntryStream(
             decompressor: decompressor,

@@ -156,12 +156,29 @@ public final class ArchiveReader {
     /// finalized by the last `read`. Earlier chunks may therefore be returned
     /// before a malformed final checksum or tag is reported.
     public func stream(_ entry: ArchiveEntry) throws -> EntryStream {
+        try openEntryStream(entry, seekingToIndependentEntry: false)
+    }
+
+    /// Opens a single entry for random reading. A validated independent reset may skip
+    /// unrequested earlier data. The last read verifies the requested entry. Mandatory
+    /// packed and folder checksums retain their normal scope. Use `stream(_:)` when decoding
+    /// earlier units is part of verifying or extracting the entire archive.
+    public func streamForRandomAccess(_ entry: ArchiveEntry) throws -> EntryStream {
+        try openEntryStream(entry, seekingToIndependentEntry: true)
+    }
+
+    private func openEntryStream(_ entry: ArchiveEntry, seekingToIndependentEntry: Bool) throws -> EntryStream {
         try validate(entry)
         if entry.uncompressedSize == nil {
             try outputBudget.ensureUsable()
         }
         try preparePassword(for: entry)
-        let stream = try reader.stream(for: entry, limits: options.limits)
+        let stream: EntryStream
+        if seekingToIndependentEntry, let sevenZip = reader as? SevenZipReader {
+            stream = try sevenZip.stream(for: entry, limits: options.limits, seekingToIndependentEntry: true)
+        } else {
+            stream = try reader.stream(for: entry, limits: options.limits)
+        }
         observeOutputBudget(stream, for: entry)
         return stream
     }

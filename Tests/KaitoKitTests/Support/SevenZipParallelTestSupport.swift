@@ -44,9 +44,11 @@ enum SevenZipParallelTestSupport {
                 resetIndexCache: resetIndexCache, avoidsHeaderScans: avoidsHeaderScans, scanClock: scanClock)
         }
 
-        func archive() -> Data {
+        func archive(packedCRC: UInt32? = nil, includeEntryCRCs: Bool = true) -> Data {
             var header: [UInt8] = [0x01, 0x04, 0x06] + number(0) + number(1)
-                + [0x09] + number(UInt64(packed.count)) + [0, 0x07, 0x0B] + number(1) + [0]
+                + [0x09] + number(UInt64(packed.count))
+            if let packedCRC { header += [0x0A, 1] + SevenZipEditTestBytes.little(packedCRC) }
+            header += [0, 0x07, 0x0B] + number(1) + [0]
             header += number(UInt64(folder.coders.count))
             for coder in folder.coders {
                 header += [UInt8(coder.methodID.count) | (coder.properties.isEmpty ? 0 : 0x20)] + coder.methodID
@@ -61,7 +63,7 @@ enum SevenZipParallelTestSupport {
             header += [0, 0x08, 0x0D] + number(UInt64(payloads.count)) + [0x09]
             for payload in payloads.dropLast() { header += number(UInt64(payload.count)) }
             // 複数 substream の CRC は folder CRC とは別に保持する。
-            if payloads.count > 1 || folderCRC == nil {
+            if includeEntryCRCs && (payloads.count > 1 || folderCRC == nil) {
                 header += [0x0A, 1]
                 for crc in entryCRCs ?? payloads.map({ CRC32.checksum($0) }) {
                     header += SevenZipEditTestBytes.little(crc)

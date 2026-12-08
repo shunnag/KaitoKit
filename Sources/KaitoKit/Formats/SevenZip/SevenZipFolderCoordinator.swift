@@ -16,6 +16,7 @@ final class SevenZipFolderCoordinator {
     private var checksum = CRC32()
     private var completionVerified = false
     private var checksumCoversWholeFolder = true
+    private var independentlySkippedPrefix = false
 
     init(factory: SevenZipFolderDecoderFactory) {
         self.factory = factory
@@ -24,15 +25,33 @@ final class SevenZipFolderCoordinator {
 
     var hasRetainedDecoderState: Bool { decoder != nil }
 
-    func stream(offset: UInt64, length: UInt64) throws -> any Decompressor {
+    func stream(offset: UInt64, length: UInt64, seekingToIndependentEntry: Bool = false) throws -> any Decompressor {
         let end = try Checked.add(offset, length)
         guard end <= factory.finalSize else {
             throw KaitoError.malformed("7z substream exceeds its folder")
         }
         // 次の順方向要求まで走査を遅らせ、初回ページの応答時間を保つ。
         // 成功時は既存の並列経路で先頭から CRC と filter state を作り直す。
-        if generation > 0, position > 0, offset >= position, decoder != nil,
-           try factory.prepareDeferredParallelDecode() {
+        if independentlySkippedPrefix && !seekingToIndependentEntry {
+            try restart()
+        }
+        let firstIndependentJump = generation == 0 && seekingToIndependentEntry && offset > 0
+            && factory.canSeekToIndependentEntry
+        let prepared: Bool
+        if firstIndependentJump || (generation > 0 && position > 0 && offset >= position && decoder != nil) {
+            prepared = try factory.prepareDeferredParallelDecode()
+        } else {
+            prepared = false
+        }
+        if seekingToIndependentEntry, !verifiesFolderCRC, offset > position,
+           let resume = try factory.independentForwardRestart(after: position, atOrBefore: offset) {
+            independentlySkippedPrefix = true
+            decoder = resume.decoder
+            position = resume.offset
+            checksum = CRC32()
+            checksumCoversWholeFolder = false
+            completionVerified = false
+        } else if prepared {
             try restart()
         }
         generation = try Checked.add(generation, 1)
@@ -100,6 +119,7 @@ final class SevenZipFolderCoordinator {
             checksum = CRC32()
             completionVerified = false
             checksumCoversWholeFolder = true
+            independentlySkippedPrefix = false
         } catch {
             self.decoder = nil
             throw factory.translateEncryptedError(error)

@@ -792,6 +792,20 @@ enum NameEncodingScorer {
     )
     private static let allCyrillicExemplars = cyrillicExemplarMasks.values.reduce(0, |)
 
+    // Generated from independent UDHR translations and CLDR annotations; see
+    // Scripts/generate/make-cyrillic-openings.py.
+    private static let macCyrillicOpenings: Set<UInt16> = [
+        0x80E1, 0x80E2, 0x80E3, 0x80E4, 0x80EA, 0x80EF, 0x80F0, 0x80F1,
+        0x80F5, 0x81E8, 0x81EB, 0x81EE, 0x81F0, 0x81FA, 0x81FB, 0x8AEE,
+        0x8AF0, 0x8AFA, 0x8DE8, 0x8EE1, 0x8EE2, 0x8EE3, 0x8EE4, 0x8EEA,
+        0x8EEF, 0x8EF0, 0x8EF1, 0x8EF2, 0x8FEB, 0x8FF0, 0x8FFA, 0xD8E7,
+        0xD8F1,
+    ]
+    private static let windowsCyrillicOpenings: Set<UInt16> = [
+        0x8EE5, 0xC1E0, 0xC1E5, 0xC1EB, 0xC1EE, 0xC1F0, 0xC1F3, 0xC1FA,
+        0xC1FB, 0xCBE8, 0xCBFE, 0xCDE8, 0xDDF2,
+    ]
+
     // Mac Cyrillic and Windows-1251 share many lowercase letters. Resolve a near tie
     // when the main CLDR alphabets of the supported languages distinguish one letter.
     private static func cyrillicAlphabetPreference(
@@ -812,19 +826,26 @@ enum NameEncodingScorer {
         var commonAlphabet = mask
         let previous = singleByteTraits[top.candidateIndex]
         let preferred = singleByteTraits[ranked[index].candidateIndex]
+        let openings = otherName == "x-mac-cyrillic" ? macCyrillicOpenings : windowsCyrillicOpenings
         var foundEvidence = false
         for name in samples() {
             guard name.count <= Tuning.scoringScalarLimit else { return nil }
             var nativeLetters = 0
             var differs = false
             var previousAlphabets = mask
-            for byte in name where byte >= 128 {
+            var attestedOpening = false
+            for (position, byte) in name.enumerated() where byte >= 128 {
                 let a = previous[Int(byte)]
                 let b = preferred[Int(byte)]
                 if a.scalar != b.scalar {
                     guard !differs, a.letter, a.script == .cyrillic, b.letter, b.script == .cyrillic,
                           hintedAlphabet == nil || a.mainMask & mask == 0 else { return nil }
                     differs = true
+                    if hintedAlphabet == nil, position + 1 < name.count,
+                       position == 0 || !previous[Int(name[position - 1])].letter {
+                        let pair = UInt16(byte) << 8 | UInt16(name[position + 1])
+                        attestedOpening = openings.contains(pair)
+                    }
                 }
                 if b.letter {
                     guard b.script == .cyrillic else { return nil }
@@ -835,9 +856,8 @@ enum NameEncodingScorer {
                 }
             }
             if differs {
-                // Without a Cyrillic-language hint, prefer a coherent alphabet only if none of the six
-                // can explain the competing spelling of this complete name.
-                guard nativeLetters >= 2, previousAlphabets == 0 else { return nil }
+                // Require consistent evidence across all differing names in the archive.
+                guard nativeLetters >= 2, previousAlphabets == 0 || attestedOpening else { return nil }
                 foundEvidence = true
             }
         }

@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 import KaitoKit
 import XCTest
 
@@ -212,6 +213,21 @@ final class ZipIntegrationTests: XCTestCase {
         )
         XCTAssertEqual(reader.entries.map(\.name), ["prefixed.txt"])
         XCTAssertEqual(try reader.read(reader.entries[0]), payload)
+    }
+
+    func testLegacyNamesUseTheirSelectedMappingWhenReadingZIPEntries() throws {
+        let samples: [(String, [UInt8], String)] = [
+            ("windows-1256", [0x98, 0xCA, 0xC7, 0xC8], "کتاب"),
+            ("cp861", [0x8D, 0xA2, 0x72], "Þór"),
+            ("viscii", [0x56, 0x02, 0x69, 0x80], "VẲiẠ")
+        ]
+        for (name, bytes, expected) in samples {
+            let identifier = CFStringConvertIANACharSetNameToEncoding(name as CFString)
+            let encoding = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(identifier))
+            let archive = try ZipTestSupport.makeArchive(entries: [HandZipEntry(rawName: bytes, flags: 0)])
+            let reader = try ArchiveReader.open(data: archive, options: ReaderOptions(encodingPolicy: .fixed(encoding)))
+            XCTAssertEqual(reader.entries.map(\.name), [expected])
+        }
     }
 
     func testUnicodePathExtraRequiresMatchingRawNameCRC() throws {

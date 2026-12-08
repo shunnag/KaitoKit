@@ -213,8 +213,9 @@ final class CLISmokeTests: XCTestCase {
             ("iso-8859-9", "54fc726be765", "Türkçe"),
             ("cp857", "5481726b8765", "Türkçe"),
             ("x-mac-turkish", "549f726b8d65", "Türkçe"),
-            // VISCII は CF の IANA 往復だけを検証。拡張134文字は Python 側で RFC と照合する。
-            ("viscii", "566965746e616d", "Vietnam"),
+            ("viscii", "56026980", "VẲiẠ"),
+            ("cp861", "8da272", "Þór"),
+            ("windows-1256", "98cac7c8", "کتاب"),
             ("x-mac-hebrew", "f9ece5ed", "שלום"),
             ("x-mac-ukrainian", "90eef1f1e8df", "Россия"),
             ("x-mac-thai", "c0d2c9d2e4b7c2", "ภาษาไทย"),

@@ -153,7 +153,10 @@ public enum EncodingDetector {
 
     /// Strictly decodes bytes using a caller-selected encoding.
     public static func decode(bytes: [UInt8], as encoding: String.Encoding) -> String? {
-        String(data: Data(bytes), encoding: encoding)
+        if encoding != .utf8, let custom = NameEncodingCandidates.readerOverrides[encoding] {
+            return custom.decode(bytes)
+        }
+        return String(data: Data(bytes), encoding: encoding)
     }
 
     // StuffIt の Shift_JIS 名だけに用いる、旧 Mac 固有バイトの再試行。
@@ -613,10 +616,10 @@ public enum EncodingDetector {
         if let winner = ranked.first {
             let candidate = NameEncodingCandidates.all[winner.candidateIndex]
             if !candidate.isJapanese {
-                // CP1256 の補完と Mac Arabic / Farsi の方向制御の除去は採点専用。返す名前は既存の CF 復号を通す
+                // Mac Arabic / Farsi の方向制御の除去は採点専用。返す名前は CF 復号を通す
                 // （Documentation/verification/2026-09-14-name-encoding-languages.md）。
                 let string: String
-                if candidate.name == "windows-1256" || candidate.name == "x-mac-arabic" || candidate.name == "x-mac-farsi" {
+                if candidate.name == "x-mac-arabic" || candidate.name == "x-mac-farsi" {
                     string = decode(bytes: bytes, as: candidate.encoding) ?? replacementDecode(bytes, encoding: candidate.encoding)
                 } else { string = winner.string }
                 return (candidate.encoding, string, NameEncodingScorer.confidence(ranked))
@@ -668,7 +671,7 @@ public enum EncodingDetector {
         var evidenceCounts = [Int](repeating: 0, count: candidates.count)
         var hanOnly = [Bool](repeating: true, count: candidates.count)
         let weight = selected.values.reduce(0, +)
-        var vietnameseEvidence = false
+        var vietnameseEvidence = Set<Int>()
         var turkishIcelandicAmbiguity = false
         for index in selected.keys.sorted() {
             let count = selected[index]!
@@ -680,8 +683,8 @@ public enum EncodingDetector {
             let n = frequencies[index].bytes.reduce(0) { $0 + ($1 >= 128 ? 1 : 0) }
             var values = [SIMD16<Double>](repeating: SIMD16(repeating: -3 * Double(n)), count: candidates.count)
             for result in results {
-                if !vietnameseEvidence, candidates[result.candidateIndex].name == "windows-1258",
-                   NameEncodingScorer.vietnameseEvidence(result.string) { vietnameseEvidence = true }
+                if candidates[result.candidateIndex].isVietnamese, !vietnameseEvidence.contains(result.candidateIndex),
+                   NameEncodingScorer.vietnameseEvidence(result.string) { vietnameseEvidence.insert(result.candidateIndex) }
                 values[result.candidateIndex] = result.languageScores * Double(n)
                 decoded[result.candidateIndex] += count
                 hanOnly[result.candidateIndex] = hanOnly[result.candidateIndex] && result.hanOnly
@@ -693,7 +696,7 @@ public enum EncodingDetector {
         }
         let results = candidates.indices.compactMap { i -> NameEncodingScorer.Result? in
             guard decoded[i] > 0 else { return nil }
-            if candidates[i].name == "windows-1258", !vietnameseEvidence { return nil }
+            if candidates[i].isVietnamese, !vietnameseEvidence.contains(i) { return nil }
             if candidates[i].name == "big5-hkscs", decoded[NameEncodingCandidates.cp950Index] == weight { return nil }
             // 名前ごとの最大ではなく、同じ言語の証拠を全 sample で合算してから選ぶ（Documentation/verification/2026-09-14-name-encoding-multilingual.md）。
             let best = candidates[i].languages.indices.reduce(-Double.infinity) { max($0, totals[i][$1]) }

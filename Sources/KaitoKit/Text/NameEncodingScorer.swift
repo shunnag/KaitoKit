@@ -32,6 +32,7 @@ enum NameEncodingScorer {
             "iso-8859-10": 0.3, "cp437": 0.2, "cp865": 0.15, "x-mac-icelandic": 0.1,
             "iso-8859-16": 0.25, "cp852": 0.15, "x-mac-romanian": 0.05, "x-mac-croatian": 0.05,
             "cp855": 0.15, "x-mac-ukrainian": 0.05, "x-mac-thai": 0.05,
+            "cp861": 0.15, "viscii": 0.15,
         ]
         /// 採点で読む先頭の scalar 数（1 byte 候補では byte 数）。EncodingDetector の日本語経路の上限と同じ値。
         static let scoringScalarLimit = 256
@@ -319,7 +320,7 @@ enum NameEncodingScorer {
     // 同じ言語集合・同じ復号 scalar 列には同じ証拠を与える。候補間の表の差を一度だけ求め、
     // その差に入力 byte が触れない場合だけ計算を共有する。prior と厳密復号の成否は共有しない。
     static let equivalentTables: [[EquivalentTable]] = NameEncodingCandidates.all.enumerated().map { index, candidate in
-        guard candidate.form == .single, candidate.name != "windows-1258" else { return [] }
+        guard candidate.form == .single, !candidate.isVietnamese else { return [] }
         return (0..<index).compactMap { previous in
             let other = NameEncodingCandidates.all[previous]
             guard other.form == .single, other.languages == candidate.languages else { return nil }
@@ -345,7 +346,7 @@ enum NameEncodingScorer {
             // 256 bit の存在集合と未定義集合の交差で、復号・採点より先に候補を落とす。
             if candidate.form == .single, (candidate.undefinedBytes & byteEvidence.present) != .zero { continue }
             let text: String
-            if archive, candidate.form == .single, candidate.name != "windows-1258" {
+            if archive, candidate.form == .single, !candidate.isVietnamese {
                 // 書庫集計では採点に使わない文字列を生成せず、全 byte の厳密性と表引きだけを行う。
                 text = ""
             } else {
@@ -465,7 +466,7 @@ enum NameEncodingScorer {
                               requireVietnameseEvidence: Bool, nonBMP: inout [UInt32: Traits], byteEvidence: ByteEvidence, collectLanguages: Bool) -> Result? {
         let candidate = NameEncodingCandidates.all[candidateIndex]
         let candidateLanguage = languageData[candidateIndex]
-        let vietnamese = candidate.name == "windows-1258"
+        let vietnamese = candidate.isVietnamese
         if vietnamese, requireVietnameseEvidence, !vietnameseEvidence(text) { return nil }
         // 採点だけ NFC、呼出側へ返す scalar 列は保存する（Documentation/verification/2026-09-14-name-encoding-multilingual.md）。
         let scoringText = vietnamese ? String(text.unicodeScalars.prefix(Tuning.scoringScalarLimit)).precomposedStringWithCanonicalMapping : text

@@ -14,6 +14,7 @@ enum NameEncodingCandidates {
         let singleByteTable: [[UInt32]?]
         let undefinedBytes: SIMD4<UInt64>
 
+        var isVietnamese: Bool { languages == ["vi"] }
         var isJapanese: Bool { form == .cp932 || form == .eucJP }
         var isCJK: Bool { form != .single }
 
@@ -31,7 +32,12 @@ enum NameEncodingCandidates {
             // Mac の往復用タグのような複数 scalar も切り捨てない。
             singleByteTable = form == .single ? (0...255).map { value in
                 if name.hasPrefix("iso-"), (0x80...0x9F).contains(value) { return nil }
-                // CP1256 の CF 欠落8位置は Microsoft 表で採点だけを補う。reader の復号は変更しない。
+                if name == "cp861" { return [value < 128 ? UInt32(value) : NameEncodingCandidates.cp861High[value - 128]] }
+                if name == "viscii" {
+                    return [value < 128 ? NameEncodingCandidates.visciiC0[value] ?? UInt32(value)
+                            : NameEncodingCandidates.visciiHigh[value - 128]]
+                }
+                // CP1256 の8位置を Microsoft の公開対応表で補う。
                 if name == "windows-1256", let scalar = NameEncodingCandidates.cp1256Supplement[UInt8(value)] { return [scalar] }
                 var byte = UInt8(value)
                 guard let decoded = CFStringCreateWithBytes(nil, &byte, 1, cf, false) else { return nil }
@@ -146,7 +152,36 @@ enum NameEncodingCandidates {
         }
     }
 
-    // Microsoft CP1256 の公開配置。CF 復号に適用する表ではない。
+    // Microsoft CP861 mapping (Unicode MAPPINGS/VENDORS/MICSFT/PC/CP861.TXT).
+    static let cp861High: [UInt32] = (
+        "ÇüéâäàåçêëèÐðÞÄÅ" +
+        "ÉæÆôöþûÝýÖÜø£Ø₧ƒ" +
+        "áíóúÁÍÓÚ¿⌐¬½¼¡«»" +
+        "░▒▓│┤╡╢╖╕╣║╗╝╜╛┐" +
+        "└┴┬├─┼╞╟╚╔╩╦╠═╬╧" +
+        "╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀" +
+        "αßΓπΣσµτΦΘΩδ∞φε∩" +
+        "≡±≥≤⌠⌡÷≈°∙·√ⁿ²■ "
+    ).unicodeScalars.map(\.value)
+
+    // RFC 1456 §3, VISCII 1.1. Six printable letters also occupy C0 positions.
+    static let visciiC0: [Int: UInt32] = [2: 0x1EB2, 5: 0x1EB4, 6: 0x1EAA, 20: 0x1EF6, 25: 0x1EF8, 30: 0x1EF4]
+    static let visciiHigh: [UInt32] = (
+        "ẠẮẰẶẤẦẨẬẼẸẾỀỂỄỆỐ" +
+        "ỒỔỖỘỢỚỜỞỊỎỌỈỦŨỤỲ" +
+        "Õắằặấầẩậẽẹếềểễệố" +
+        "ồổỗỠƠộờởịỰỨỪỬơớƯ" +
+        "ÀÁÂÃẢĂẳẵÈÉÊẺÌÍĨỳ" +
+        "ĐứÒÓÔạỷừửÙÚỹỵÝỡư" +
+        "àáâãảăữẫèéêẻìíĩỉ" +
+        "đựòóôõỏọụùúũủýợỮ"
+    ).unicodeScalars.map(\.value)
+
+    // Reader and detector share one mapping for the affected Foundation identifiers.
+    static let readerOverrides: [String.Encoding: Candidate] = Dictionary(uniqueKeysWithValues:
+        all.filter { ["cp861", "viscii", "windows-1256"].contains($0.name) }.map { ($0.encoding, $0) })
+
+    // Microsoft CP1256 の公開配置。
     static let cp1256Supplement: [UInt8: UInt32] = [
         0x8A: 0x0679, 0x8F: 0x0688, 0x98: 0x06A9, 0x9A: 0x0691,
         0x9F: 0x06BA, 0xAA: 0x06BE, 0xC0: 0x06C1, 0xFF: 0x06D2,
@@ -170,7 +205,7 @@ enum NameEncodingCandidates {
         Candidate("windows-1253", ["el"]), Candidate("windows-1254", ["tr"]),
         Candidate("windows-1255", ["he"]), Candidate("windows-1256", ["ar", "fa"]),
         Candidate("windows-1257", ["lt", "lv", "et"]),
-        // CF で扱える候補のみ。CP861 は CF の表が CP775 と同じため除外（Documentation/verification/2026-09-14-name-encoding-languages.md）。
+        Candidate("cp861", ["is"]), Candidate("viscii", ["vi"]),
         Candidate("iso-8859-8", ["he"]),
         Candidate("cp862", ["he"]),
         Candidate("x-mac-hebrew", ["he"]),

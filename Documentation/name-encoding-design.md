@@ -179,7 +179,7 @@ UTF-8 優先、既存の日本語候補間の決定、書庫 sample の上限、
 
 追加候補28種類: ISO-8859-4 / 6 / 7 / 8 / 9 / 10 / 13 / 16、CP437 / 737 / 775 / 852 / 855 / 857 / 862 / 864 / 865 / 869、
 MacHebrew / MacArabic / MacFarsi / MacIcelandic / MacRomanian / MacCroatian / MacUkrainian / MacGreek / MacTurkish / MacThai。
-CP861 は CF の DOSIcelandic 表が CP775 と同一なので含めない。VISCII / TCVN3 と独自復号 API は C-C に残す。
+CP861 は Microsoft の文字表、VISCII は RFC 1456 の文字表、CP1256 は Microsoft の8文字の補完を使う。採点と reader は同じ文字表で復号する。2026-12-08 の評価用分割で、明示指定したペルシャ語199件、アイスランド語578件、ベトナム語218件はすべて正解と一致した。
 既存26候補の順位と prior は保持する。追加候補には family ごとの明示値を持たせ、Windows > ISO > DOS > Mac を厳密にする。
 既存の同点はそのままとし、全候補の値と次の順位をテストで検査する。
 

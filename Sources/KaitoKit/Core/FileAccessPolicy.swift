@@ -14,7 +14,8 @@ public enum FileAccessPolicy: Sendable, Equatable {
     /// 解析結果と decoder の状態は維持し、ハンドルが必要になるまで再 open しない。
     ///
     /// Uses a small process-wide LRU. Reopening verifies file identity, size, and modification
-    /// time, and fails if the original file changed or disappeared. Parsed and decoder state remain intact.
+    /// time. On volumes supporting file-ID lookup, a missing path can follow a move of
+    /// the original file. Replacements and modified files still fail validation.
     case bounded
 
     /// 未使用の bounded ハンドルを解放する。進行中の I/O は中断しない。
@@ -221,7 +222,7 @@ final class InputFileDescriptor: @unchecked Sendable {
 /// directory の内容変更は許す。ファイルは inode だけでなく元の byte 列の属性も照合する。
 struct InputFileIdentity: Sendable {
     private let device: dev_t
-    private let inode: ino_t
+    let inode: ino_t
     private let kind: mode_t
     private let size: off_t
     private let seconds: Int

@@ -1,9 +1,9 @@
 // Microsoft [MS-CAB]、RFC 1951、zlib manual と利用者提供の実測 byte 表に基づくクリーンルーム実装。
-// 他の archiver の実装 source は開かず、参照・引用していない。
+// Quantum のフレーム復号と出典は QuantumDecoder.swift / NOTICE を参照。
 import Foundation
 private import zlib
 
-final class MSZIPDecompressor: CabFolderDecoder {
+final class CabBlockDecompressor: CabFolderDecoder {
     /// DEFLATE の参照窓（32 KiB）。MSZIP の CFDATA 1 個の展開後上限も同じ大きさ。
     private static let historyWindowSize = 32 * 1_024
     /// MSZIP の各 CFDATA が DEFLATE 本体の前に置く signature "CK"。
@@ -11,6 +11,7 @@ final class MSZIPDecompressor: CabFolderDecoder {
 
     private let source: any ByteSource
     private let blocks: [CabDataBlock]
+    private let quantum: QuantumDecoder?
     private let stored: Bool
     private var blockIndex = 0
     private var loadedBlock: Int?
@@ -18,16 +19,17 @@ final class MSZIPDecompressor: CabFolderDecoder {
     private var history: [UInt8] = []
     private var input: [UInt8] = []
     // 宣言超過を検出する余分な 1 byte を足す（inflateBlock の avail_out）。
-    private var output = [UInt8](repeating: 0, count: MSZIPDecompressor.historyWindowSize + 1)
+    private var output = [UInt8](repeating: 0, count: CabBlockDecompressor.historyWindowSize + 1)
     private var outputOffset = 0, outputEnd = 0
     private var stream = z_stream()
     private var streamWasInitialized = false
     private(set) var position: UInt64 = 0
 
-    init(source: any ByteSource, blocks: [CabDataBlock], stored: Bool) {
+    init(source: any ByteSource, blocks: [CabDataBlock], stored: Bool, quantum: QuantumDecoder?) {
         self.source = source; self.blocks = blocks; self.stored = stored
+        self.quantum = quantum
         input.reserveCapacity(Int(UInt16.max))
-        history.reserveCapacity(Self.historyWindowSize)
+        if !stored && quantum == nil { history.reserveCapacity(Self.historyWindowSize) }
     }
 
     deinit {
@@ -115,6 +117,8 @@ final class MSZIPDecompressor: CabFolderDecoder {
         if let entryIndex, block.uncompressedSize > 0 { try verifyChecksum(entryIndex: entryIndex) }
         if stored {
             guard block.compressedSize == block.uncompressedSize else { throw KaitoError.malformed("cab stored block size") }
+        } else if let quantum {
+            try quantum.decode(input, size: Int(block.uncompressedSize), into: &output)
         } else {
             try inflateBlock(size: Int(block.uncompressedSize))
             let size = Int(block.uncompressedSize)

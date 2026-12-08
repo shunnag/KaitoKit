@@ -18,7 +18,7 @@
 | ar / .deb | BSD 長名、SysV/GNU 文字列表、stored | なし | symbol table を公開、長名表 `//` のみ非公開、thin archive は明示的に拒否 |
 | cpio | bin（両 byte order）、odc、newc、crc、hpbin、hpodc、stored。`.cpgz` / `.cpio.<codec>`（gz / bz2 / xz / zst / lz4 / lzma / lz / br / lzfse / sz / Z）と pbzx の Payload は展開後に CpioReader で列挙 | なし | 連結書庫、symlink、宣言サイズどおりの hard link |
 | xar / .pkg | TOC XML（部分集合 pull parser）、zlib / bzip2 / lzma / xz / stored の heap、入れ子ディレクトリ、symlink、hard link、`<name enctype="base64">`、macOS flat package | なし | なし。TOC checksum と `<extracted-checksum>` を検証、`<subdoc>` 内の `<file>` は entry にしない |
-| CAB | CFHEADER / CFFOLDER / CFFILE / CFDATA、None / MSZIP / LZX（15〜21 bit の辞書、CFDATA をまたぐ履歴）、予約領域、UTF-8 名 (attribs 0x80)、上限付き PE / Mach-O SFX prefix | なし | 多分割フラグがあっても手元の cabinet の file は読み、実際にまたぐ file だけ拒否。Quantum は一覧のみ |
+| CAB | CFHEADER / CFFOLDER / CFFILE / CFDATA、None / MSZIP / Quantum（10〜21 bit の辞書）/ LZX（15〜21 bit の辞書、CFDATA をまたぐ履歴）、予約領域、UTF-8 名 (attribs 0x80)、上限付き PE / Mach-O SFX prefix | なし | 多分割フラグがあっても手元の cabinet の file は読み、実際にまたぐ file だけ拒否。 |
 | RPM | lead / signature header / main header、classic cpio と stripped `07070X`（rpm ≥ 4.12 の 4 GB 超 file、rpm 6 の既定）の entry を直接公開、gzip / bzip2 / xz / lzma / zstd / stored payload | なし | stripped の名前・サイズ・mode は header tags から復元。hard link は非 ghost の最大 index に本文、他は 0 byte。ghost は省略。codec は payload の magic で決定 |
 | tar | POSIX/ustar、pax、GNU long name/link、stored member、GNU sparse（旧 GNU `S` 型、pax 0.0 / 0.1 / 1.0。穴は 0 で埋め、実サイズと `GNU.sparse.name` の名前を公開）。macOS tar の `._name` AppleDouble sidecar は既定で resource fork に統合 | なし | volume 分割なし |
 | gzip | RFC 1952、FTEXT/FHCRC/FEXTRA/FNAME/FCOMMENT、DEFLATE、CRC32/ISIZE | なし | concatenated member 対応 |
@@ -116,10 +116,10 @@
 >   nested directories; symbolic links; hard links; `<name enctype="base64">`; the macOS flat
 >   package. No multi-volume. The TOC checksum and `<extracted-checksum>` are verified, and a
 >   `<file>` inside a `<subdoc>` never becomes an entry.
-> - **CAB**: CFHEADER / CFFOLDER / CFFILE / CFDATA, None, MSZIP and LZX (15–21 bit windows and
+> - **CAB**: CFHEADER / CFFOLDER / CFFILE / CFDATA, None, MSZIP, Quantum (10–21 bit windows) and LZX (15–21 bit windows and
 >   history across CFDATA blocks), the reserved areas, and UTF-8 names (attribs 0x80). Even when the multi-cabinet
 >   flags are set, the files held in this cabinet are read normally and only a file that actually
->   spans cabinets is rejected. Quantum can be listed only. A cabinet behind a bounded PE / Mach-O
+>   spans cabinets is rejected. A cabinet behind a bounded PE / Mach-O
 >   self-extractor prefix is found by the same signature scan as ZIP / RAR / 7z.
 > - **RPM**: the lead, the signature header and the main header; the cpio entries of the payload are
 >   exposed directly, including stripped `07070X` (files over 4 GB since rpm 4.12; the default in rpm 6).

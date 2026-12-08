@@ -88,7 +88,7 @@ Intel の利用者は少数のため、Intel 固有の退行は merge 後の検�
 ユニバーサル framework と両 Swift module の検査、圧縮 payload を含む 63 mutant の
 ASan/UBSan fuzz smoke（timeout 5 秒、password `KaitoFuzz`）も行います。
 
-文書だけの変更では起動しません（テストが読む文書は除き、一覧は `Scripts/ci/check_paths_filter.py` が検査します）。
+PR は変更内容にかかわらず `Required CI` を報告します。文書だけなら差分を確認して macOS のジョブを省き、テストが読む文書とコードの変更では通常の試験を実行します。文書の対象一覧は `Scripts/ci/check_paths_filter.py` が検査します。
 tag の push では起動せず、PR の古い run は新しい push で取り消します。
 x86_64 の macOS 26 は class 単位で 2 shard に分け（予測 37–46 分、timeout 95 分）、最後の shard は補集合と compat・LHA golden を実行します。
 ubuntu の `macos-26-runtime-coverage` は、その run の matrix に含めた OS の全 class が1回ずつ実行されたことを検査します。PR では Intel の artifact を要求しません。

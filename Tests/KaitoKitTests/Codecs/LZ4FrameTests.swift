@@ -121,6 +121,21 @@ final class LZ4FrameTests: XCTestCase {
         XCTAssertEqual(try LZ4FrameDecompressor.contentSize(source: DataByteSource(bytes), limits: ReadLimits()), nil)
     }
 
+    func testStoredBlocksSupplyOnlyAStagingLowerBoundWithoutDeclaredSize() throws {
+        let (first, expected) = multiBlockFrame(storedSecond: true)
+        let source = DataByteSource(first + first)
+        let reader = try SingleFileReader(
+            source: source, format: .lz4, options: ReaderOptions(), fallbackFileName: "pages.tar.lz4")
+        XCTAssertNil(reader.entries[0].uncompressedSize)
+        XCTAssertEqual(reader.stagingSizeHint, 10)
+        XCTAssertEqual(try reader.stream(for: reader.entries[0], limits: ReadLimits()).readAll(),
+                       expected + expected)
+        let (compressed, _) = multiBlockFrame(storedSecond: false)
+        let compressedOnly = try SingleFileReader(
+            source: DataByteSource(compressed), format: .lz4, options: ReaderOptions(), fallbackFileName: "a.lz4")
+        XCTAssertNil(compressedOnly.stagingSizeHint)
+    }
+
     func testBlockBatchFailureReplayMatchesSeparateUnits() throws {
         let first = try ParallelIndependentDecompressor.Unit(outputSize: 1, scratchBytes: 0) {
             InjectedLeaf(bytes: [65])

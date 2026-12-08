@@ -340,8 +340,8 @@ final class PPMdVarIModel {
         // H/I scan counts unmasked states without a branch or scratch offsets.
         // No range/SEE operation allocates; update2 ends pointer use.
         let states = try arena.checkedBytes(base, count: (n + 1) * Self.stateSize)
-        let scan = PPMdStateScan.unmasked(in: states, count: n + 1,
-                                         mask: charMask, escapeCount: escapeCount)
+        let scan = PPMdStateScan.unmaskedForVariantI(in: states, count: n + 1,
+                                                    mask: charMask, escapeCount: escapeCount)
         guard scan.count == expected else { throw malformed("inconsistent symbol mask") }
         let high = scan.frequency
         let total = high + estimator.scale

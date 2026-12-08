@@ -59,7 +59,11 @@ final class SingleFileReader: FormatReader {
             uncompressedSize = try ZstdDecompressor.contentSize(source: source, limits: options.limits)
 
         case .lz4:
-            uncompressedSize = try LZ4FrameDecompressor.contentSize(source: source, limits: options.limits)
+            let size = try LZ4FrameDecompressor.sizeInformation(source: source, limits: options.limits)
+            uncompressedSize = size.declared
+            // Stored bytes supply a lower bound for choosing memory or disk.
+            // Keep the public size unknown when a frame omitted its declaration.
+            stagingSizeHint = size.storedBytes > 0 ? size.storedBytes : nil
 
         case .lzma:
             let header = try LZMAAloneHeader.read(source: source, limits: options.limits)

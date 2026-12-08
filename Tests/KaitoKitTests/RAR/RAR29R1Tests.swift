@@ -42,6 +42,67 @@ final class RAR29R1Tests: XCTestCase {
         }
     }
 
+    func testRingWordCopiesMatchForwardOrderAcrossLongOverlapsAndTails() {
+        let size = 256
+        let ring = UnsafeMutablePointer<UInt8>.allocate(capacity: size)
+        defer { ring.deallocate() }
+        let seed = (0..<size).map { UInt8(truncatingIfNeeded: $0 * 71 + $0 * $0) }
+        for position in [0, 15, 16, 31, 32, 63, 73, 124, 192] {
+            for distance in [1, 3, 8, 15, 16, 17, 19, 23, 31, 32, 63, 128, 201, 255, 256] {
+                for count in [8, 15, 16, 17, 23, 31, 32, 33, 47, 63, 64, 121] where count <= size - position {
+                    var reference = seed
+                    ring.initialize(from: seed, count: size)
+                    for offset in 0..<count {
+                        reference[position + offset] = reference[(position + offset - distance) & (size - 1)]
+                    }
+                    RAR29Decoder.copyMatchIntoRing(window: ring, mask: size - 1, position: position,
+                                                   distance: distance, count: count)
+                    XCTAssertEqual(Array(UnsafeBufferPointer(start: ring, count: size)), reference)
+                    ring.deinitialize(count: size)
+                }
+            }
+        }
+    }
+
+    func testRGBInterleavedChannelsMatchPlanarPredictionAtEveryWidthAndTail() throws {
+        for count in [7, 17, 32, 65, 129] {
+            let source = (0..<count).map { UInt8(truncatingIfNeeded: $0 * 67 + $0 * $0) }
+            for width in 1...count {
+                for redPosition in 0...2 {
+                    var expected = [UInt8](repeating: 0, count: count)
+                    var input = 0
+                    for channel in 0..<3 {
+                        var previous: UInt8 = 0
+                        for index in stride(from: channel, to: count, by: 3) {
+                            let above = index - width
+                            if above >= 0, above + 3 < count {
+                                let upper = expected[above], right = expected[above + 3]
+                                let target = Int(previous) + Int(right) - Int(upper)
+                                let dl = abs(target - Int(previous)), dr = abs(target - Int(right))
+                                let du = abs(target - Int(upper))
+                                if dl > dr || dl > du { previous = dr <= du ? right : upper }
+                            }
+                            previous &-= source[input]
+                            expected[index] = previous
+                            input += 1
+                        }
+                    }
+                    for i in stride(from: redPosition, to: count - 2, by: 3) {
+                        expected[i] &+= expected[i + 1]
+                        expected[i + 2] &+= expected[i + 1]
+                    }
+                    var actual = [UInt8](repeating: 0xA5, count: count)
+                    try source.withUnsafeBytes { encoded in
+                        try actual.withUnsafeMutableBytes {
+                            try RARStandardFilters.decodeRGB(input: encoded, output: $0, width: width, positionR: redPosition)
+                        }
+                    }
+                    XCTAssertEqual(actual, expected, "count \(count), width \(width), position \(redPosition)")
+                }
+            }
+        }
+    }
+
     func testAudioReusedWorkAreaAcrossPredictorUpdatesAndChannels() throws {
         let cases: [(Int, String)] = [
             (1, "51423436730c49fd54640cf295051f7d1b8b584e71b17937696886605e52d61c"),

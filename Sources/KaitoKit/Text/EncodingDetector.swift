@@ -607,7 +607,8 @@ public enum EncodingDetector {
         // 先に全候補の勝者を固定し、日本語の時だけ既存経路へ委ねる（Documentation/verification/2026-09-14-name-encoding-multilingual.md）。
         let ranked = NameEncodingScorer.ranked(
             NameEncodingScorer.allScores(bytes, fromWindows: fromWindows),
-            likelyLanguage: likelyLanguage, fromWindows: fromWindows
+            likelyLanguage: likelyLanguage, fromWindows: fromWindows,
+            turkishIcelandicAmbiguity: NameEncodingScorer.containsTurkishIcelandicAmbiguity(bytes)
         )
         if let winner = ranked.first {
             let candidate = NameEncodingCandidates.all[winner.candidateIndex]
@@ -668,8 +669,12 @@ public enum EncodingDetector {
         var hanOnly = [Bool](repeating: true, count: candidates.count)
         let weight = selected.values.reduce(0, +)
         var vietnameseEvidence = false
+        var turkishIcelandicAmbiguity = false
         for index in selected.keys.sorted() {
             let count = selected[index]!
+            if !turkishIcelandicAmbiguity {
+                turkishIcelandicAmbiguity = NameEncodingScorer.containsTurkishIcelandicAmbiguity(frequencies[index].bytes)
+            }
             let results = NameEncodingScorer.allScores(frequencies[index].bytes, fromWindows: fromWindows, includeHKSCS: true, archive: true)
             // 全候補で同じ byte 尺度を使い、復号不能名も分母から落とさない（Documentation/verification/2026-09-14-name-encoding-multilingual.md）。
             let n = frequencies[index].bytes.reduce(0) { $0 + ($1 >= 128 ? 1 : 0) }
@@ -694,7 +699,8 @@ public enum EncodingDetector {
             let best = candidates[i].languages.indices.reduce(-Double.infinity) { max($0, totals[i][$1]) }
             return NameEncodingScorer.Result(candidateIndex: i, string: "", score: best / Double(max(1, evidenceCounts[i])), hanOnly: hanOnly[i], byteCount: evidenceCounts[i])
         }
-        guard let winner = NameEncodingScorer.ranked(results, likelyLanguage: likelyLanguage, fromWindows: fromWindows).first else { return .isoLatin1 }
+        guard let winner = NameEncodingScorer.ranked(results, likelyLanguage: likelyLanguage, fromWindows: fromWindows,
+                                                   turkishIcelandicAmbiguity: turkishIcelandicAmbiguity).first else { return .isoLatin1 }
         return candidates[winner.candidateIndex].encoding
     }
 

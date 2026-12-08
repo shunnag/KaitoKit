@@ -723,7 +723,13 @@ enum NameEncodingScorer {
         // 候補を追加するときは family 内の順序を明示し、種別だけの既定値で同点にしない。
         Tuning.priors[candidate.name]!
     }
-    static func ranked(_ results: [Result], likelyLanguage: String?, fromWindows: Bool = false) -> [Result] {
+    // Six CP1254 letters share their bytes with the Icelandic ÐÝÞ/ðýþ in CP1252.
+    static func containsTurkishIcelandicAmbiguity(_ bytes: [UInt8]) -> Bool {
+        bytes.contains { [0xD0, 0xDD, 0xDE, 0xF0, 0xFD, 0xFE].contains($0) }
+    }
+
+    static func ranked(_ results: [Result], likelyLanguage: String?, fromWindows: Bool = false,
+                       turkishIcelandicAmbiguity: Bool = false) -> [Result] {
         let lang = language(likelyLanguage)
         let adjusted = results.map { result in
             let candidate = NameEncodingCandidates.all[result.candidateIndex]
@@ -741,6 +747,23 @@ enum NameEncodingScorer {
             let cb = NameEncodingCandidates.all[b.candidateIndex]
             if let lang, ca.languages.contains(lang) != cb.languages.contains(lang) { return ca.languages.contains(lang) }
             return a.candidateIndex < b.candidateIndex
+        }
+        // With at most three high bytes, let Turkish break an otherwise equal
+        // reading. Only compensate for the Western encoding's larger general
+        // prior. A language hint or stronger spelling evidence still wins.
+        if turkishIcelandicAmbiguity, let top = sorted.first, top.byteCount <= 3 {
+            let western = NameEncodingCandidates.all[top.candidateIndex]
+            if ["windows-1252", "iso-8859-15"].contains(western.name),
+               lang.map({ !western.languages.contains($0) && $0 != "tr" }) ?? true,
+               let index = sorted.firstIndex(where: { NameEncodingCandidates.all[$0.candidateIndex].name == "windows-1254" }) {
+                let turkish = NameEncodingCandidates.all[sorted[index].candidateIndex]
+                let difference = Tuning.priorWeight * (prior(for: western) - prior(for: turkish))
+                    / (Double(top.byteCount) + Tuning.priorWeight)
+                if top.score - sorted[index].score <= difference + 1e-9 {
+                    let chosen = sorted.remove(at: index)
+                    sorted.insert(chosen, at: 0)
+                }
+            }
         }
         if let top = sorted.first, top.hanOnly, let lang, ["ja", "zh", "zh-Hant"].contains(lang),
            let preferred = sorted.firstIndex(where: {

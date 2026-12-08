@@ -251,6 +251,18 @@ final class NameEncodingLanguageExtensionTests: XCTestCase {
         }
     }
 
+    func testAmbiguousShortTurkishAndIcelandicNamesRespectEvidenceAndLanguage() {
+        let bytes: [UInt8] = [0x64, 0x61, 0xF0]
+        for (language, expected): (String?, String) in [(nil, "dağ"), ("ja", "dağ"), ("tr", "dağ"), ("is-IS", "dað")] {
+            let policy = EncodingPolicy.automatic(likelyLanguage: language)
+            XCTAssertEqual(EncodingDetector.detect(bytes: bytes, policy: policy).string, expected)
+            let archive = EncodingDetector.detectArchiveEncoding(names: [bytes, Array("01.jpg".utf8)], policy: policy)
+            XCTAssertEqual(archive.flatMap { EncodingDetector.decode(bytes: bytes, as: $0) }, expected)
+        }
+        let thor: [UInt8] = [0xDE, 0xF3, 0x72]
+        XCTAssertEqual(EncodingDetector.detect(bytes: thor, policy: .automatic(likelyLanguage: nil)).string, "Þór")
+    }
+
     func testIcelandicAcuteYBelongsOnlyToIcelandicComponent() {
         XCTAssertTrue(rules("nýr lýðveldi Ýmir", "is").violations.contains { $0.rule == "is-y-acute-initial-upper" })
         XCTAssertEqual(rules("ný", "is").score, -2)

@@ -60,15 +60,22 @@ final class SolidOutputHistoryTests: XCTestCase {
         }
         let source = CountingByteSource(DataByteSource(data: try Data(contentsOf: path)))
         let budget = ParallelDecodeMemoryBudget(capacity: 256 << 10)
-        func reads(history: Bool) throws -> UInt64 {
+        func reads(history: Bool, displayOrder: Bool = false) throws -> UInt64 {
             var options = ReaderOptions(decodeThreads: 1)
             if history { options.solidHistoryBudget = budget }
             let reader = try ArchiveReader.open(source: source, options: options)
             XCTAssertEqual(Set(reader.entries.map(\.solidGroup)), [0])
-            let last = try XCTUnwrap(reader.entries.last)
-            XCTAssertEqual(try reader.read(last), payloads[last.name])
+            let order: [ArchiveEntry]
+            if displayOrder {
+                order = reader.entries.sorted { $0.name < $1.name }
+                XCTAssertNotEqual(order.map(\.name), reader.entries.map(\.name))
+            } else {
+                let last = try XCTUnwrap(reader.entries.last)
+                XCTAssertEqual(try reader.read(last), payloads[last.name])
+                order = reader.entries.dropLast().reversed()
+            }
             source.reset()
-            for entry in reader.entries.dropLast().reversed() {
+            for entry in order {
                 XCTAssertEqual(try reader.read(entry), payloads[entry.name])
             }
             let packed = source.bytesRead
@@ -92,6 +99,10 @@ final class SolidOutputHistoryTests: XCTestCase {
         print("solid history \(sevenZip ? "7z" : "RAR5") 11 reverse members, packed input bytes \(baseline) -> \(cached)")
         XCTAssertGreaterThan(baseline, 0)
         XCTAssertEqual(cached, 0)
+        let reordered = try reads(history: false, displayOrder: true)
+        let reorderedCached = try reads(history: true, displayOrder: true)
+        print("solid history \(sevenZip ? "7z" : "RAR5") filename order, packed input bytes \(reordered) -> \(reorderedCached)")
+        XCTAssertLessThan(reorderedCached, reordered)
         XCTAssertEqual(budget.availableBytes, budget.capacity)
     }
 }

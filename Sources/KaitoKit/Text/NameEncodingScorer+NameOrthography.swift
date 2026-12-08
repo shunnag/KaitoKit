@@ -469,9 +469,15 @@ extension NameEncodingScorer {
         }
         // 声調付き母音だけでは、他の Latin 文字コードからの交差復号も適合する。
         // 識別的な有標母音を含む語だけ既存の音節規則で確かめ、借用語も許す弱い減点にする。
-        if values.contains(where: { (0x1EA0...0x1EF9).contains($0) }) {
+        func distinctiveVowel(_ scalar: UInt32) -> Bool {
+            switch scalar {
+            case 0x1EA0...0x1EF9, 0x102, 0x103, 0x1A0, 0x1A1, 0x1AF, 0x1B0: return true
+            default: return false
+            }
+        }
+        if values.contains(where: distinctiveVowel) {
             for word in values.split(whereSeparator: { let p = traits($0); return !p.letter && !p.mark }) {
-                guard word.count >= 3, let marked = word.firstIndex(where: { (0x1EA0...0x1EF9).contains($0) }) else { continue }
+                guard word.count >= 3, let marked = word.firstIndex(where: distinctiveVowel) else { continue }
                 let text = String(String.UnicodeScalarView(word.compactMap(Unicode.Scalar.init)))
                 if !isVietnameseSyllable(text) {
                     result.reject("vi-marked-syllable", marked, values[marked], penalty: 1)
@@ -493,7 +499,7 @@ extension NameEncodingScorer {
         return likelyVietnamese && vietnameseEvidence(sample)
     }
 
-    static func vietnameseEvidence(_ text: String) -> Bool {
+    static func vietnameseEvidence(_ text: String, minimumSyllableLength: Int = 1) -> Bool {
         let values = Array(text.unicodeScalars.prefix(Tuning.scoringScalarLimit).map(\.value))
         for (index, value) in values.enumerated() where index > 0 {
             if isVietnameseTone(value), vietnameseVowels.contains(values[index - 1]) { return true }
@@ -502,6 +508,7 @@ extension NameEncodingScorer {
         guard values.contains(where: { [UInt32(0x111), 0x103, 0x1A1, 0x1B0, 0x110, 0x102, 0x1A0, 0x1AF].contains($0) }) else { return false }
         let syllables = String(text.unicodeScalars.prefix(Tuning.scoringScalarLimit)).lowercased().split { !$0.isLetter }
         for syllable in syllables {
+            guard syllable.count >= minimumSyllableLength else { continue }
             let s = String(syllable)
             if s.unicodeScalars.contains(where: { [UInt32(0x111), 0x103, 0x1A1, 0x1B0].contains($0.value) }),
                isVietnameseSyllable(s) { return true }

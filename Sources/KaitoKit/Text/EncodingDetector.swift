@@ -713,6 +713,9 @@ public enum EncodingDetector {
         var hanOnly = [Bool](repeating: true, count: candidates.count)
         let weight = selected.values.reduce(0, +)
         let likelyVietnamese = NameEncodingScorer.language(likelyLanguage) == "vi"
+        // A bare VISCII ơ or ư can also be a Western letter. In a sample of distinct
+        // legacy names, look for a longer syllable unless Vietnamese was requested.
+        let minimumVISCIISyllableLength = !likelyVietnamese && selected.count > 1 ? 2 : 1
         var vietnameseEvidence = Set<Int>()
         var turkishIcelandicAmbiguity = false
         for index in selected.keys.sorted() {
@@ -729,7 +732,8 @@ public enum EncodingDetector {
                 if codec.isVietnamese, !vietnameseEvidence.contains(result.candidateIndex) {
                     let eligible = codec.nameEncoding == .tcvn3
                         ? NameEncodingScorer.tcvn3Evidence(result.string, likelyVietnamese: likelyVietnamese)
-                        : NameEncodingScorer.vietnameseEvidence(result.string)
+                        : NameEncodingScorer.vietnameseEvidence(result.string, minimumSyllableLength:
+                            codec.name == "viscii" ? minimumVISCIISyllableLength : 1)
                     if eligible { vietnameseEvidence.insert(result.candidateIndex) }
                 }
                 values[result.candidateIndex] = result.languageScores * Double(n)

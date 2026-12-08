@@ -33,8 +33,9 @@ def main():
     args.out_dir.mkdir(parents=True, exist_ok=True)
     labels = [f[0] for funcs in FUNCTIONS.values() for f in funcs]
     sources = []
-    for filename in ['EncodingPolicy.swift', 'EncodingDetector.swift', 'JapaneseNameEncodingResolver.swift', 'NameEncodingCandidates.swift',
-                     'NameEncodingScorer.swift', 'NameEncodingScorer+LetterRules.swift', 'NameEncodingScorer+NameOrthography.swift', 'LanguageExemplars.swift']:
+    for filename in ['ArchiveNameEncoding.swift', 'EncodingPolicy.swift', 'EncodingDetector.swift', 'JapaneseNameEncodingResolver.swift', 'NameEncodingCandidates.swift',
+                     'NameEncodingScorer.swift', 'NameEncodingScorer+LetterRules.swift', 'NameEncodingScorer+NameOrthography.swift',
+                     'NameEncodingHebrewLanguageModel.swift', 'NameEncodingHebrewLanguageModelData.swift', 'LanguageExemplars.swift']:
         original = ROOT / 'Sources/KaitoKit/Text' / filename
         if filename not in FUNCTIONS:
             sources.append(str(original)); continue

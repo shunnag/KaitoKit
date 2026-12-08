@@ -936,6 +936,10 @@ enum NameEncodingScorer {
             let chosen = sorted.remove(at: preferred)
             sorted.insert(chosen, at: 0)
         }
+        if let preferred = NameEncodingHebrewLanguageModel.preferredIndex(in: sorted, language: lang) {
+            let chosen = sorted.remove(at: preferred)
+            sorted.insert(chosen, at: 0)
+        }
         return sorted
     }
     static func confidence(_ ranked: [Result]) -> Double {

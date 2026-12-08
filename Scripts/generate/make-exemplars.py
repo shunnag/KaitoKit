@@ -209,6 +209,7 @@ def main():
               "Unicode CLDR 48 の common/annotations (https://github.com/unicode-org/cldr/tree/release-48/common/annotations) と、\n"
               "国連『世界人権宣言』の翻訳 (https://www.ohchr.org/en/human-rights/universal-declaration/translations)、\n"
               "NLTK udhr2 公開資料 (https://github.com/nltk/nltk_data/blob/gh-pages/DATASET-LICENSES.md) の語頭の集計を使用した。\n"
+              "NameEncodingHebrewLanguageModelData.swift のヘブライ語とキリル文字25言語の集計も同じ udhr2 に基づく。\n"
               "以下は配布元 inbox/cldr/LICENSE の全文です。\n\n")
     args.notice.write_bytes(notice.encode("utf-8") + (args.cldr_dir / "LICENSE").read_bytes())
     print(f"{len(counts)} 言語を生成（主/補助の範囲数）: " + ", ".join(counts))

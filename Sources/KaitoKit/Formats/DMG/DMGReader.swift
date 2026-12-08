@@ -12,7 +12,7 @@ final class DMGReader: FormatReader {
 
     let format: ArchiveFormat = .dmg
     let entries: [ArchiveEntry]
-    let nameEncoding: String.Encoding? = .utf8
+    let nameCodec: ArchiveNameEncoding? = .foundation(.utf8)
     private let body: Body
 
     /// UDIF なら展開後の disk、そうでなければ file 自身。

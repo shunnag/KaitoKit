@@ -5,7 +5,7 @@ import Foundation
 final class UDFReader: FormatReader {
     let format: ArchiveFormat = .udf
     let entries: [ArchiveEntry]
-    let nameEncoding: String.Encoding? = .utf8
+    let nameCodec: ArchiveNameEncoding? = .foundation(.utf8)
     private let fileSystem: UDFFileSystem
 
     init(source: any ByteSource, options: ReaderOptions) throws {

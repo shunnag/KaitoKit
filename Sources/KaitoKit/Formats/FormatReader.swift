@@ -8,7 +8,7 @@ protocol FormatReader: AnyObject {
     var additionalVolumeBytes: UInt64 { get }
     var format: ArchiveFormat { get }
     var entries: [ArchiveEntry] { get }
-    var nameEncoding: String.Encoding? { get }
+    var nameCodec: ArchiveNameEncoding? { get }
 
     func stream(for entry: ArchiveEntry, limits: ReadLimits) throws -> EntryStream
     func rawRecord(for entry: ArchiveEntry, limits: ReadLimits) throws -> RawEntryRecord?
@@ -34,7 +34,8 @@ extension FormatReader {
     func zipStream(at index: Int, limits: ReadLimits, aesKey: ZipAESKeyMaterial?, storedOnly: Bool) throws -> EntryStream? { nil }
 
     // 名前 encoding を持たない形式向けの既定値。
-    var nameEncoding: String.Encoding? { nil }
+    var nameCodec: ArchiveNameEncoding? { nil }
+    var nameEncoding: String.Encoding? { nameCodec?.foundationEncoding }
 
     // 暗号を持たない形式は password 更新を無視する。
     func setPassword(_ password: String?) {}

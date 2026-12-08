@@ -4,7 +4,7 @@ import Foundation
 final class StuffItXReader: FormatReader {
     let format: ArchiveFormat = .stuffItX
     let entries: [ArchiveEntry]
-    let nameEncoding: String.Encoding?
+    let nameCodec: ArchiveNameEncoding?
     let archiveComment: String?
     let archiveResourceFork: (any ByteSource)?
     private let source: any ByteSource
@@ -48,9 +48,9 @@ final class StuffItXReader: FormatReader {
                                                        options: options, password: &password, metadataSize: &metadataSize,
                                                        kdfBudget: kdfBudget)
         archiveComment = comment
-        let encoding = EncodingDetector.detectArchiveEncoding(names: records.map(\.name), policy: options.encodingPolicy,
+        let encoding = EncodingDetector.detectArchiveNameEncoding(names: records.map(\.name), policy: options.encodingPolicy,
                                                                maximumBatchByteCount: try Checked.toInt(limits.maxMetadataSize))
-        nameEncoding = encoding
+        nameCodec = encoding
         let names = records.map { EncodingDetector.resolveUndeclaredName(bytes: $0.name, policy: options.encodingPolicy,
                                                                          archiveEncoding: encoding).string }
         let paths = try Self.resolvePaths(index, names: names, limits: limits, metadataSize: &metadataSize)

@@ -19,7 +19,7 @@ final class WIMReader: FormatReader {
 
     let format: ArchiveFormat = .wim
     let entries: [ArchiveEntry]
-    let nameEncoding: String.Encoding? = .utf16LittleEndian
+    let nameCodec: ArchiveNameEncoding? = .foundation(.utf16LittleEndian)
     private let source: any ByteSource
     private let header: WIMHeader
     private let compression: WIMCompression

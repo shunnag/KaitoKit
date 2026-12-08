@@ -7,13 +7,15 @@ enum NameEncodingCandidates {
 
     struct Candidate: Sendable {
         let name: String
-        let encoding: String.Encoding
+        let nameEncoding: ArchiveNameEncoding
+        var encoding: String.Encoding? { nameEncoding.foundationEncoding }
         let languages: [String]
         let form: Form
         let isMac: Bool
         let singleByteTable: [[UInt32]?]
         let undefinedBytes: SIMD4<UInt64>
 
+        var isVietnamese: Bool { languages == ["vi"] }
         var isJapanese: Bool { form == .cp932 || form == .eucJP }
         var isCJK: Bool { form != .single }
 
@@ -23,15 +25,24 @@ enum NameEncodingCandidates {
             self.form = form
             isMac = name.contains("mac")
             let cf = CFStringConvertIANACharSetNameToEncoding(name as CFString)
-            precondition(cf != kCFStringEncodingInvalidId)
-            encoding = name == "cp932" ? .shiftJIS : String.Encoding(
-                rawValue: CFStringConvertEncodingToNSStringEncoding(cf)
-            )
+            if name == "tcvn3" {
+                nameEncoding = .tcvn3
+            } else {
+                precondition(cf != kCFStringEncodingInvalidId)
+                nameEncoding = .foundation(name == "cp932" ? .shiftJIS : String.Encoding(
+                    rawValue: CFStringConvertEncodingToNSStringEncoding(cf)))
+            }
             // 設計書「採点 1」: static let の初期化時だけ CF に問い合わせる。
             // Mac の往復用タグのような複数 scalar も切り捨てない。
             singleByteTable = form == .single ? (0...255).map { value in
+                if name == "tcvn3" { return ArchiveNameEncoding.tcvn3Scalar(UInt8(value)).map { [$0] } }
                 if name.hasPrefix("iso-"), (0x80...0x9F).contains(value) { return nil }
-                // CP1256 の CF 欠落8位置は Microsoft 表で採点だけを補う。reader の復号は変更しない。
+                if name == "cp861" { return [value < 128 ? UInt32(value) : NameEncodingCandidates.cp861High[value - 128]] }
+                if name == "viscii" {
+                    return [value < 128 ? NameEncodingCandidates.visciiC0[value] ?? UInt32(value)
+                            : NameEncodingCandidates.visciiHigh[value - 128]]
+                }
+                // CP1256 の8位置を Microsoft の公開対応表で補う。
                 if name == "windows-1256", let scalar = NameEncodingCandidates.cp1256Supplement[UInt8(value)] { return [scalar] }
                 var byte = UInt8(value)
                 guard let decoded = CFStringCreateWithBytes(nil, &byte, 1, cf, false) else { return nil }
@@ -57,7 +68,7 @@ enum NameEncodingCandidates {
                 }
                 return String(output)
             }
-            guard structurallyValid(bytes) else { return nil }
+            guard let encoding, structurallyValid(bytes) else { return nil }
             return EncodingDetector.decode(bytes: bytes, as: encoding)
         }
 
@@ -98,6 +109,7 @@ enum NameEncodingCandidates {
             let score: Double
             let vendorIdeograph: Bool
             // ASCII の綴りに lead/trail が食い込む交差復号を byte 境界で検出した減点（Documentation/verification/2026-09-14-name-encoding-multilingual.md）。
+            var fourByteSequence = false
             var latinIntrusion: Double = 0
         }
         func zones(_ bytes: [UInt8]) -> [Zone] {
@@ -138,7 +150,7 @@ enum NameEncodingCandidates {
                 // CP932 の NEC 選定 IBM・IBM 拡張漢字は JIS 第2水準ではなく、人名異体字を含む別の集合。
                 // かな・数字・私用字は採点器の Unicode 分類が優先する。
                 let vendor = form == .cp932 && ((0xED...0xEE).contains(lead) || (0xFA...0xFC).contains(lead))
-                result.append(Zone(score: vendor ? 2 : score, vendorIdeograph: vendor, latinIntrusion: length == 2 && previousASCII && asciiLetter(trail) ? -2 : 0))
+                result.append(Zone(score: vendor ? 2 : score, vendorIdeograph: vendor, fourByteSequence: form == .gb18030 && length == 4, latinIntrusion: length == 2 && previousASCII && asciiLetter(trail) ? -2 : 0))
                 previousASCII = false
                 index += length
             }
@@ -146,7 +158,36 @@ enum NameEncodingCandidates {
         }
     }
 
-    // Microsoft CP1256 の公開配置。CF 復号に適用する表ではない。
+    // Microsoft CP861 mapping (Unicode MAPPINGS/VENDORS/MICSFT/PC/CP861.TXT).
+    static let cp861High: [UInt32] = (
+        "ÇüéâäàåçêëèÐðÞÄÅ" +
+        "ÉæÆôöþûÝýÖÜø£Ø₧ƒ" +
+        "áíóúÁÍÓÚ¿⌐¬½¼¡«»" +
+        "░▒▓│┤╡╢╖╕╣║╗╝╜╛┐" +
+        "└┴┬├─┼╞╟╚╔╩╦╠═╬╧" +
+        "╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀" +
+        "αßΓπΣσµτΦΘΩδ∞φε∩" +
+        "≡±≥≤⌠⌡÷≈°∙·√ⁿ²■ "
+    ).unicodeScalars.map(\.value)
+
+    // RFC 1456 §3, VISCII 1.1. Six printable letters also occupy C0 positions.
+    static let visciiC0: [Int: UInt32] = [2: 0x1EB2, 5: 0x1EB4, 6: 0x1EAA, 20: 0x1EF6, 25: 0x1EF8, 30: 0x1EF4]
+    static let visciiHigh: [UInt32] = (
+        "ẠẮẰẶẤẦẨẬẼẸẾỀỂỄỆỐ" +
+        "ỒỔỖỘỢỚỜỞỊỎỌỈỦŨỤỲ" +
+        "Õắằặấầẩậẽẹếềểễệố" +
+        "ồổỗỠƠộờởịỰỨỪỬơớƯ" +
+        "ÀÁÂÃẢĂẳẵÈÉÊẺÌÍĨỳ" +
+        "ĐứÒÓÔạỷừửÙÚỹỵÝỡư" +
+        "àáâãảăữẫèéêẻìíĩỉ" +
+        "đựòóôõỏọụùúũủýợỮ"
+    ).unicodeScalars.map(\.value)
+
+    // Reader and detector share one mapping for the affected Foundation identifiers.
+    static let readerOverrides: [String.Encoding: Candidate] = Dictionary(uniqueKeysWithValues:
+        all.filter { ["cp861", "viscii", "windows-1256"].contains($0.name) }.compactMap { candidate in candidate.encoding.map { ($0, candidate) } })
+
+    // Microsoft CP1256 の公開配置。
     static let cp1256Supplement: [UInt8: UInt32] = [
         0x8A: 0x0679, 0x8F: 0x0688, 0x98: 0x06A9, 0x9A: 0x0691,
         0x9F: 0x06BA, 0xAA: 0x06BE, 0xC0: 0x06C1, 0xFF: 0x06D2,
@@ -170,7 +211,7 @@ enum NameEncodingCandidates {
         Candidate("windows-1253", ["el"]), Candidate("windows-1254", ["tr"]),
         Candidate("windows-1255", ["he"]), Candidate("windows-1256", ["ar", "fa"]),
         Candidate("windows-1257", ["lt", "lv", "et"]),
-        // CF で扱える候補のみ。CP861 は CF の表が CP775 と同じため除外（Documentation/verification/2026-09-14-name-encoding-languages.md）。
+        Candidate("cp861", ["is"]), Candidate("viscii", ["vi"]), Candidate("tcvn3", ["vi"]),
         Candidate("iso-8859-8", ["he"]),
         Candidate("cp862", ["he"]),
         Candidate("x-mac-hebrew", ["he"]),

@@ -174,9 +174,15 @@ final class LZ4FrameDecompressor: Decompressor {
     // Scan every frame and skip payload without allocating its declared size.
     // Checksums of block/content bytes are validated when the stream is read.
     static func contentSize(source: any ByteSource, limits: ReadLimits) throws -> UInt64? {
+        try sizeInformation(source: source, limits: limits).declared
+    }
+
+    static func sizeInformation(source: any ByteSource, limits: ReadLimits) throws
+        -> (declared: UInt64?, storedBytes: UInt64) {
         let input = try LZ4FrameInput(source: source, offset: 0, size: source.length)
         guard input.remaining > 0 else { throw KaitoError.truncated }
         var total: UInt64 = 0
+        var storedBytes: UInt64 = 0
         var known = true
         var frames = 0
         var blocks = 0
@@ -207,12 +213,18 @@ final class LZ4FrameDecompressor: Decompressor {
                 let word = try input.integer(4)
                 if word == 0 { break }
                 try charge(&blocks, limits: limits)
-                try input.skip(UInt64(header.blockSize(word)))
+                let length = UInt64(try header.blockSize(word))
+                try input.skip(length)
+                if word & uncompressedBlockFlag != 0 {
+                    // These disjoint, bounds-checked payload ranges are copied
+                    // verbatim. Compressed blocks and legacy frames add no hint.
+                    storedBytes = try Checked.add(storedBytes, length)
+                }
                 if header.blockChecksum { try input.skip(4) }
             }
             if header.contentChecksum { try input.skip(4) }
         }
-        return known ? total : nil
+        return (known ? total : nil, storedBytes)
     }
 
     private static func charge(_ count: inout Int, limits: ReadLimits) throws {

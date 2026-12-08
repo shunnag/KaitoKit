@@ -14,7 +14,7 @@ final class CFBReader: FormatReader {
 
     let format: ArchiveFormat = .compoundFile
     let entries: [ArchiveEntry]
-    let nameEncoding: String.Encoding? = .utf8
+    let nameCodec: ArchiveNameEncoding? = .foundation(.utf8)
     private let source: any ByteSource
     private let header: CFBHeader
     private let fat: [UInt32]

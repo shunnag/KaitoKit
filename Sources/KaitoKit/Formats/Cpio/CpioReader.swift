@@ -22,7 +22,7 @@ final class CpioReader: FormatReader {
     }
     let format: ArchiveFormat = .cpio
     let entries: [ArchiveEntry]
-    let nameEncoding: String.Encoding?
+    let nameCodec: ArchiveNameEncoding?
     private let source: any ByteSource
     private let records: [Record]
 
@@ -138,7 +138,7 @@ final class CpioReader: FormatReader {
         }
         self.entries = entries
         records = pending.map(\.record)
-        nameEncoding = names.archiveEncoding
+        nameCodec = names.archiveEncoding
     }
 
     func stream(for entry: ArchiveEntry, limits: ReadLimits) throws -> EntryStream {

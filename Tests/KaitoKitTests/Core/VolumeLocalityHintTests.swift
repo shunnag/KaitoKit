@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import XCTest
 @testable import KaitoKit
@@ -14,18 +15,30 @@ final class VolumeLocalityHintTests: XCTestCase {
     func testHintCapturedAtOpenNotPerRead() throws {
         let counter = HintCounter()
         let url = try file()
-        let source = try FileByteSource.$testingVolumeIsLocal.withValue({ _ in counter.increment(); return false }) {
-            try FileByteSource(url: url, accessPolicy: .bounded)
+        let moved = url.appendingPathExtension("moved")
+        defer {
+            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: moved)
         }
-        XCTAssertEqual(counter.value, 1)
-        for _ in 0..<3 { _ = try readByteRange(source: source, offset: 0, count: 1) }
-        XCTAssertEqual(counter.value, 1)
-        FileAccessPolicy.releaseIdleCachedHandles()
-        let renamed = url.appendingPathExtension("moved")
-        try FileManager.default.moveItem(at: url, to: renamed)
-        for _ in 0..<10 { XCTAssertTrue(byteSourceIsOnNonLocalVolume(source)) }
-        XCTAssertEqual(counter.value, 1)
-        XCTAssertThrowsError(try readByteRange(source: source, offset: 0, count: 1))
+        try FileByteSource.$testingVolumeIsLocal.withValue({ _ in counter.increment(); return false }) {
+            let source = try FileByteSource(url: url, accessPolicy: .bounded)
+            XCTAssertTrue(byteSourceIsOnNonLocalVolume(source))
+            XCTAssertEqual(counter.value, 1)
+            for _ in 0..<3 {
+                XCTAssertEqual(try readByteRange(source: source, offset: 0, count: 1), [1])
+            }
+            FileAccessPolicy.releaseIdleCachedHandles()
+            try FileManager.default.moveItem(at: url, to: moved)
+            XCTAssertEqual(try readByteRange(source: source, offset: 0, count: 3), [1, 2, 3])
+            XCTAssertTrue(byteSourceIsOnNonLocalVolume(source))
+            FileAccessPolicy.releaseIdleCachedHandles()
+            try Data([9, 8, 7]).write(to: url)
+            XCTAssertThrowsError(try readByteRange(source: source, offset: 0, count: 3)) {
+                XCTAssertEqual($0 as? KaitoError, .io(ESTALE))
+            }
+            XCTAssertTrue(byteSourceIsOnNonLocalVolume(source))
+            XCTAssertEqual(counter.value, 1)
+        }
     }
     func testBoundedRebasedConcatenatedForwardHint() throws {
         let source = CallCountingByteSource(DataByteSource(data: Data([1, 2, 3])), reportsNonLocalVolume: true)

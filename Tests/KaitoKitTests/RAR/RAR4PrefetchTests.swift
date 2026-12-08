@@ -470,7 +470,7 @@ final class RAR4PrefetchTests: RAR4BuilderTestCase {
         return result
     }
 
-    private static func literalBlock(byte: UInt8, count: Int, ppmdSuffix: Data? = nil) -> Data {
+    private static func literalBlock(byte: UInt8, count: Int, ppmdSuffix: Data? = nil, nextFileHasTables: Bool = false) -> Data {
         var bits = RAR4PrefetchBitWriter()
         bits.append(0, count: 2) // LZ, clear previous lengths.
         for symbol in 0..<20 { bits.append(symbol < 16 ? 4 : 0, count: 4) }
@@ -483,9 +483,41 @@ final class RAR4PrefetchTests: RAR4BuilderTestCase {
             while !bits.bitCount.isMultiple(of: 8) { bits.append(0, count: 1) }
             for byte in ppmdSuffix { bits.append(Int(byte), count: 8) }
         } else {
-            bits.append(0, count: 2)
+            bits.append(nextFileHasTables ? 1 : 0, count: 2)
         }
         return Data(bits.bytes)
+    }
+
+    func testSolidHistoryEvictsOldMembersAndDoesNotPublishAPartialPrefix() throws {
+        let payloads = (0..<12).map { Data(repeating: UInt8(65 + $0), count: 16 << 10) }
+        let data = archive(payloads.enumerated().map { index, payload in
+            member(index, payload: payload,
+                   packed: Self.literalBlock(byte: UInt8(65 + index), count: payload.count, nextFileHasTables: true),
+                   flags: 0x0040 | (index == 0 ? 0 : RAR4FileFlag.solid))
+        }, mainFlags: RAR4MainFlag.solid)
+        let budget = ParallelDecodeMemoryBudget(capacity: 64 << 10)
+        var options = ReaderOptions(decodeThreads: 1)
+        options.solidHistoryBudget = budget
+        let source = CountingByteSource(DataByteSource(data: data))
+        var owner: ArchiveReader? = try ArchiveReader.open(source: source, options: options)
+        let reader = try XCTUnwrap(owner).reopen()
+        if let owner { XCTAssertEqual(try owner.read(owner.entries[11]), payloads[11]) }
+        XCTAssertEqual(budget.availableBytes, 0)
+        let partial = try reader.stream(reader.entries[0]) // owner holds the whole budget
+        var prefix = [UInt8](repeating: 0, count: 40)
+        XCTAssertEqual(try prefix.withUnsafeMutableBytes { try partial.read(into: $0) }, 40)
+        owner = nil
+        XCTAssertEqual(budget.availableBytes, budget.capacity)
+        XCTAssertEqual(try reader.read(reader.entries[1]), payloads[1])
+        // The rest of member 0 was drained after the arena became available. A prefix is missing.
+        XCTAssertEqual(try reader.read(reader.entries[0]), payloads[0])
+        XCTAssertEqual(try reader.read(reader.entries[11]), payloads[11])
+        source.reset()
+        XCTAssertEqual(try reader.read(reader.entries[10]), payloads[10])
+        XCTAssertEqual(source.bytesRead, 0)
+        XCTAssertEqual(try reader.read(reader.entries[0]), payloads[0])
+        XCTAssertGreaterThan(source.bytesRead, 0)
+        withExtendedLifetime(partial) {}
     }
 
     private func smallArchive(count: Int = 40) -> (data: Data, payloads: [Data]) {

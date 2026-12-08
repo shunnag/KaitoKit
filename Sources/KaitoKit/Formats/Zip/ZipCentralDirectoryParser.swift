@@ -44,13 +44,13 @@ struct ZipParsedDirectory {
     let location: ZipDirectoryLocation
     let entries: [ArchiveEntry]
     let records: [ZipEntryRecord]
-    let nameEncoding: String.Encoding?
+    let nameCodec: ArchiveNameEncoding?
 }
 
 enum ZipCentralDirectoryParser {
     /// 書庫全体で推定した名前の符号化と、推定に参加した名前の復号結果（出現順）。
     private struct ArchiveNames {
-        let encoding: String.Encoding?
+        let encoding: ArchiveNameEncoding?
         let decoded: [String?]
     }
 
@@ -307,7 +307,7 @@ enum ZipCentralDirectoryParser {
             location: location,
             entries: entries,
             records: records,
-            nameEncoding: archiveNames.encoding
+            nameCodec: archiveNames.encoding
         )
     }
 
@@ -493,7 +493,7 @@ enum ZipCentralDirectoryParser {
             throw KaitoError.malformed("ZIP central-directory count does not match its data")
         }
         let fromWindows = windowsNameCount >= undecoratedNames.count - windowsNameCount
-        let encoding = EncodingDetector.detectArchiveEncoding(
+        let encoding = EncodingDetector.detectArchiveNameEncoding(
             names: undecoratedNames,
             policy: policy,
             fromWindows: fromWindows
@@ -503,7 +503,7 @@ enum ZipCentralDirectoryParser {
         }
         let decodedNames = EncodingDetector.decodeArchiveNames(
             undecoratedNames,
-            as: encoding
+            using: encoding
         )
         return ArchiveNames(encoding: encoding, decoded: decodedNames)
     }
@@ -513,7 +513,7 @@ enum ZipCentralDirectoryParser {
         policy: EncodingPolicy
     ) -> Bool {
         switch policy {
-        case .fixed:
+        case .fixed, .tcvn3:
             return true
         case .automatic, .utf8Only:
             return !EncodingDetector.isStrictUTF8(rawName)

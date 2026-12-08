@@ -9,8 +9,8 @@ final class NameEncodingLanguageExtensionTests: XCTestCase {
     }
 
     func testAdditionalLanguagesAndWideMasks() {
-        XCTAssertEqual(NameEncodingCandidates.all.count, 54)
-        XCTAssertNil(NameEncodingCandidates.all.first { $0.name == "cp861" || $0.name == "viscii" })
+        XCTAssertEqual(NameEncodingCandidates.all.count, 57)
+        XCTAssertTrue(["cp861", "viscii", "tcvn3"].allSatisfy { name in NameEncodingCandidates.all.contains { $0.name == name } })
         for entry in LanguageExemplars.additionalTable {
             let lang = entry.language.replacingOccurrences(of: "_", with: "-")
             XCTAssertNotNil(NameEncodingScorer.exemplars[lang])
@@ -127,7 +127,7 @@ final class NameEncodingLanguageExtensionTests: XCTestCase {
             let index = try XCTUnwrap(NameEncodingCandidates.all.firstIndex { $0.name == name })
             let candidate = NameEncodingCandidates.all[index]
             func score(_ text: String) throws -> Double {
-                let bytes = Array(try XCTUnwrap(text.data(using: candidate.encoding)))
+                let bytes = Array(try XCTUnwrap(text.data(using: XCTUnwrap(candidate.encoding))))
                 return try XCTUnwrap(NameEncodingScorer.score(text, bytes: bytes, candidateIndex: index, fromWindows: false)).score
             }
             XCTAssertEqual(try score(short), 2.5, accuracy: 1e-12)
@@ -152,17 +152,17 @@ final class NameEncodingLanguageExtensionTests: XCTestCase {
         }
     }
 
-    func testScoringSupplementDoesNotBecomeACustomPublicDecoder() throws {
+    func testPersianNamesUseTheSameDecodedTextWithAutomaticAndFixedPolicies() throws {
         // کتاب پژوهش。ک を含むため CF の厳密復号は失敗する。
         let hex = "98cac7c820818ee6e5d4" // 自作の短い表検査名。
         let chars = Array(hex)
         let bytes = stride(from: 0, to: chars.count, by: 2).map { UInt8(String(chars[$0...($0 + 1)]), radix: 16)! }
         let candidate = try XCTUnwrap(NameEncodingCandidates.all.first { $0.name == "windows-1256" })
-        XCTAssertNil(EncodingDetector.decode(bytes: bytes, as: candidate.encoding))
+        XCTAssertEqual(EncodingDetector.decode(bytes: bytes, using: candidate.nameEncoding), "کتاب پژوهش")
         let automatic = EncodingDetector.detect(bytes: bytes, policy: .automatic(likelyLanguage: "fa"))
         XCTAssertEqual(automatic.encoding, candidate.encoding)
-        XCTAssertEqual(automatic.string, EncodingDetector.detect(bytes: bytes, policy: .fixed(candidate.encoding)).string)
-        XCTAssertNotEqual(automatic.string, candidate.decode(bytes))
+        XCTAssertEqual(automatic.string, EncodingDetector.detect(bytes: bytes, policy: .fixed(try XCTUnwrap(candidate.encoding))).string)
+        XCTAssertEqual(automatic.string, candidate.decode(bytes))
     }
 
     func testUndefinedMasksExcludeBeforeScoringBeyondTheScalarLimit() throws {
@@ -207,14 +207,14 @@ final class NameEncodingLanguageExtensionTests: XCTestCase {
         }
     }
 
-    func testCP1256SupplementIsDetectionOnlyAndMacBidiIsIgnored() throws {
+    func testCP1256SupplementDecodesNamesAndMacBidiIsIgnored() throws {
         let arabic = try XCTUnwrap(NameEncodingCandidates.all.first { $0.name == "windows-1256" })
         let expected: [UInt8: UInt32] = [0x8A: 0x679, 0x8F: 0x688, 0x98: 0x6A9, 0x9A: 0x691,
                                         0x9F: 0x6BA, 0xAA: 0x6BE, 0xC0: 0x6C1, 0xFF: 0x6D2]
         XCTAssertEqual(NameEncodingCandidates.cp1256Supplement, expected)
         for (byte, scalar) in expected {
             XCTAssertEqual(arabic.decode([byte])?.unicodeScalars.map(\.value), [scalar])
-            XCTAssertNil(EncodingDetector.decode(bytes: [byte], as: arabic.encoding))
+            XCTAssertEqual(EncodingDetector.decode(bytes: [byte], using: arabic.nameEncoding)?.unicodeScalars.map(\.value), [scalar])
         }
         for name in ["x-mac-arabic", "x-mac-farsi"] {
             let c = try XCTUnwrap(NameEncodingCandidates.all.first { $0.name == name })
@@ -249,6 +249,18 @@ final class NameEncodingLanguageExtensionTests: XCTestCase {
                 previous = values[0]
             }
         }
+    }
+
+    func testAmbiguousShortTurkishAndIcelandicNamesRespectEvidenceAndLanguage() {
+        let bytes: [UInt8] = [0x64, 0x61, 0xF0]
+        for (language, expected): (String?, String) in [(nil, "dağ"), ("ja", "dağ"), ("tr", "dağ"), ("is-IS", "dað")] {
+            let policy = EncodingPolicy.automatic(likelyLanguage: language)
+            XCTAssertEqual(EncodingDetector.detect(bytes: bytes, policy: policy).string, expected)
+            let archive = EncodingDetector.detectArchiveEncoding(names: [bytes, Array("01.jpg".utf8)], policy: policy)
+            XCTAssertEqual(archive.flatMap { EncodingDetector.decode(bytes: bytes, as: $0) }, expected)
+        }
+        let thor: [UInt8] = [0xDE, 0xF3, 0x72]
+        XCTAssertEqual(EncodingDetector.detect(bytes: thor, policy: .automatic(likelyLanguage: nil)).string, "Þór")
     }
 
     func testIcelandicAcuteYBelongsOnlyToIcelandicComponent() {
@@ -396,8 +408,9 @@ final class NameEncodingLanguageExtensionTests: XCTestCase {
         for bytes in samples {
             for result in NameEncodingScorer.allScores(bytes, fromWindows: false, archive: true) {
                 let candidate = NameEncodingCandidates.all[result.candidateIndex]
-                guard candidate.form == .single, candidate.name != "windows-1258" else { continue }
-                let direct = try XCTUnwrap(NameEncodingScorer.score("", bytes: bytes, candidateIndex: result.candidateIndex,
+                guard candidate.form == .single else { continue }
+                let text = candidate.isVietnamese ? try XCTUnwrap(candidate.decode(bytes)) : ""
+                let direct = try XCTUnwrap(NameEncodingScorer.score(text, bytes: bytes, candidateIndex: result.candidateIndex,
                     fromWindows: false, requireVietnameseEvidence: false, collectLanguages: true))
                 XCTAssertEqual(result.score.bitPattern, direct.score.bitPattern, candidate.name)
                 XCTAssertEqual(result.scalarCount, direct.scalarCount)

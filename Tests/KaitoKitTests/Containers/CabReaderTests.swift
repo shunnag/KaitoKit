@@ -1,5 +1,5 @@
 // Microsoft [MS-CAB]、RFC 1951、zlib manual と利用者提供の実測 byte 表・固定 fixture に基づく検証。
-// 他の archiver の実装 source は開かず、参照・引用していない。
+// Quantum のテストは自作の2フレーム CAB と cabextract の出力を照合した。
 import CryptoKit
 import Foundation
 @testable import KaitoKit
@@ -323,19 +323,36 @@ final class CabReaderTests: XCTestCase {
         }
     }
 
+    func testQuantumFolderHistoryAcrossFramesAndBackwardReads() throws {
+        // First frame encodes one A, 100 distance-one 259-byte matches and 6,867 literal As (including model rescaling).
+        // The second frame begins with a three-byte match into the first, followed by a literal B.
+        let reader = try ArchiveReader.open(data: fixture("quantum"))
+        XCTAssertEqual(reader.entries.map(\.name), ["first.txt", "second.txt"])
+        XCTAssertEqual(reader.entries.map(\.methodDescription), ["cab (Quantum)", "cab (Quantum)"])
+        XCTAssertEqual(try reader.read(reader.entries[1]), Data("AAAB".utf8))
+        XCTAssertEqual(try reader.read(reader.entries[0]), Data(repeating: 65, count: 32768))
+        XCTAssertEqual(try reader.read(reader.entries[1]), Data("AAAB".utf8))
+    }
+
+    func testQuantumRespectsDictionaryLimitBeforeReading() throws {
+        let data = try fixture("quantum")
+        let limits = ReadLimits(maxDictionarySize: (1 << 18) - 1)
+        let reader = try ArchiveReader.open(data: data, options: ReaderOptions(limits: limits))
+        assertError(["limit"]) { _ = try reader.stream(reader.entries[0]) }
+    }
+
     func testUnsupportedMethodsAndContinuedFilesStillList() throws {
         let original = try fixture("mszip"), files = le(try fixture("mszip"), 16)
-        for (method, name) in [(2, "Quantum"), (4, "method 4")] {
-            var bytes = original; write(method, &bytes, 42, 2)
-            let reader = try ArchiveReader.open(data: bytes)
-            XCTAssertEqual(reader.entries.map(\.name), classic.map(\.name))
-            for entry in reader.entries {
-                XCTAssertEqual(entry.methodDescription, "cab (\(name))")
-                XCTAssertNotNil(entry.modificationDate)
-                XCTAssertThrowsError(try reader.stream(entry)) { error in
-                    guard case KaitoError.unsupportedMethod(let reason) = error else { return XCTFail("\(error)") }
-                    XCTAssertEqual(reason, "cab \(name)")
-                }
+        var unknown = original
+        write(4, &unknown, 42, 2)
+        let unsupported = try ArchiveReader.open(data: unknown)
+        XCTAssertEqual(unsupported.entries.map(\.name), classic.map(\.name))
+        for entry in unsupported.entries {
+            XCTAssertEqual(entry.methodDescription, "cab (method 4)")
+            XCTAssertNotNil(entry.modificationDate)
+            XCTAssertThrowsError(try unsupported.stream(entry)) { error in
+                guard case KaitoError.unsupportedMethod(let reason) = error else { return XCTFail("\(error)") }
+                XCTAssertEqual(reason, "cab method 4")
             }
         }
         for (sentinel, name) in [(0xfffd, "previous"), (0xfffe, "next"), (0xffff, "both")] {

@@ -2,7 +2,7 @@
 """KaitoKit と UniversalDetector 黒箱のファイル名復号正解率を測定する。
 
 入力: kaito 実行ファイル、任意の --udet、--corpus 内の names.tsv / archives.tsv
-および任意の summary.json。CF の truth 復号と文字列が一致しない名前を除外する。
+および任意の summary.json。KaitoKit の truth 復号と文字列が一致しない名前を除外する。
 出力: --out-dir（既定 .build/name-corpus）の report.md / report.json と実行ログ。
 単名は文字列の scalar 完全一致、書庫は全構成員の完全一致を主指標とする。
 --baseline は保存済み report.json との言語別正解率差を追加する。
@@ -23,13 +23,14 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 
 
 ROOT = Path(__file__).resolve().parents[3]
 # RFC 1456 の自前 codec は生成器の表を共有する。採点・CF 正解復号の経路は変えない。
 import_module("make-name-corpus")
 BUCKETS = ("1", "2–3", "4–7", "8+")
-LABELS = {"kaito_ja": "kaito(ja)", "kaito_none": "kaito(none)", "kaito_zh": "kaito(zh)", "udet": "udet"}
+LABELS = {"kaito_ja": "kaito(ja)", "kaito_none": "kaito(none)", "kaito_match": "kaito(標本言語)", "kaito_zh": "kaito(zh)", "udet": "udet"}
 CODECS = {
     "shift-jis": "cp932", "windows-31j": "cp932", "cp932": "cp932",
     "euc-kr": "cp949", "cp949": "cp949", "windows-949": "cp949", "ks-c-5601-1987": "cp949",
@@ -197,6 +198,39 @@ def length_bucket(text):
     return "1" if count == 1 else "2–3" if count <= 3 else "4–7" if count <= 7 else "8+"
 
 
+def single_non_ascii_script(text):
+    """Four or more non-ASCII letters, all in one supported writing system."""
+    count = 0
+    script = None
+    for char in text:
+        if char.isascii() or not char.isalpha():
+            continue
+        name = unicodedata.name(char, "").removeprefix("HALFWIDTH ").removeprefix("FULLWIDTH ")
+        current = name.split(" ", 1)[0]
+        if current == "CJK" and "IDEOGRAPH" in name:
+            current = "HAN"
+        elif current not in {"LATIN", "CYRILLIC", "HEBREW", "ARABIC", "GREEK",
+                             "THAI", "HANGUL", "HIRAGANA", "KATAKANA"}:
+            return None
+        if script is not None and script != current:
+            return None
+        script = current
+        count += 1
+    return script if count >= 4 else None
+
+
+def byte_gold_collisions(names, mismatches, matching_language):
+    """Empirical lower bound for an exact decoder with only these input fields."""
+    counts = defaultdict(Counter)
+    for identifier, lang, _, raw, text in names:
+        if identifier not in mismatches:
+            key = (raw.lower(), lang if matching_language else None)
+            counts[key][text] += 1
+    contested = [values for values in counts.values() if len(values) > 1]
+    return {"groups": len(contested), "rows": sum(sum(v.values()) for v in contested),
+            "minimum_incorrect": sum(sum(v.values()) - max(v.values()) for v in contested)}
+
+
 def metric():
     return {"correct": 0, "encoding_correct": 0, "members_correct": 0, "fallback_count": 0,
             "detected_counts": Counter()}
@@ -209,9 +243,6 @@ def new_group(detectors):
 
 def accumulate(group, excluded, expected, truth, results):
     group["rows"] += 1
-    if truth == "cp861":
-        group["cf_table_invalid"] += 1
-        return
     if excluded:
         group["codec_mismatch"] += 1
         return
@@ -363,8 +394,6 @@ def measure(args):
                 # CLI の生の判定との照合は保存し、方向制御除去後の一致を別に判定する。
                 if (status == "OK") != (status != "FAIL" and decoded[0] == row[4]):
                     raise ValueError(f"{row[0]}: inconsistent CF equality result")
-                if encoding == "cp861":
-                    continue
                 value = cf_comparison_text(decoded[0], encoding) if status != "FAIL" else None
                 if value != row[4]:
                     adjusted_status = "FAIL" if status == "FAIL" else "MISMATCH"
@@ -380,6 +409,26 @@ def measure(args):
         single_results[detector] = keyed_output(output, [r[0] for r in names], 4)
         output = run(f"archives-{detector}", [args.kaito, "detect-encoding", "--archive", *options, archives_path])
         archive_results[detector] = keyed_output(output, [r[0] for r in archives], 4)
+
+    if args.matching_language:
+        detectors.append("kaito_match")
+        with tempfile.TemporaryDirectory(prefix="language-hints-", dir=args.out_dir) as temporary:
+            for label, rows, extra, target in [("names", names, [], single_results),
+                                               ("archives", archives, ["--archive"], archive_results)]:
+                by_language = defaultdict(list)
+                for row in rows:
+                    by_language[row[1]].append(row)
+                collected = {}
+                elapsed = 0.0
+                for index, (lang, batch) in enumerate(sorted(by_language.items())):
+                    path = Path(temporary) / f"{label}-{index}.tsv"
+                    path.write_text("".join("\t".join(row) + "\n" for row in batch), encoding="utf-8")
+                    key = f"{label}-kaito_match-{index}"
+                    raw = run(key, [args.kaito, "detect-encoding", *extra, "--language", lang, path])
+                    collected.update(keyed_output(raw, [row[0] for row in batch], 4))
+                    elapsed += timings[key]
+                target["kaito_match"] = collected
+                timings[f"{label}-kaito_match"] = elapsed
 
     unknown_mimes = Counter()
     ud_names = {}
@@ -417,6 +466,7 @@ def measure(args):
             groups["single_by_encoding"][(entry["lang"], entry["truth_iana"])]
             for k in (1, 2, 3, 5, 10, 30, 100):
                 groups["archive_by_encoding_k"][(entry["lang"], entry["truth_iana"], k)]
+    script_competition = defaultdict(Counter)
     for identifier, lang, truth, hex_value, text in names:
         results = {}
         for detector, values in single_results.items():
@@ -431,6 +481,19 @@ def measure(args):
             mime = ud_names[identifier]
             results["udet"] = (mime, [decode_udet(bytes.fromhex(hex_value), mime)], 0)
         excluded = identifier in mismatches
+        if args.matching_language and not excluded and sum(ord(c) > 127 for c in text) >= 4:
+            gold_script = single_non_ascii_script(text)
+            for detector, (_, strings, _) in results.items():
+                if strings == [text]:
+                    continue
+                other_script = single_non_ascii_script(strings[0] or "")
+                if gold_script and other_script:
+                    key = "same_script" if gold_script == other_script else "different_scripts"
+                elif gold_script:
+                    key = "gold_only"
+                else:
+                    key = "prediction_only" if other_script else "neither"
+                script_competition[lang, detector][key] += 1
         for group in [totals["single"], groups["single_by_language"][(lang,)],
                       groups["single_by_encoding"][(lang, truth)], groups["single_by_length"][(lang, truth, length_bucket(text))]]:
             accumulate(group, excluded, [text], truth, results)
@@ -496,9 +559,9 @@ def measure(args):
               "kaito_sha256": sha256(args.kaito), "udet_sha256": sha256(args.udet) if args.udet else None,
               "detector_source_sha256": sha256(ROOT / "Sources/KaitoKit/Text/EncodingDetector.swift"),
               "definitions": {"accuracy": "exact Unicode scalar sequence equality; archive requires all members correct",
-                              "cf_table_invalid": "cp861: CF DOSIcelandic table equals CP775; exclude from all four denominators",
+                              "cf_table_invalid": "No exclusions by encoding; KaitoKit provides the CP861 mapping",
                               "cf_bidi_normalization": "x-mac-arabic/x-mac-farsi: strip U+202A–202E and U+2066–2069 before comparison",
-                              "codec_mismatch": "CF truth decode FAIL or MISMATCH; exclude entire archive if any member mismatches",
+                              "codec_mismatch": "KaitoKit truth decode FAIL or MISMATCH; exclude entire archive if any member mismatches",
                               "encoding_accuracy": "secondary: codec alias mapping equality; (nil) never matches an encoding name",
                               "udet_nil": "decode as windows-1252", "k": "non-ASCII members, before adding ASCII names",
                               "top_detected": "top 3 raw detector encoding names among eligible rows/groups, including correct predictions; ties sort by name",
@@ -508,9 +571,7 @@ def measure(args):
                               "archive_microseconds_per_sampled_member": {
                                   d: timings[f"archives-{d}"] * 1e6 / sampled_members if sampled_members else None for d in detectors},
                               "includes": "all timed input rows, including excluded rows; process startup, decoding and TSV IO"},
-              "cf_table_invalid": {"encoding": "cp861", "reason": "CF DOSIcelandic table equals CP775",
-                                   "single_rows": len(by_encoding.get("cp861", [])),
-                                   "archive_rows": sum(r[2] == "cp861" for r in archives)},
+              "cf_table_invalid": {"single_rows": 0, "archive_rows": 0},
               "timings_seconds": timings, "commands": commands, "detectors": detectors,
               "codec_mismatch_status_counts": dict(mismatch_counts), "codec_mismatch_examples": examples,
               "archive_codec_mismatch_member_occurrences": excluded_members,
@@ -519,13 +580,22 @@ def measure(args):
                                   "archive": sum(v == "(nil)" for v in ud_archives.values())},
               "totals": {key: finish(value) for key, value in totals.items()},
               **{key: table_rows(value, dimensions[key]) for key, value in groups.items()}}
+    if args.matching_language:
+        report["single_byte_gold_collisions"] = {
+            "without_language": byte_gold_collisions(names, mismatches, False),
+            "with_language": byte_gold_collisions(names, mismatches, True),
+        }
+        report["single_script_competition"] = {
+            lang: {d: dict(script_competition[lang, d]) for d in detectors}
+            for lang in sorted({row[1] for row in names})
+        }
     if baseline is not None:
         report["baseline_comparison"] = baseline_comparison(report, baseline)
     (args.out_dir / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     md = ["# 名前エンコーディング判定の測定結果", "",
           "正解は復号後の Unicode scalar 列の完全一致。書庫の主指標は全構成員の一致。",
           "`--decode truth_iana` の FAIL / MISMATCH は codec-mismatch として全検出器の分母から除外する。",
-          "cp861 は CF 表が CP775 と同じため cf-table-invalid として全方式の分母から除外。Mac Arabic/Farsi は CF の方向制御を除去して比較。",
+          "cp861・viscii・windows-1256 の正解照合にも KaitoKit の復号を使う。Mac Arabic/Farsi は CF の方向制御を除去して比較。",
           "書庫では不一致の構成員を一つでも含む group 全体を除外する。k は追加 ASCII 名を含まない。",
           "udet の `(nil)` は windows-1252 で復号。文字コード名の一致率は別表。",
           "長さは非 ASCII scalar 数（結合記号も 1）で、表の — は分母 0 または未測定を表す。", "",
@@ -570,6 +640,7 @@ def main():
     parser.add_argument("--out-dir", type=Path, default=ROOT / ".build/name-corpus")
     parser.add_argument("--corpus", type=Path, default=ROOT / ".build/name-corpus")
     parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--matching-language", action="store_true", help="also use the source language tag for each name and archive")
     parser.add_argument("--self-check", action="store_true")
     args = parser.parse_args()
     if args.self_check:

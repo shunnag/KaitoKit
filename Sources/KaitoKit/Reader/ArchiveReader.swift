@@ -46,8 +46,11 @@ public final class ArchiveReader {
     /// With automatic detection this is `nil` when every name was declared by
     /// the format or was valid UTF-8 without guessing. A fixed policy is
     /// reported whenever it applies to an undeclared name.
-    public var nameEncoding: String.Encoding? {
-        reader.nameEncoding
+    public var nameEncoding: String.Encoding? { nameCodec?.foundationEncoding }
+
+    /// The selected archive filename codec, including TCVN3.
+    public var nameCodec: ArchiveNameEncoding? {
+        reader.nameCodec
     }
 
     /// The password used for subsequent encrypted-entry operations.
@@ -156,12 +159,29 @@ public final class ArchiveReader {
     /// finalized by the last `read`. Earlier chunks may therefore be returned
     /// before a malformed final checksum or tag is reported.
     public func stream(_ entry: ArchiveEntry) throws -> EntryStream {
+        try openEntryStream(entry, seekingToIndependentEntry: false)
+    }
+
+    /// Opens a single entry for random reading. A validated independent reset may skip
+    /// unrequested earlier data. The last read verifies the requested entry. Mandatory
+    /// packed and folder checksums retain their normal scope. Use `stream(_:)` when decoding
+    /// earlier units is part of verifying or extracting the entire archive.
+    public func streamForRandomAccess(_ entry: ArchiveEntry) throws -> EntryStream {
+        try openEntryStream(entry, seekingToIndependentEntry: true)
+    }
+
+    private func openEntryStream(_ entry: ArchiveEntry, seekingToIndependentEntry: Bool) throws -> EntryStream {
         try validate(entry)
         if entry.uncompressedSize == nil {
             try outputBudget.ensureUsable()
         }
         try preparePassword(for: entry)
-        let stream = try reader.stream(for: entry, limits: options.limits)
+        let stream: EntryStream
+        if seekingToIndependentEntry, let sevenZip = reader as? SevenZipReader {
+            stream = try sevenZip.stream(for: entry, limits: options.limits, seekingToIndependentEntry: true)
+        } else {
+            stream = try reader.stream(for: entry, limits: options.limits)
+        }
         observeOutputBudget(stream, for: entry)
         return stream
     }
@@ -314,7 +334,7 @@ public final class ArchiveReader {
     /// Makes an independent reader with different execution options, sharing parsed state
     /// wherever ``reopen()`` does.
     ///
-    /// Only `decodeThreads`, `decodePowerPolicy`, `inputLatency`, and
+    /// Only `decodeThreads`, `decodePowerPolicy`, `inputLatency`, `solidHistoryBudget`, and
     /// `limits.parallelDecodeMemory` may differ from the original opening options.
     /// Automatic thread counts and input latency are resolved again for the returned
     /// reader. Formats supporting parsed-state sharing retain their entry list and

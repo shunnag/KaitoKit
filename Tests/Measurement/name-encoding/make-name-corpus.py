@@ -293,6 +293,8 @@ def main():
     parser.add_argument("--out-dir", type=Path, default=ROOT / ".build/name-corpus")
     parser.add_argument("--seed", type=int, default=20260914)
     parser.add_argument("--split", choices=("all", "tune", "eval"), default="all")
+    parser.add_argument("--archive-pool", choices=("mixed", "article"), default="mixed",
+                        help="use original article titles alone or mix them with decorations and short prefixes")
     args = parser.parse_args()
     wait_for_inputs(args.raw_dir)
     args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -305,6 +307,8 @@ def main():
                "archives": "k non-ASCII names sampled without replacement; 20% of groups add 1-3 ASCII names",
                "languages": {}, "encodings": [], "name_rows": 0, "archive_groups": 0}
     all_row_id = 0
+    if args.archive_pool != "mixed":
+        summary["archive_pool"] = args.archive_pool
     with (args.out_dir / "names.tsv").open("w", encoding="utf-8", newline="\n") as names, \
             (args.out_dir / "archives.tsv").open("w", encoding="utf-8", newline="\n") as archives:
         names.write("id\tlang\ttruth_iana\thex\ttext\n")
@@ -347,10 +351,11 @@ def main():
             for codec, iana in encodings:
                 excluded = Counter()
                 encoded = []
+                article_bytes = []
                 rows_by_split = {split: 0 for split in ("all", "tune", "eval")}
                 converted = 0
                 mapped_rows = 0
-                for title, source, _ in candidates:
+                for title, source, kind in candidates:
                     split = article_split(source)
                     include = args.split == "all" or split == args.split
                     if not eligible(title, lang):
@@ -395,10 +400,12 @@ def main():
                     mapped_rows += mapped
                     hex_value = data.hex()
                     encoded.append(hex_value)
+                    if args.archive_pool == "article" and kind == "article":
+                        article_bytes.append(hex_value)
                     summary["name_rows"] += 1
                     names.write(f"n{all_row_id:07d}\t{lang}\t{iana}\t{hex_value}\t{title}\n")
                 # 短名の重複による同一書庫内の水増しを避ける。
-                pool = list(dict.fromkeys(encoded))
+                pool = list(dict.fromkeys(article_bytes if args.archive_pool == "article" else encoded))
                 rng = random_stream(args.seed, "archives", lang, iana, args.split)
                 counts = {}
                 for k in SIZES:
@@ -413,7 +420,7 @@ def main():
                         archives.write(f"g{summary['archive_groups']:07d}\t{lang}\t{iana}\t{k}\t{','.join(members)}\n")
                     counts[str(k)] = {"groups": group_count, "ascii_mixed_groups": len(ascii_groups)}
                 summary["encodings"].append({"lang": lang, "truth_iana": iana, "python_codec": codec,
-                                              "rows": len(encoded), "unique_bytes": len(pool),
+                                              "rows": len(encoded), "unique_bytes": len(set(encoded)),
                                               "rows_by_split": rows_by_split, "converted_text_rows": converted,
                                               "mapped_rows": mapped_rows,
                                               "excluded": dict(sorted(excluded.items())), "archives_by_k": counts})

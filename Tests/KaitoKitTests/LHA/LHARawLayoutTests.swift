@@ -27,6 +27,49 @@ final class LHARawLayoutTests: XCTestCase {
         XCTAssertEqual(opened, 30)
     }
 
+    func testClassicLevelZeroAttributeDependsOnCreatorAndPayload() throws {
+        func member(_ entry: HandLHAEntry) throws -> Data {
+            var member = try LHATestSupport.makeMember(entry)
+            let endOfHeader = 2 + Int(member[0])
+            member[19] = 0x10
+            member[1] = member[2..<endOfHeader].reduce(UInt8(0), &+)
+            return member
+        }
+
+        // One LH5 block of 32 literals, with a constant 'A' command tree.
+        let payload = Data(repeating: 0x41, count: 32)
+        let packed = Data([0x00, 0x20, 0x00, 0x00, 0x04, 0x10, 0x00])
+        var bytes = try member(HandLHAEntry(name: "note.guide", contents: payload,
+                                            method: "-lh5-", headerLevel: 0, packedContents: packed))
+        bytes += try member(HandLHAEntry(name: "empty.guide", headerLevel: 0, creatorOS: 0x41))
+        bytes += try member(HandLHAEntry(name: "folder", headerLevel: 0))
+        bytes += try member(HandLHAEntry(name: "dosfolder", headerLevel: 0, creatorOS: 0x4D))
+        bytes.append(0)
+        let reader = try ArchiveReader.open(data: bytes)
+        XCTAssertEqual(reader.entries.map(\.kind), [.file, .file, .directory, .directory])
+        XCTAssertEqual(try reader.read(reader.entries[0]), payload)
+        XCTAssertEqual(try reader.read(reader.entries[1]), Data())
+    }
+
+    func testClassicLevelZeroCanEndAtLastPayload() throws {
+        let first = try LHATestSupport.makeMember(HandLHAEntry(
+            name: "one", contents: Data([1]), headerLevel: 0
+        ))
+        for finalByte: UInt8 in [0, 7] {
+            let payload = Data([2, finalByte])
+            let last = try LHATestSupport.makeMember(HandLHAEntry(
+                name: "two", contents: payload, headerLevel: 0
+            ))
+            let bytes = first + last
+            let reader = try ArchiveReader.open(data: bytes)
+            let layout = try XCTUnwrap(reader.lhaRawLayout())
+            XCTAssertEqual(layout.terminator, .endOfFile)
+            XCTAssertEqual(layout.endOfMembersOffset, UInt64(bytes.count))
+            XCTAssertEqual(reader.entries.map(\.name), ["one", "two"])
+            XCTAssertEqual(try reader.read(reader.entries[1]), payload)
+        }
+    }
+
     func testEmptyArchiveAndEmptyDirectoryTerminator() throws {
         let empty = try ArchiveReader.open(source: DataByteSource(data: Data([0])),
                                            sourceURL: URL(fileURLWithPath: "/empty.lzh"))

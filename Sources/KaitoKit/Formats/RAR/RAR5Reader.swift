@@ -18,16 +18,18 @@ final class RAR5Reader: FormatReader {
     let additionalVolumeBytes: UInt64
     let format: ArchiveFormat = .rar
     private(set) var entries: [ArchiveEntry]
-    let nameEncoding: String.Encoding? = nil
+    let nameCodec: ArchiveNameEncoding? = nil
 
     private let source: any ByteSource
     private let sourceURL: URL?
     private let options: ReaderOptions
+    private let openedWithCredentials: Bool
+    private lazy var allowsSolidHistory = !openedWithCredentials && !entries.contains(where: \.isEncrypted)
     private let records: [RAR5EntryRecord]
     private let quickOpenVerification: RAR5QuickOpenVerification
     private let solidGroupMembers: [Int: [Int]]
     private let solidGroupExcludedMembers: [Int: [Int]]
-    private let keyCache = RAR5KeyCache()
+    private let keyCache: RAR5KeyCache
     let entryKDFBudget: KDFWorkBudget
     // Independent members recycle decoder windows and tables through this pool.
     private let scratchPool: RAR5Decoder.ScratchPool
@@ -63,6 +65,7 @@ final class RAR5Reader: FormatReader {
         self.source = source
         self.sourceURL = sourceURL
         self.options = options
+        self.keyCache = RAR5KeyCache(scope: options.keyDerivationScope)
         self.entryKDFBudget = KDFWorkBudget(limit: options.limits.maxRAR5EntryKDFWork,
                                           subject: "RAR5 entry KDF work")
         self.password = options.password
@@ -70,12 +73,6 @@ final class RAR5Reader: FormatReader {
             capacity: max(4, options.resolvedDecodeThreads + 1),
             memoryBudget: options.limits.resolvedParallelDecodeMemory()
         )
-
-        guard source.length >= UInt64(Self.signature.count) else {
-            throw KaitoError.truncated
-        }
-        let signature = try readByteRange(source: source, offset: 0, count: Self.signature.count)
-        guard signature == Self.signature else { throw KaitoError.unsupportedFormat }
 
         let parsed = try RAR5EntryPublisher.parse(
             source: source,
@@ -92,6 +89,7 @@ final class RAR5Reader: FormatReader {
         let groups = Self.indexSolidGroups(parsed.entries)
         self.solidGroupMembers = groups
         self.solidGroupExcludedMembers = Self.indexSolidGroupExclusions(groups, records: parsed.records)
+        self.openedWithCredentials = parsed.password != nil
         self.password = parsed.password
     }
 
@@ -105,6 +103,7 @@ final class RAR5Reader: FormatReader {
             sourceURL: sourceURL,
             options: options,
             additionalVolumeBytes: additionalVolumeBytes,
+            openedWithCredentials: openedWithCredentials,
             entries: entries,
             records: records,
             quickOpenVerification: quickOpenVerification
@@ -118,6 +117,7 @@ final class RAR5Reader: FormatReader {
         sourceURL: URL?,
         options: ReaderOptions,
         additionalVolumeBytes: UInt64,
+        openedWithCredentials: Bool,
         entries: [ArchiveEntry],
         records: [RAR5EntryRecord],
         quickOpenVerification: RAR5QuickOpenVerification
@@ -125,8 +125,10 @@ final class RAR5Reader: FormatReader {
         self.source = source
         self.sourceURL = sourceURL
         self.options = options
+        self.keyCache = RAR5KeyCache(scope: options.keyDerivationScope)
         self.entryKDFBudget = KDFWorkBudget(limit: options.limits.maxRAR5EntryKDFWork,
                                           subject: "RAR5 entry KDF work")
+        self.openedWithCredentials = openedWithCredentials
         self.additionalVolumeBytes = additionalVolumeBytes
         self.entries = entries
         self.records = records
@@ -379,7 +381,9 @@ final class RAR5Reader: FormatReader {
                 formatLabel: "RAR5",
                 entryIndices: groupIndices,
                 dictionarySize: dictionarySize,
-                limits: limits
+                limits: limits,
+                historyBudget: options.solidHistoryBudget != nil && password == nil && allowsSolidHistory ? options.solidHistoryBudget : nil,
+                publishedEntries: capturedEntries
             ) { index, state in
                 guard capturedEntries.indices.contains(index),
                       capturedRecords.indices.contains(index) else {

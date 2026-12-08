@@ -62,7 +62,7 @@ final class ZipReader: FormatReader {
 
     let format: ArchiveFormat = .zip
     let entries: [ArchiveEntry]
-    let nameEncoding: String.Encoding?
+    let nameCodec: ArchiveNameEncoding?
 
     private let source: any ByteSource
     private let decodeThreads: Int
@@ -112,7 +112,7 @@ final class ZipReader: FormatReader {
         }
         self.centralDirectoryOffset = parsedDirectory.location.offset
         self.entries = parsedDirectory.entries
-        self.nameEncoding = parsedDirectory.nameEncoding
+        self.nameCodec = parsedDirectory.nameCodec
         self.records = parsedDirectory.records
         var comparisonCount = 0
         let localHeaderOrder = try parsedDirectory.records.indices.sorted { lhs, rhs in
@@ -143,7 +143,7 @@ final class ZipReader: FormatReader {
     private init(source: any ByteSource, options: ReaderOptions,
                  centralDirectoryOffset: UInt64, records: [ZipEntryRecord],
                  localHeaderOrder: [Int], localHeaderOrderPositions: [Int],
-                 entries: [ArchiveEntry], nameEncoding: String.Encoding?,
+                 entries: [ArchiveEntry], nameCodec: ArchiveNameEncoding?,
                  readAhead: ZipLocalReadAheadPolicy = .standard) {
         self.source = source
         self.decodeThreads = options.resolvedDecodeThreads
@@ -153,7 +153,7 @@ final class ZipReader: FormatReader {
         self.localHeaderOrder = localHeaderOrder
         self.localHeaderOrderPositions = localHeaderOrderPositions
         self.entries = entries
-        self.nameEncoding = nameEncoding
+        self.nameCodec = nameCodec
         self.password = options.password
         self.localReadAhead = ZipLocalReadAhead(policy: readAhead)
     }
@@ -164,7 +164,7 @@ final class ZipReader: FormatReader {
         ZipReader(source: source, options: options, centralDirectoryOffset: centralDirectoryOffset,
                   records: records, localHeaderOrder: localHeaderOrder,
                   localHeaderOrderPositions: localHeaderOrderPositions,
-                  entries: entries, nameEncoding: nameEncoding, readAhead: localReadAhead.policy)
+                  entries: entries, nameCodec: nameCodec, readAhead: localReadAhead.policy)
     }
 
     func setPassword(_ password: String?) {

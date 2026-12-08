@@ -4,6 +4,16 @@
 [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に、
 バージョニングは [Semantic Versioning](https://semver.org/lang/ja/) に従う。
 
+## [0.25.0] - 2026-12-08
+
+- 古い Amiga の LHA 書庫で圧縮されたガイドがフォルダとして表示される問題と、最後のファイル直後で終わる書庫を開けない問題を修正した。[公開書庫118ファイルの検証](Documentation/verification/2026-12-08-amiga-lha.md)
+- CAB の Quantum 圧縮を展開できるようにした。フォルダ内の複数ブロックにまたがる辞書と算術モデルを引き継ぐ。Microsoft DIAMOND で作成した CAB の展開結果を照合した。
+- solid 7z の個別読み取り用に `ArchiveReader.streamForRandomAccess(_:)` を追加した。独立した LZMA2 の辞書リセットを検証できた範囲では、途中のページへ直接移動できる。隣のページへ進む場合は動作中のデコーダーを引き継ぐ。[SMB での計測](Documentation/verification/2026-12-08-sevenzip-random-access-smb.md)
+- `ReaderOptions.solidHistoryBudget` で、暗号化されていない solid 書庫の最近の展開結果を、複数の読み取り処理で共有するメモリ予算内に保持できる。`ArchiveKeyDerivationScope` を共有すると、同じ本での 7z・RAR5 の鍵導出にも共通の上限がかかる。
+- 元のパスが失われた場合、同一ボリュームに移動した開封済みの書庫をファイル ID で再度開く。別ファイルに置き換わった場合は読み取りを中止する。通常の書庫を開く際の署名探索と分割 RAR5 の追加読み取りを削減した。[138 書庫の照合結果](Documentation/verification/2026-12-08-signature-scan.md)
+- 古い書庫名でペルシャ語、アイスランド語、ベトナム語の復号を改善した。言語ヒント、文字の並び、同じ書庫の名前を使い、複数の符号化で読める名前を判別する。[対応する符号化](Documentation/verification/2026-12-08-archive-name-codecs.md)・[言語別の検証](Documentation/verification/2026-12-08-name-encoding-language-hints.md)
+- RAR4・PPMd・LZ4 の一時コピーを減らして展開を高速化した。[入力別の比較](Documentation/verification/2026-12-08-rar29-ppmd-tar.md)
+
 ## [0.24.0] - 2026-12-01
 
 - Apple Archive（`.aar` / `.yaa`）を読めるようにした。非圧縮の `AA01` / `YAA1` と並列圧縮の `pbze` / `pbz4` / `pbzx` / `pbzz` / `pbzb`（block size 128 MiB まで）に対応し、header の解釈と展開は AppleArchive.framework に任せる。SH2 と CKS（POSIX cksum）を照合し、DAT の無い file は同じ hard link / clone / 同一内容の cluster の中身を共有する。共有先の無い file（`aa manifest` など）は一覧のみ。xattr・ACL は印だけで復元しない。CKS は zlib の CRC-32 ではないため `ArchiveEntry.crc32` には出さない。これまで `.pbzx` として単一 stream で開いていた入力のうち、先頭 block が Apple Archive の header である `aa archive -a lzma` などの書庫は `.appleArchive` として報告する。

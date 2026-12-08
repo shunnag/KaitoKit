@@ -99,7 +99,10 @@ final class SevenZipSwapTests: XCTestCase {
 
     func testIndependentReadersInterleaveAndSharedReaderRejectsStaleStreams() throws {
         for name in fixtureNames {
-            let reader = try ArchiveReader.open(data: fixture(name), options: ReaderOptions(password: "KaitoFixture"))
+            let budget = ParallelDecodeMemoryBudget(capacity: 2 << 20)
+            var options = ReaderOptions(password: name.contains("aes") ? "KaitoFixture" : nil)
+            options.solidHistoryBudget = budget
+            let reader = try ArchiveReader.open(data: fixture(name), options: options)
             let first = try reader.stream(XCTUnwrap(reader.entries.first { $0.name == "first.bin" }))
             let otherReader = try reader.reopen()
             let second = try otherReader.stream(XCTUnwrap(otherReader.entries.first { $0.name == "second.bin" }))
@@ -108,6 +111,8 @@ final class SevenZipSwapTests: XCTestCase {
             XCTAssertEqual(count, 3)
             XCTAssertEqual(try read(second, chunk: 3), payloads["second.bin"])
             XCTAssertEqual(Data(prefix) + (try read(first, chunk: 257)), payloads["first.bin"])
+
+            XCTAssertEqual(budget.availableBytes == budget.capacity, name.contains("aes"))
 
             // One solid coordinator deliberately invalidates an older stream.
             // Independent readers above are the supported concurrent path.

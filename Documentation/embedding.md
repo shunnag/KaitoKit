@@ -5,6 +5,13 @@
 
 ## 組み込みの注意
 
+表示順が書庫順と異なる場合や逆方向に読む場合は、`ReaderOptions.solidHistoryBudget` に複数の reader で共有する
+`ParallelDecodeMemoryBudget` を渡すと、7z・RAR4・RAR5 の非暗号 solid 群で最近復号した範囲を再利用します。
+既定は無効です。1 群あたり最大 4 MiB、プロセス全体で合計 16 MiB までをメモリに保持し、共有予算や
+`maxInMemorySize` がそれより小さければそちらに従います。予算を確保できない場合は従来の再展開を使います。
+ストリームを閉じて reader を解放すると予算が戻ります。暗号化した親から取り出した子書庫には、呼び出し側でも
+このオプションを渡さないでください。独立した decoder 辞書・並列展開の予算は従来どおりです。
+
 `ArchiveReader` と `EntryStream` は thread-safe ではありません。一つの instance の操作は actor や
 serial queue で直列化し、並列展開には `reopen()` で作った独立 reader を使ってください。同じ
 `solidGroup >= 0` の entry は同じ worker へ割り当て、`solidGroup == -1` は entry 単位で並列化できます。
@@ -26,8 +33,16 @@ StuffIt X は約4 KiBの一導出が目安です。padding・verifier も数え�
 仕事量が残予算と等しい場合は受理し、超えた場合だけ拒否します。
 超過時はそれぞれ `limitExceeded("7z entry KDF work")` / `limitExceeded("StuffIt X KDF work")`。
 RAR5 entry の予算は下記「RAR5 の KDF とサイズ不明 entry」のとおり独立です。いずれの予算も別の password を設定すると全額戻ります。同じ password の再設定・`stream()` の繰返し・読取失敗では戻りません。
-`reopen()` / `open()` も全額の独立した予算を持ちます。複数 password を自動試行する host は自分で試行回数を縛る責務があり、
+既定では `reopen()` / `open()` も全額の独立した予算を持ちます。複数 password を自動試行する host は自分で試行回数を縛る責務があり、
 全体の露出は試行回数 × reader 数に比例します。7z の鍵 cache は最大 64 件の FIFO です。
+
+同じ本に主読取・先読み・スプール用の reader を持つ場合は、原本を開く前に
+`options.keyDerivationScope = ArchiveKeyDerivationScope(limits: options.limits)` を設定します。
+`reopen()` は自動的に同じ scope を継承します。新規に `open()` する場合も同じ scope を渡します。
+7z と RAR5 のヘッダ・項目で完了した鍵導出を、本の存続中に形式ごとに累積します。上限には各形式の
+entry 用の設定値を使用します。パスワードの変更や読取係の作り直しでこの累積値は戻りません。
+同一パスワード・salt・反復数の結果はメモリ内の FIFO に保持し、同時要求でも導出は1回です。
+独立した本を開くときは新しい scope を作ります。
 
 XZ / bzip2 は単独 stream と圧縮 tar の staging で自動並列復号します。
 `ReaderOptions.decodeThreads` は既定 `nil`。active logical CPU 数と物理メモリの GiB 数（最低 1）の
@@ -275,9 +290,9 @@ source file の拡張子を除いた名前を entry 名にします。
 | 中国語（簡体字） | GB18030（GBK / GB2312 を包含） |
 | 中国語（繁体字） | CP950、Big5-HKSCS（CP950 で復号不能の場合） |
 | 韓国語 | CP949（EUC-KR を包含） |
-| タイ語 / ベトナム語 | CP874・MacThai / CP1258 |
+| タイ語 / ベトナム語 | CP874・MacThai / CP1258、VISCII、TCVN3 |
 | uk / ru / bg / sr / mk / be | CP1251、KOI8-U/R、CP866、ISO-8859-5、MacCyrillic、CP855、MacUkrainian |
-| es / pt / fr / de / it / en / da / nb / sv / fi / is / nl | CP1252、ISO-8859-15、MacRoman、CP850、CP865、MacIcelandic、ISO-8859-10、CP437 |
+| es / pt / fr / de / it / en / da / nb / sv / fi / is / nl | CP1252、ISO-8859-15、MacRoman、CP850、CP865、CP861、MacIcelandic、ISO-8859-10、CP437 |
 | pl / cs / hu / ro / hr / sl / sk / sr-Latn | CP1250、ISO-8859-2、MacCE、ISO-8859-16、MacRomanian、CP852、MacCroatian |
 | ギリシア語 | CP1253、ISO-8859-7、CP737、CP869、MacGreek |
 | トルコ語 | CP1254、ISO-8859-9、CP857、MacTurkish |
@@ -285,8 +300,8 @@ source file の拡張子を除いた名前を entry 名にします。
 | アラビア語 / ペルシア語 | CP1256、ISO-8859-6、CP864、MacArabic、MacFarsi |
 | リトアニア語 / ラトビア語 / エストニア語 | CP1257、ISO-8859-4、ISO-8859-13、CP775 |
 
-ISO-2022-JP、VISCII、TCVN3 は自動判定の対象外です。CP861 は CF の表が CP775 と同一のため候補に含めません。
-CP1256 の欠落8文字は判定用の表にだけ補っており、ペルシア語の ک などは、正しい encoding を選べても既存の CF 復号で復元できず、名前全体が fallback 表記になる場合があります。MacArabic / MacFarsi の CF が挿入する方向制御は採点から除きますが、reader の出力には残ります。
+CP861・VISCII・TCVN3・Windows-1256 の名前は KaitoKit の対応表で復号します。TCVN3 を明示する場合は ReaderOptions の encodingPolicy に .tcvn3 を渡します。ArchiveReader.nameCodec と EncodingDetector.detect の nameEncoding は、Foundation に識別子のない TCVN3 も表します。Foundation 用の nameEncoding（reader）と encoding（単名判定）はこの場合 nil です。ISO-2022-JP は自動判定の対象外です。
+ペルシア語の ک を含む Windows-1256 の8文字も、実際の書庫名に反映されます。MacArabic / MacFarsi の CF が挿入する方向制御は採点から除きますが、reader の出力には残ります。
 既定の `likelyLanguage: "ja"` では、単独の韓国語・中国語の短名（8音節未満）が日本語に解決されることがあります。他アプリは対象の言語に合わせた `likelyLanguage` を渡してください。
 
 54 legacy候補・CLDRの40集合（測定39言語と補助の英語）を使用します（Unicode License v3、[NOTICE](../NOTICE)）。漢字だけの短名、文字配置が重なる欧州系 code page、他の文字体系への交差復号には曖昧性・規則不足が残ります。候補に含まれることは正解率の保証ではありません。CP864 と生成codecのないMac系候補には統計評価の不足もあります。4方式の測定値、旧49群との比較、精度の残差、テスト結果と性能の測定値は[Task C-Bの検証記録](verification/2026-09-14-name-encoding-languages.md)を参照してください。
@@ -303,6 +318,10 @@ staging は chunk ごとに task の cancellation を確認します。
 > of ZIP, RAR4, LHA, tar and gzip FNAME, preferring any Unicode name the format declares. When a
 > single-file format carries no FNAME, the entry name is the source file name with its extension
 > removed.
+>
+> Set `ReaderOptions.encodingPolicy` to `.tcvn3` to select VN3 explicitly.
+> `ArchiveReader.nameCodec` and `EncodingDetector.detect` expose a typed codec for
+> VN3. Its Foundation identifier is nil.
 >
 > The expansion of a compressed tar is held in memory when it is at or below
 > `ReadLimits.inMemorySingleFileLimit`, and otherwise in an immediately unlinked temporary file
@@ -357,7 +376,7 @@ entry の導出は別の `ReadLimits.maxRAR5EntryKDFWork` で reader と passwor
 通常・solid の各経路で cache miss の直前に `2^count + 32` を課金し、cache hit は無料です。
 FIFO cache は最大16鍵で、退去後の再導出も課金します。超過は `limitExceeded("RAR5 entry KDF work")` です。
 別の UTF-8 byte 列の password を設定したときだけ全額戻り、同じ password の再設定・読取失敗では戻りません。
-`reopen()` / `open()` は独立した満額の予算を持ち、複数 password の試行回数は host が縛ります。
+既定では `reopen()` / `open()` は独立した満額の予算を持ち、複数 password の試行回数は host が縛ります。
 導出は4,096 HMAC ごとに取消しを検査し、`CancellationError` で中断した導出だけを返金します。
 
 RAR5 のサイズ不明 entry は `uncompressedSize == nil` のまま、復号器の終端まで逐次
@@ -381,7 +400,7 @@ streaming します。`read(_:)` も宣言サイズを仮定せず、設定さ�
 > immediately before a cache miss. Cache hits are free; the FIFO cache holds sixteen keys and
 > eviction followed by derivation is charged again. Exhaustion throws `limitExceeded("RAR5 entry KDF work")`.
 > A different UTF-8 password replenishes the budget; the same password and failed reads do not.
-> `reopen()` / `open()` start with full independent budgets; hosts must bound password attempts.
+> By default, each reader has an independent budget. Hosts can also share one book scope across opens.
 > Cancellation is checked every 4,096 HMACs; only derivations stopped by `CancellationError` are refunded.
 >
 > A RAR5 entry of unknown size keeps `uncompressedSize == nil` and is streamed incrementally to the

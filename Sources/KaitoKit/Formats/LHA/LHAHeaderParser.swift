@@ -160,17 +160,15 @@ enum LHAHeaderParser {
             offset = parsed.nextOffset
         }
 
-        // The documented LArc methods may end exactly after their final
-        // bounded payload instead of appending LHA's conventional zero byte.
-        // One historical compatibility archive also contains structurally
-        // valid, anonymous regular members that are deliberately omitted from
-        // publication and ends at a named non-LArc payload; preserve that
-        // narrow shape without accepting an ordinary unterminated LHA archive.
-        if offset == source.length,
-           let finalMethod = records.last?.method,
-           larcMethods.contains(finalMethod) || sawAnonymousRegularMember {
-            foundEndMarker = true
-            if !recoverDamagedArchives { terminator = .endOfFile }
+        // LArc, archives with anonymous compatibility members, and classic
+        // level-0 writers may finish at the exact end of the last payload.
+        if offset == source.length, let final = records.last {
+            let classicPayloadAtEOF = final.headerLevel == 0 && final.osID == nil
+                && final.compressedSize > 0 && final.uncompressedSize > 0
+            if larcMethods.contains(final.method) || sawAnonymousRegularMember || classicPayloadAtEOF {
+                foundEndMarker = true
+                if !recoverDamagedArchives { terminator = .endOfFile }
+            }
         }
         guard foundEndMarker || recoverDamagedArchives else { throw KaitoError.truncated }
         return try LHAEntryPublisher.publish(
@@ -256,6 +254,13 @@ enum LHAHeaderParser {
             uncompressedSize: originalSize
         )
 
+        // Bit 4 is the Amiga archive protection flag and the DOS directory
+        // flag. With no creator ID, prefer the file interpretation when the
+        // payload is demonstrably compressed. Stored DOS directory records
+        // can carry data too, so retain their attribute-based classification.
+        let compressedWithoutCreator = osID == nil && packedSize > 0 && packedSize < originalSize
+        let hasDirectoryAttribute = header[19] & 0x10 != 0 && osID != 0x41 && !compressedWithoutCreator
+
         return makeParsedHeader(
             level: 0,
             method: method,
@@ -268,7 +273,7 @@ enum LHAHeaderParser {
             crc16: crc16,
             osID: osID,
             attribute: header[19],
-            directoryHint: method == "-lhd-" || (header[19] & 0x10) != 0,
+            directoryHint: method == "-lhd-" || hasDirectoryAttribute,
             fields: extended,
             headerOffset: offset,
             dataOffset: dataOffset,

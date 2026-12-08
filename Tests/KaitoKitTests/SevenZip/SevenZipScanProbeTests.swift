@@ -172,8 +172,9 @@ final class SevenZipScanProbeTests: XCTestCase {
     private func fixture(units: Int = 200) -> SevenZipParallelTestSupport.Fixture {
         SevenZipParallelTestSupport.raw(sizes: Array(repeating: 17, count: units))
     }
-    private func read(_ coordinator: SevenZipFolderCoordinator, index: Int) throws -> Data {
-        try EntryStream(decompressor: coordinator.stream(offset: UInt64(index * 17), length: 17),
+    private func read(_ coordinator: SevenZipFolderCoordinator, index: Int, preview: Bool = false) throws -> Data {
+        try EntryStream(decompressor: coordinator.stream(offset: UInt64(index * 17), length: 17,
+                                                        seekingToIndependentEntry: preview),
                         length: 17, expectedCRC32: nil, entryIndex: index, limits: ReadLimits()).readAll()
     }
 
@@ -192,6 +193,22 @@ final class SevenZipScanProbeTests: XCTestCase {
         XCTAssertEqual(try factory.parallelUnits()?.count, 200)
         XCTAssertGreaterThan(diagnostics.peakHeldBytes, 0)
         XCTAssertEqual(coordinator.lastBackwardRestart, .head)
+    }
+
+    func testAdjacentSecondPreviewUsesTheLiveDecoderBeforeProbing() throws {
+        for next in [1, 100] {
+            let fixture = fixture(), clock = Clock { _ in 500_000 }
+            let factory = try fixture.factory(workers: 4, avoidsHeaderScans: true, scanClock: { clock.now() })
+            let coordinator = SevenZipFolderCoordinator(factory: factory)
+            XCTAssertEqual(try read(coordinator, index: 0, preview: true), fixture.payloads[0])
+            XCTAssertEqual(clock.reads, 0)
+            XCTAssertEqual(try read(coordinator, index: next, preview: true), fixture.payloads[next])
+            if next == 1 {
+                XCTAssertEqual(clock.reads, 0)
+                XCTAssertEqual(try read(coordinator, index: 2, preview: true), fixture.payloads[2])
+            }
+            XCTAssertGreaterThan(clock.reads, 0)
+        }
     }
 
     func testWarmProbeCompletesDespiteSingleStalledHeader() throws {

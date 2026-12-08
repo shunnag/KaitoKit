@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 import KaitoKit
 import XCTest
 
@@ -212,6 +213,38 @@ final class ZipIntegrationTests: XCTestCase {
         )
         XCTAssertEqual(reader.entries.map(\.name), ["prefixed.txt"])
         XCTAssertEqual(try reader.read(reader.entries[0]), payload)
+    }
+
+    func testLegacyNamesUseTheirSelectedMappingWhenReadingZIPEntries() throws {
+        let samples: [(String, [UInt8], String)] = [
+            ("windows-1256", [0x98, 0xCA, 0xC7, 0xC8], "کتاب"),
+            ("cp861", [0x8D, 0xA2, 0x72], "Þór"),
+            ("viscii", [0x56, 0x02, 0x69, 0x80], "VẲiẠ")
+        ]
+        for (name, bytes, expected) in samples {
+            let identifier = CFStringConvertIANACharSetNameToEncoding(name as CFString)
+            let encoding = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(identifier))
+            let archive = try ZipTestSupport.makeArchive(entries: [HandZipEntry(rawName: bytes, flags: 0)])
+            let reader = try ArchiveReader.open(data: archive, options: ReaderOptions(encodingPolicy: .fixed(encoding)))
+            XCTAssertEqual(reader.entries.map(\.name), [expected])
+        }
+    }
+
+    func testTCVN3NamesInZIPKeepTheReaderCodecAndRawBytes() throws {
+        let bytes: [UInt8] = [0x54, 0x69, 0xD5, 0x6E, 0x67, 0x20, 0x56, 0x69, 0xD6, 0x74]
+        let archive = try ZipTestSupport.makeArchive(entries: [HandZipEntry(rawName: bytes, flags: 0)])
+        for policy in [EncodingPolicy.tcvn3, .automatic(likelyLanguage: "vi")] {
+            let reader = try ArchiveReader.open(data: archive, options: ReaderOptions(encodingPolicy: policy))
+            XCTAssertEqual(reader.entries.map(\.name), ["Tiếng Việt"])
+            XCTAssertEqual(reader.nameCodec, .tcvn3)
+            XCTAssertNil(reader.nameEncoding)
+            XCTAssertEqual(try XCTUnwrap(reader.entries.first).rawName.bytes, bytes)
+            let detected = EncodingDetector.detect(bytes: bytes, policy: policy)
+            XCTAssertEqual(detected.nameEncoding, .tcvn3)
+            XCTAssertEqual(detected.string, "Tiếng Việt")
+        }
+        XCTAssertNil(EncodingDetector.decode(bytes: [0xB0], using: .tcvn3))
+        XCTAssertEqual(EncodingDetector.detect(bytes: [0x41, 0xB0, 0x42], policy: .tcvn3).string, "A�B")
     }
 
     func testUnicodePathExtraRequiresMatchingRawNameCRC() throws {

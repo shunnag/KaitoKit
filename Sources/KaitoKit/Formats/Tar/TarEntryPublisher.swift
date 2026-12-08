@@ -8,7 +8,7 @@ enum TarEntryPublisher {
         _ pendingEntries: [TarPendingEntry],
         pendingMetadataSize: UInt64,
         policy: EncodingPolicy,
-        archiveEncoding: String.Encoding?,
+        archiveEncoding: ArchiveNameEncoding?,
         archiveDecodedNames: [[UInt8]: String],
         limits: ReadLimits
     ) throws -> [ArchiveEntry] {
@@ -108,7 +108,7 @@ enum TarEntryPublisher {
     private static func resolve(
         _ text: TarPendingText,
         policy: EncodingPolicy,
-        archiveEncoding: String.Encoding?,
+        archiveEncoding: ArchiveNameEncoding?,
         archiveDecodedNames: [[UInt8]: String],
         invalidDeclaredMessage: String
     ) throws -> String {

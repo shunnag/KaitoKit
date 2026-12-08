@@ -4,7 +4,7 @@ import Foundation
 final class SingleFileReader: FormatReader {
     let format: ArchiveFormat
     let entries: [ArchiveEntry]
-    let nameEncoding: String.Encoding?
+    let nameCodec: ArchiveNameEncoding?
 
     private let source: any ByteSource
     private let decodeThreads: Int
@@ -59,7 +59,11 @@ final class SingleFileReader: FormatReader {
             uncompressedSize = try ZstdDecompressor.contentSize(source: source, limits: options.limits)
 
         case .lz4:
-            uncompressedSize = try LZ4FrameDecompressor.contentSize(source: source, limits: options.limits)
+            let size = try LZ4FrameDecompressor.sizeInformation(source: source, limits: options.limits)
+            uncompressedSize = size.declared
+            // Stored bytes supply a lower bound for choosing memory or disk.
+            // Keep the public size unknown when a frame omitted its declaration.
+            stagingSizeHint = size.storedBytes > 0 ? size.storedBytes : nil
 
         case .lzma:
             let header = try LZMAAloneHeader.read(source: source, limits: options.limits)
@@ -88,7 +92,7 @@ final class SingleFileReader: FormatReader {
         }
 
         let resolved = try Self.resolveName(storedName, policy: options.encodingPolicy)
-        nameEncoding = resolved.archiveEncoding
+        nameCodec = resolved.archiveEncoding
         let components = try ArchivePath.components(
             of: resolved.string,
             limit: options.limits.maxPathComponentCount,
@@ -234,7 +238,7 @@ final class SingleFileReader: FormatReader {
     private static func resolveName(
         _ stored: StoredName,
         policy: EncodingPolicy
-    ) throws -> (string: String, archiveEncoding: String.Encoding?) {
+    ) throws -> (string: String, archiveEncoding: ArchiveNameEncoding?) {
         if let declared = stored.declaredEncoding {
             guard let string = EncodingDetector.decode(bytes: stored.bytes, as: declared) else {
                 throw KaitoError.malformed("single-file name does not match its encoding")
@@ -242,12 +246,12 @@ final class SingleFileReader: FormatReader {
             return (string, nil)
         }
 
-        let archiveEncoding = EncodingDetector.detectArchiveEncoding(
+        let archiveEncoding = EncodingDetector.detectArchiveNameEncoding(
             names: [stored.bytes],
             policy: policy
         )
         if let archiveEncoding,
-           let decoded = EncodingDetector.decode(bytes: stored.bytes, as: archiveEncoding) {
+           let decoded = EncodingDetector.decode(bytes: stored.bytes, using: archiveEncoding) {
             return (decoded, archiveEncoding)
         }
         let detected = EncodingDetector.detect(bytes: stored.bytes, policy: policy)

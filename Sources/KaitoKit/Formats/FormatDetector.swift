@@ -295,7 +295,7 @@ public enum FormatDetector {
         }
         if let embedded = try findSFXSignature(
             source: source,
-            maximumScanSize: sfxScanSize
+            maximumScanSize: sfxScanSize, prefix: prefix
         ) {
             return embedded.format
         }
@@ -412,7 +412,7 @@ public enum FormatDetector {
     /// entry point is called directly.
     static func findSFXSignature(
         source: any ByteSource,
-        maximumScanSize: UInt64
+        maximumScanSize: UInt64, prefix: [UInt8]? = nil
     ) throws -> SFXSignatureMatch? {
         let scanSize = min(maximumScanSize, maximumSFXScanSize)
         guard scanSize > 0 else { return nil }
@@ -421,6 +421,10 @@ public enum FormatDetector {
         let maximumRead = try Checked.add(scanSize, longestSignatureSize)
         let count = try Checked.toInt(min(source.length, maximumRead))
         guard count >= 4 else { return nil }
+        let magic = try prefix ?? readByteRange(source: source, offset: 0, count: 4)
+        // A PE signature may lie beyond the initial probe at the DOS e_lfanew
+        // offset. Check its leading MZ here, then validate the complete PE below.
+        guard magic.starts(with: [0x4D, 0x5A]) || isMachOOrPEPrefix(magic) else { return nil }
         let bytes = try readByteRange(source: source, offset: 0, count: count)
         guard isMachOOrPEPrefix(bytes) else { return nil }
 

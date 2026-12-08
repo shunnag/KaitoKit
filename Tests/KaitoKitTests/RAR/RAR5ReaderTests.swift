@@ -623,7 +623,10 @@ final class RAR5ReaderTests: XCTestCase {
             options: ["-m5", "-s", "-md1m", "-psecret", "-htb"]
         )
 
-        let reader = try ArchiveReader.open(url: archive)
+        let budget = ParallelDecodeMemoryBudget(capacity: 256 << 10)
+        var options = ReaderOptions()
+        options.solidHistoryBudget = budget
+        let reader = try ArchiveReader.open(url: archive, options: options)
         XCTAssertEqual(reader.entries.map(\.solidGroup), [0, 0, 0])
         XCTAssertTrue(reader.entries.allSatisfy(\.isEncrypted))
         XCTAssertTrue(reader.entries.allSatisfy {
@@ -641,6 +644,7 @@ final class RAR5ReaderTests: XCTestCase {
         let reopened = try reader.reopen()
         XCTAssertEqual(try reopened.read(reopened.entries[2]), payloads[2])
 
+        XCTAssertEqual(budget.availableBytes, budget.capacity, "encrypted output was retained")
         // Changing credentials invalidates every live range before releasing
         // the reader's coordinator reference. Retaining old handles across
         // repeated changes must neither expose old-password state nor keep a

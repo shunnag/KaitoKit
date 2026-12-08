@@ -5,7 +5,7 @@ import Foundation
 final class StuffItReader: FormatReader {
     let format: ArchiveFormat = .stuffIt
     let entries: [ArchiveEntry]
-    let nameEncoding: String.Encoding?
+    let nameCodec: ArchiveNameEncoding?
     private let source: any ByteSource
     // メンバーの fork とは区別して書庫自身の resource fork を保持する。
     let archiveResourceFork: (any ByteSource)?
@@ -31,14 +31,14 @@ final class StuffItReader: FormatReader {
         mkey = resources?.mkey
         archiveComment = (parser.archiveCommentBytes ?? resources?.comment).flatMap { String(bytes: $0, encoding: .macOSRoman) }
         let names = records.map(\.rawName)
-        var encoding = EncodingDetector.detectArchiveEncoding(names: names, policy: options.encodingPolicy,
+        var encoding = EncodingDetector.detectArchiveNameEncoding(names: names, policy: options.encodingPolicy,
                                                               maximumBatchByteCount: try Checked.toInt(options.limits.maxMetadataSize))
         // 日本語の推定を維持し、それ以外の未宣言の旧 Mac 名は MacRoman を既定候補とする。
         if case .automatic = options.encodingPolicy, encoding != nil,
-           encoding != .shiftJIS, encoding != .japaneseEUC, encoding != .utf8 {
-            encoding = .macOSRoman
+           encoding != .tcvn3, encoding != .foundation(.shiftJIS), encoding != .foundation(.japaneseEUC), encoding != .foundation(.utf8) {
+            encoding = .foundation(.macOSRoman)
         }
-        nameEncoding = encoding
+        nameCodec = encoding
         var result: [ArchiveEntry] = []
         var pathBytes = UInt64(archiveComment?.utf8.count ?? 0)
         try Checked.size(Checked.add(pathBytes, parser.metadataSize), limit: options.limits.maxTotalMetadataSize)
@@ -50,7 +50,7 @@ final class StuffItReader: FormatReader {
             // CP932 に成功した名と自動判定の厳密 UTF-8 は維持し、単名 fallback だけ再試行する。
             let decodedAsCP932 = detection.encoding == .shiftJIS && detection.confidence > 0
             let strictUTF8 = detection.encoding == .utf8 && detection.confidence == 1
-            if encoding == .shiftJIS, !decodedAsCP932, !strictUTF8,
+            if encoding == .foundation(.shiftJIS), !decodedAsCP932, !strictUTF8,
                let macJapanese = EncodingDetector.decodeMacJapanese(bytes: record.rawName) {
                 resolved = macJapanese
             }

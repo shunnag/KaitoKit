@@ -8,6 +8,11 @@ public protocol PasswordProvider: Sendable {
 
 /// Options used while opening and reading an archive.
 public struct ReaderOptions: Sendable {
+    /// Optional shared byte budget for recent unencrypted solid output. A reader uses at most
+    /// 4 MiB per eligible group, with a 16 MiB hard process-wide cap. Leave nil to disable replay. Reopening shares the budget,
+    /// never the stored bytes. Release idle readers to return their reservations.
+    public var solidHistoryBudget: ParallelDecodeMemoryBudget?
+
     /// 未使用の入力ファイルハンドルを保持する方針。大量の書庫を同時保持するホストは
     /// bounded を選ぶ。既定は rename / unlink 後も開いた実体を読み続ける従来の契約。
     ///
@@ -102,6 +107,10 @@ public struct ReaderOptions: Sendable {
 
     /// Resource limits applied while parsing and reading.
     public var limits: ReadLimits
+
+    /// Reuse a scope when opening multiple readers for the same book. Reopens
+    /// inherit it. Independent opens have no shared cache unless the host sets it.
+    public var keyDerivationScope: ArchiveKeyDerivationScope?
 
     /// An initial archive password.
     public var password: String?
@@ -232,6 +241,9 @@ public struct ReaderOptions: Sendable {
         }
         try requireUnchanged(expansionLimit, proposed.expansionLimit, "expansionLimit")
         try requireUnchanged(fileAccessPolicy, proposed.fileAccessPolicy, "fileAccessPolicy")
+        guard keyDerivationScope === proposed.keyDerivationScope else {
+            throw KaitoError.unsupportedMethod("reopen cannot change keyDerivationScope")
+        }
         try requireUnchanged(rar5QuickOpenPolicy, proposed.rar5QuickOpenPolicy, "rar5QuickOpenPolicy")
         try requireUnchanged(recordsSevenZipEditLayout, proposed.recordsSevenZipEditLayout, "recordsSevenZipEditLayout")
         try requireUnchanged(recordsTarEditLayout, proposed.recordsTarEditLayout, "recordsTarEditLayout")
@@ -250,6 +262,7 @@ public struct ReaderOptions: Sendable {
         try requireUnchanged(limits, parsingLimits, "limits (only parallelDecodeMemory may change)")
 
         var result = self
+        result.solidHistoryBudget = proposed.solidHistoryBudget
         result.decodeThreads = proposed.decodeThreads
         result.decodePowerPolicy = proposed.decodePowerPolicy
         result.inputLatency = proposed.inputLatency

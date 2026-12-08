@@ -1323,13 +1323,9 @@ final class RAR29Decoder: Decompressor {
         solidState.tablesWereRead = true
     }
 
-    /// Caller proved 0 < distance <= initialized history <= mask + 1 and
-    /// 0 < count <= windowSize - position. The destination never wraps.
-    /// Stage one old-history period into the ring, then double initialized
-    /// destination spans. The first source may wrap: its second span ends at
-    /// position, before any destination write, so the first memmove cannot
-    /// destroy it. memmove permits physical overlap or a self-copy at full
-    /// dictionary distance. Doubling uses nonoverlapping, initialized spans.
+    /// The caller validated distance against initialized history and limits the
+    /// destination to a contiguous span. The shared RAR ring copier advances
+    /// in LZ forward order and writes exactly count bytes, also after wrapping.
     @inline(__always)
     static func copyMatchIntoRing(
         window: UnsafeMutablePointer<UInt8>, mask: Int, position: Int,
@@ -1337,24 +1333,41 @@ final class RAR29Decoder: Decompressor {
     ) {
         if distance == 1 {
             memset(window + position, Int32(window[(position - 1) & mask]), count)
-        } else if count <= 8 {
-            for index in 0..<count {
-                window[position + index] = window[(position + index - distance) & mask]
-            }
         } else {
+            if count <= 8 {
+                for index in 0..<count {
+                    window[position + index] = window[(position + index - distance) & mask]
+                }
+                return
+            }
+            // The destination is contiguous by the run boundary in read().
+            // A source wholly inside the ring needs no wrap checks per word.
             let source = (position - distance) & mask
-            let period = min(distance, count)
-            let first = min(period, mask + 1 - source)
-            memmove(window + position, window + source, first)
-            if first < period {
-                memmove(window + position + first, window, period - first)
+            if count >= 16, distance >= 16, count <= mask + 1 - source {
+                let destination = window + position
+                let history = window + source
+                if distance >= count || source >= position {
+                    destination.update(from: history, count: count)
+                } else {
+                    let target = UnsafeMutableRawPointer(destination)
+                    let origin = UnsafeRawPointer(history)
+                    let last = count - 16
+                    var index = 0
+                    while index < last {
+                        let word = origin.loadUnaligned(fromByteOffset: index, as: SIMD16<UInt8>.self)
+                        target.storeBytes(of: word, toByteOffset: index, as: SIMD16<UInt8>.self)
+                        index += 16
+                    }
+                    // The final word may re-write a suffix of the previous one.
+                    // Its source ends before the destination word begins.
+                    let word = origin.loadUnaligned(fromByteOffset: last, as: SIMD16<UInt8>.self)
+                    target.storeBytes(of: word, toByteOffset: last, as: SIMD16<UInt8>.self)
+                }
+                return
             }
-            var written = period
-            while written < count {
-                let batch = min(written, count - written)
-                (window + position + written).update(from: window + position, count: batch)
-                written += batch
-            }
+            var cursor = position
+            copyMatchWithinWindow(window: window, windowMask: mask, position: &cursor,
+                                  distance: distance, count: count)
         }
     }
 
@@ -1408,9 +1421,10 @@ private struct RAR29RawBitCursor {
     @inline(__always)
     func peek(_ count: Int) -> UInt32 {
         guard count > 0 else { return 0 }
-        let boundedOffset = min(bitOffset, byteCount * 8)
-        let byteOffset = boundedOffset >> 3
-        let intraByte = boundedOffset & 7
+        // consume clamps to the logical end. Positions restored from the PPMd
+        // cursor are checked byte positions in this same packed input.
+        let byteOffset = bitOffset >> 3
+        let intraByte = bitOffset & 7
         // The allocation includes eight zero sentinel bytes. Even a peek at
         // logical EOF has a full, physically readable unaligned word.
         let word = UInt64(bigEndian: UnsafeRawPointer(bytes + byteOffset)
@@ -1577,9 +1591,10 @@ private struct RAR29HuffmanCursor {
 
     @inline(__always)
     func decode(bits: inout RAR29RawBitCursor) -> Int {
-        var record = primary[Int(bits.peek(10))]
+        let prefix = Int(bits.peek(15))
+        var record = primary[prefix >> 5]
         if record == 0, lookupBits > 10 {
-            record = lookup[Int(bits.peek(lookupBits))]
+            record = lookup[prefix >> (15 - lookupBits)]
         }
         guard record != 0 else { return -1 }
         bits.consume(Int(record >> 16))

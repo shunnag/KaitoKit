@@ -462,6 +462,10 @@ implementation source was consulted.
       container/xar-subdoc.xar    561  9c70e590b2e355165109e3bbc680a464a7ba1b3cb8fcb18e9a2abdd0dec61a8a
       container/xar-xz.xar        538  b207e6a434e7eb685316e5f628e4b682b2d4d361ee87e7541308012d99e86b80
 
+  container/cab-quantum.cab.b64     Project-generated 224-byte CAB, two members, two Quantum frames.
+    The first frame contains 32,768 literal/match-generated As, the second AAAB, starting with a match
+    into the previous frame. Created with a project-written range encoder and verified using cabextract
+    as an output oracle. Combined extracted SHA-256: 06ec4378ab7c35d60240ab053f7ddf83cd516881c6884a5b9473f62c8d4e343b.
   container/cab-stored.cab.b64      gcab -c                     (6 entries)
   container/cab-mszip.cab.b64       gcab -c -z                  (6 entries, 1 CFDATA)
   container/cab-multiblock.cab.b64  gcab -c -z                  (2 entries, 11 CFDATA)

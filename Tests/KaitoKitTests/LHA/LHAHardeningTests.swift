@@ -39,9 +39,14 @@ final class LHAHardeningTests: XCTestCase {
             let dataOffset = archive.count - 1 - last.count
             for end in [firstArchive.count - 1 + 10, dataOffset, dataOffset + 777, archive.count - 1] {
                 let cut = Data(archive.prefix(end))
-                XCTAssertThrowsError(try ArchiveReader.open(data: cut)) { error in
-                    guard case KaitoError.truncated = error else {
-                        return XCTFail("Unexpected error: \(error)")
+                if level == 0 && end == archive.count - 1 {
+                    let complete = try ArchiveReader.open(data: cut)
+                    XCTAssertEqual(try complete.read(complete.entries[1]), last)
+                } else {
+                    XCTAssertThrowsError(try ArchiveReader.open(data: cut)) { error in
+                        guard case KaitoError.truncated = error else {
+                            return XCTFail("Unexpected error: \(error)")
+                        }
                     }
                 }
                 let reader = try ArchiveReader.open(
@@ -278,7 +283,7 @@ final class LHAHardeningTests: XCTestCase {
         }
     }
 
-    func testOnlyDocumentedLArcOrAnonymousCompatibilityMayOmitArchiveTerminator() throws {
+    func testEmptyLArcOrAnonymousMembersCanEndAtEOF() throws {
         for method in ["-lzs-", "-lz4-", "-lz5-"] {
             let member = try LHATestSupport.makeMember(HandLHAEntry(
                 name: "legacy.bin",

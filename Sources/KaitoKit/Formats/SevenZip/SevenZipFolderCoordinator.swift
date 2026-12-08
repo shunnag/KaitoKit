@@ -16,23 +16,60 @@ final class SevenZipFolderCoordinator {
     private var checksum = CRC32()
     private var completionVerified = false
     private var checksumCoversWholeFolder = true
+    private var independentlySkippedPrefix = false
 
-    init(factory: SevenZipFolderDecoderFactory) {
+    private var history: SolidOutputHistory?
+
+    func invalidateHistory() {
+        guard history != nil else { return }
+        generation &+= 1
+        history = nil
+    }
+
+    init(factory: SevenZipFolderDecoderFactory, history: SolidOutputHistory? = nil) {
+        self.history = history
         self.factory = factory
         verifiesFolderCRC = factory.folder.digest.value != nil
     }
 
     var hasRetainedDecoderState: Bool { decoder != nil }
 
-    func stream(offset: UInt64, length: UInt64) throws -> any Decompressor {
+    func stream(offset: UInt64, length: UInt64, seekingToIndependentEntry: Bool = false) throws -> any Decompressor {
         let end = try Checked.add(offset, length)
         guard end <= factory.finalSize else {
             throw KaitoError.malformed("7z substream exceeds its folder")
         }
+        if let history, history.contains(offset..<end), end < factory.finalSize || completionVerified {
+            generation = try Checked.add(generation, 1)
+            let expected = generation
+            return history.stream(offset..<end) { try self.checkGeneration(expected) }
+        }
         // 次の順方向要求まで走査を遅らせ、初回ページの応答時間を保つ。
         // 成功時は既存の並列経路で先頭から CRC と filter state を作り直す。
-        if generation > 0, position > 0, offset >= position, decoder != nil,
-           try factory.prepareDeferredParallelDecode() {
+        if independentlySkippedPrefix && !seekingToIndependentEntry {
+            try restart()
+        }
+        let firstIndependentJump = generation == 0 && seekingToIndependentEntry && offset > 0
+            && factory.canSeekToIndependentEntry
+        let prepared: Bool
+        // An adjacent preview can continue its live serial decoder without any SMB
+        // header requests. Probe on the next page or immediately on an actual jump.
+        let adjacentSecondPreview = seekingToIndependentEntry && generation == 1 && offset == position
+        let forwardStream = generation > 0 && position > 0 && offset >= position && decoder != nil
+        if firstIndependentJump || (forwardStream && !adjacentSecondPreview) {
+            prepared = try factory.prepareDeferredParallelDecode()
+        } else {
+            prepared = false
+        }
+        if seekingToIndependentEntry, !verifiesFolderCRC, offset > position,
+           let resume = try factory.independentForwardRestart(after: position, atOrBefore: offset) {
+            independentlySkippedPrefix = true
+            decoder = resume.decoder
+            position = resume.offset
+            checksum = CRC32()
+            checksumCoversWholeFolder = false
+            completionVerified = false
+        } else if prepared {
             try restart()
         }
         generation = try Checked.add(generation, 1)
@@ -67,9 +104,7 @@ final class SevenZipFolderCoordinator {
         endsFolder: Bool,
         into buffer: UnsafeMutableRawBufferPointer
     ) throws -> Int {
-        guard expectedGeneration == generation else {
-            throw KaitoError.malformed("a newer 7z folder stream invalidated this stream")
-        }
+        try checkGeneration(expectedGeneration)
         guard remaining > 0, !buffer.isEmpty else {
             if remaining == 0, endsFolder { try verifyCompletion() }
             return 0
@@ -80,6 +115,7 @@ final class SevenZipFolderCoordinator {
             let destination = UnsafeMutableRawBufferPointer(rebasing: buffer[..<requested])
             let actual = try decoder.read(into: destination)
             guard actual > 0, actual <= requested else { throw KaitoError.truncated }
+            history?.append(UnsafeRawBufferPointer(rebasing: destination[..<actual]), at: position)
             position = try Checked.add(position, UInt64(actual))
             remaining = try Checked.sub(remaining, UInt64(actual))
             if verifiesFolderCRC {
@@ -88,8 +124,15 @@ final class SevenZipFolderCoordinator {
             if remaining == 0, endsFolder { try verifyCompletion() }
             return actual
         } catch {
+            history?.reset()
             self.decoder = nil
             throw factory.translateEncryptedError(error)
+        }
+    }
+
+    private func checkGeneration(_ expected: UInt64) throws {
+        guard expected == generation else {
+            throw KaitoError.malformed("a newer 7z folder stream invalidated this stream")
         }
     }
 
@@ -100,7 +143,9 @@ final class SevenZipFolderCoordinator {
             checksum = CRC32()
             completionVerified = false
             checksumCoversWholeFolder = true
+            independentlySkippedPrefix = false
         } catch {
+            history?.reset()
             self.decoder = nil
             throw factory.translateEncryptedError(error)
         }
@@ -123,6 +168,7 @@ final class SevenZipFolderCoordinator {
             }
             try restart()
         } catch {
+            history?.reset()
             self.decoder = nil
             throw factory.translateEncryptedError(error)
         }
@@ -146,8 +192,14 @@ final class SevenZipFolderCoordinator {
                         checksum.update(UnsafeRawBufferPointer(rebasing: bytes[..<actual]))
                     }
                 }
+                if let history {
+                    scratch.withUnsafeBytes { bytes in
+                        history.append(UnsafeRawBufferPointer(rebasing: bytes[..<actual]), at: position)
+                    }
+                }
                 position = try Checked.add(position, UInt64(actual))
             } catch {
+                history?.reset()
                 self.decoder = nil
                 throw factory.translateEncryptedError(error)
             }
@@ -180,6 +232,7 @@ final class SevenZipFolderCoordinator {
             }
             completionVerified = true
         } catch {
+            history?.reset()
             self.decoder = nil
             throw factory.translateEncryptedError(error)
         }

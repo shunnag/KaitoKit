@@ -20,8 +20,8 @@
   7-Zip が展開して検証したものです。
 - cpio は PWB、HP-UX device number の解釈、device node の再作成に対応しません。stripped `07070X` は RPM header が必要で、単体では検出しません。
   hard link の 0-byte placeholder は内容を補完しません。圧縮 cpio は名前（`.cpgz` / `.cpio.<codec>`）で判断し、名前の無い Data からは連鎖しません。
-- CAB は None / MSZIP / LZX を展開します。Quantum は一覧できますが、読み取り時に
-  `unsupportedMethod` になります。複数 cabinet にまたがる file も同様です。
+- CAB は None / MSZIP / Quantum / LZX を展開します。複数 cabinet にまたがる file は読み取り時に
+  `unsupportedMethod` になります。
 - RPM は drpm、cpio でない payload、file list tags が不足した `07070X` を圧縮済み payload の 1 entry として公開します。
   stripped の SHA-256 file digest は本文の完全読取時に照合し、他の digest algorithm は値の公開だけです。
   hard link の 0-byte placeholder は補完しません。[検証記録](verification/2026-09-22-rpm-stripped-payload.md)。
@@ -98,8 +98,7 @@
 >   nodes. Stripped `07070X` requires an RPM header and is not detected as a standalone archive.
 >   A 0-byte hard-link placeholder is not filled in with its target's content. Compressed cpio
 >   is recognised by name (`.cpgz` / `.cpio.<codec>`) and is not chained from an unnamed `Data`.
-> - CAB extracts None, MSZIP and LZX. Quantum can be listed but fails with `unsupportedMethod`
->   when read, as does a file that spans several cabinets.
+> - CAB extracts None, MSZIP, Quantum and LZX. A file that spans several cabinets fails with `unsupportedMethod` when read.
 > - RPM exposes drpm, non-cpio payloads and `07070X` without usable file-list tags as one compressed
 >   payload entry. Stripped file digests other than SHA-256 are exposed without verification.
 >   Hard-link placeholders remain empty. See the [verification record](verification/2026-09-22-rpm-stripped-payload.md).

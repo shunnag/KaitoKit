@@ -21,3 +21,5 @@ test-name-corpus.py の RFC 1456 の検査は、`inbox/` がある環境でだ�
 test-name-corpus.py はそこから import する。
 
 検証記録: `Documentation/verification/2026-09-14-name-encoding-{baseline,baseline-c,multilingual,languages,thai-rule}.md`。
+
+言語ヒント別の再現手順、独立した CLDR 地域名の生成と残差の定義は[言語ヒントと無ヒントの独立測定](../../../Documentation/verification/2026-12-08-name-encoding-language-hints.md)を参照。

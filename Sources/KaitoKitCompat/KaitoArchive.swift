@@ -543,7 +543,7 @@ public final class KaitoArchive {
         }
 
         let detection = EncodingDetector.detect(bytes: rawName.bytes)
-        let guess = reader.nameEncoding ?? detection.encoding
+        guard let guess = reader.nameEncoding ?? detection.encoding else { return }
         guard let selected = delegate.archive(
             self,
             nameEncodingForData: Data(rawName.bytes),

@@ -202,11 +202,24 @@ def main():
     lines.extend(["    ]", "", "    static let allTable = table + additionalTable", "}", ""])
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text("\n".join(lines), encoding="utf-8")
-    notice = ("対象ファイル: Sources/KaitoKit/Text/LanguageExemplars.swift\n"
+    notice = ("対象ファイル: Sources/KaitoKit/Text/ThaiAnnotationPairs.swift\n"
+              "生成元: Unicode CLDR 48 common/annotations/th.xml (https://github.com/unicode-org/cldr/blob/release-48/common/annotations/th.xml)\n"
+              "Copyright © 1991–2025 Unicode, Inc. 隣接するタイ文字対の有無を集計。適用ライセンス: 下記 Unicode License v3。\n"
+              "\n"
+              "対象ファイル: Sources/KaitoKit/Text/LanguageExemplars.swift\n"
               f"生成元: Unicode CLDR ({SOURCE})、取得日 2026-09-14\n"
               "主・補助文字集合を加工したデータ。適用ライセンス: Unicode License v3。\n"
+              "Sources/KaitoKit/Text/NameEncodingScorer.swift のキリル文字の語頭表には、\n"
+              "Unicode CLDR 48 の common/annotations (https://github.com/unicode-org/cldr/tree/release-48/common/annotations) と、\n"
+              "国連『世界人権宣言』の翻訳 (https://www.ohchr.org/en/human-rights/universal-declaration/translations)、\n"
+              "NLTK udhr2 公開資料 (https://github.com/nltk/nltk_data/blob/gh-pages/DATASET-LICENSES.md) の語頭の集計を使用した。\n"
+              "NameEncodingHebrewLanguageModelData.swift のヘブライ語とキリル文字25言語の集計も同じ udhr2 に基づく。\n"
               "以下は配布元 inbox/cldr/LICENSE の全文です。\n\n")
-    args.notice.write_bytes(notice.encode("utf-8") + (args.cldr_dir / "LICENSE").read_bytes())
+    # NOTICE also contains independent third-party credits after the CLDR license.
+    # Preserve them when updating the repository or generating into a new output.
+    current = args.notice if args.notice.exists() else ROOT / "NOTICE"
+    suffix = current.read_bytes().partition(b"\nSPDX-License-Identifier: Unicode-3.0\n")[2]
+    args.notice.write_bytes(notice.encode("utf-8") + (args.cldr_dir / "LICENSE").read_bytes() + suffix)
     print(f"{len(counts)} 言語を生成（主/補助の範囲数）: " + ", ".join(counts))
     print(f"Swift 表: {args.output.stat().st_size:,} bytes（採点器接続済み {len(TASK_B_LANGUAGES)} 言語）")
 

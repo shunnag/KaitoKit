@@ -549,6 +549,9 @@ extension NameEncodingScorer {
     // ベトナム語の音節は頭子音・連続した母音核・末子音からなる。借用語全体を一音節とは扱わない。
     static let vietnameseOnsets: Set<String> = ["", "b", "c", "ch", "d", "đ", "g", "gh", "gi", "h", "k", "kh", "l", "m", "n", "ng", "ngh", "nh", "p", "ph", "q", "qu", "r", "s", "t", "th", "tr", "v", "x"]
     static let vietnameseCodas: Set<String> = ["", "c", "ch", "m", "n", "ng", "nh", "p", "t"]
+    // Standard Vietnamese spellings with a horned vowel, including uơ (thuở)
+    // and the offglides of ươ (người, rượu).
+    private static let hornedVowelNuclei: Set<String> = ["ơ", "ơi", "uơ", "ư", "ưa", "ưi", "ưu", "ươ", "ươi", "ươu"]
     static func isVietnameseSyllable(_ text: String) -> Bool {
         let plain = String(String.UnicodeScalarView(text.lowercased().decomposedStringWithCanonicalMapping.unicodeScalars.filter { !isVietnameseTone($0.value) }))
             .precomposedStringWithCanonicalMapping
@@ -559,9 +562,10 @@ extension NameEncodingScorer {
             var end = start
             while end < chars.count, chars[end].unicodeScalars.allSatisfy({ vietnameseVowels.contains($0.value) }) { end += 1 }
             guard end > start, end - start <= 3, vietnameseCodas.contains(String(chars.dropFirst(end))) else { continue }
-            let nucleus = Array(chars[start..<end])
-            // 短母音 ă は単独の母音核で、末子音を伴う。São → Săo はこの条件を満たさない。
-            if nucleus.contains("ă"), (nucleus.count != 1 || end == chars.count) { continue }
+            let nucleus = String(chars[start..<end])
+            // The short vowel ă takes a coda and may follow the medial o (hoặc).
+            if nucleus.contains("ă"), (nucleus != "ă" && nucleus != "oă" || end == chars.count) { continue }
+            if nucleus.contains("ơ") || nucleus.contains("ư"), !hornedVowelNuclei.contains(nucleus) { continue }
             return true
         }
         return false

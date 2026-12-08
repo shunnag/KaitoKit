@@ -23,4 +23,15 @@ final class NameEncodingWesternContextTests: XCTestCase {
         XCTAssertFalse(NameEncodingScorer.vietnameseEvidence("Ơ", minimumSyllableLength: 2))
         XCTAssertTrue(NameEncodingScorer.vietnameseEvidence("bơ", minimumSyllableLength: 2))
     }
+
+    func testVietnameseVowelNucleiDistinguishHornOrderAndMedialO() {
+        for word in ["hoặc", "ngoằn", "thuở", "mưa", "người", "rượu", "gửi", "ơi"] {
+            XCTAssertTrue(NameEncodingScorer.isVietnameseSyllable(word), word)
+        }
+        for word in ["Săo", "Ơa", "roư"] {
+            XCTAssertFalse(NameEncodingScorer.isVietnameseSyllable(word), word)
+            XCTAssertFalse(NameEncodingScorer.vietnameseEvidence(word, minimumSyllableLength: 2), word)
+        }
+    }
+
 }

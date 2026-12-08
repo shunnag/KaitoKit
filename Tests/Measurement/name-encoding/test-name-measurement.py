@@ -31,6 +31,19 @@ class MeasurementTests(unittest.TestCase):
         self.assertEqual(report['eligible'], 2)
         self.assertEqual(report['detectors']['kaito_ja']['accuracy'], 0.5)
 
+    def test_collision_lower_bound_uses_actual_unicode_gold_and_available_input(self):
+        rows = [
+            ("1", "he", "cp862", "8e80", "מא"), ("2", "ja", "cp932", "8E80", "死"),
+            ("3", "he", "cp862", "8E80", "מא"), ("4", "he", "example", "8e80", "XX"),
+        ]
+        self.assertEqual(measure.byte_gold_collisions(rows, {"4"}, False),
+                         {"groups": 1, "rows": 3, "minimum_incorrect": 1})
+        self.assertEqual(measure.byte_gold_collisions(rows, {"4"}, True),
+                         {"groups": 0, "rows": 0, "minimum_incorrect": 0})
+        self.assertEqual(measure.single_non_ascii_script("ABC_Москва"), "CYRILLIC")
+        self.assertIsNone(measure.single_non_ascii_script("דוד"))
+        self.assertIsNone(measure.single_non_ascii_script("Москваא"))
+
     def test_sampling_counts_include_repetition_and_respect_both_limits(self):
         self.assertEqual(measure.archive_sample_counts([b"a", b"a", b"b"]), (3, 2))
         self.assertEqual(measure.archive_sample_counts([b"a"] * 1000), (512, 1))

@@ -12,6 +12,8 @@ enum NameEncodingScorer {
         static let secondTierScore = 0.5
         // 小差の Han 候補は言語で一度だけ決め、その後日本語経路へ委ねる（Documentation/verification/2026-09-14-name-encoding-multilingual.md）。
         static let hanTieThreshold = 0.4
+        // Use alphabet membership only between similarly scored Cyrillic decodings.
+        static let cyrillicAlphabetTieThreshold = 0.4
         // 非 ASCII の証拠が増えるにつれて事前確率の重みを減らす（Documentation/verification/2026-09-14-name-encoding-multilingual.md）。
         static let priorWeight = 3.5
         static let languagePriorBonus = 1.0
@@ -777,8 +779,54 @@ enum NameEncodingScorer {
         bytes.contains { [0xD0, 0xDD, 0xDE, 0xF0, 0xFD, 0xFE].contains($0) }
     }
 
+    // Mac Cyrillic and Windows-1251 share many lowercase letters. Resolve a near tie
+    // when the explicit language's main CLDR alphabet distinguishes one letter.
+    private static func cyrillicAlphabetPreference(
+        _ ranked: [Result], language: String?, samples: () -> [[UInt8]]
+    ) -> Int? {
+        guard let top = ranked.first, let language,
+              ["ru", "uk", "be", "bg", "sr", "mk"].contains(language) else { return nil }
+        let topName = NameEncodingCandidates.all[top.candidateIndex].name
+        let otherName: String
+        switch topName {
+        case "x-mac-cyrillic": otherName = "windows-1251"
+        case "windows-1251": otherName = "x-mac-cyrillic"
+        default: return nil
+        }
+        guard let index = ranked.firstIndex(where: { NameEncodingCandidates.all[$0.candidateIndex].name == otherName }),
+              top.score - ranked[index].score < Tuning.cyrillicAlphabetTieThreshold,
+              let languageIndex = exemplarLanguages.firstIndex(of: language) else { return nil }
+        let mask = UInt64(1) << languageIndex
+        let previous = singleByteTraits[top.candidateIndex]
+        let preferred = singleByteTraits[ranked[index].candidateIndex]
+        var foundEvidence = false
+        for name in samples() {
+            guard name.count <= Tuning.scoringScalarLimit else { return nil }
+            var nativeLetters = 0
+            var differs = false
+            for byte in name where byte >= 128 {
+                let a = previous[Int(byte)]
+                let b = preferred[Int(byte)]
+                if a.scalar != b.scalar {
+                    guard !differs, a.letter, a.script == .cyrillic, a.mainMask & mask == 0,
+                          b.letter, b.script == .cyrillic, b.mainMask & mask != 0 else { return nil }
+                    differs = true
+                }
+                if b.letter {
+                    guard b.script == .cyrillic, b.mainMask & mask != 0 else { return nil }
+                    nativeLetters += 1
+                }
+            }
+            if differs {
+                guard nativeLetters >= 2 else { return nil }
+                foundEvidence = true
+            }
+        }
+        return foundEvidence ? index : nil
+    }
+
     static func ranked(_ results: [Result], likelyLanguage: String?, fromWindows: Bool = false,
-                       turkishIcelandicAmbiguity: Bool = false) -> [Result] {
+                       turkishIcelandicAmbiguity: Bool = false, cyrillicSamples: () -> [[UInt8]] = { [] }) -> [Result] {
         let lang = language(likelyLanguage)
         let eligible = results.filter { result in
             guard NameEncodingCandidates.all[result.candidateIndex].nameEncoding == .tcvn3,
@@ -822,6 +870,10 @@ enum NameEncodingScorer {
                     sorted.insert(chosen, at: 0)
                 }
             }
+        }
+        if let preferred = cyrillicAlphabetPreference(sorted, language: lang, samples: cyrillicSamples) {
+            let chosen = sorted.remove(at: preferred)
+            sorted.insert(chosen, at: 0)
         }
         if let top = sorted.first, top.hanOnly, let lang, ["ja", "zh", "zh-Hant"].contains(lang),
            let preferred = sorted.firstIndex(where: {

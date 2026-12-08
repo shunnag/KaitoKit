@@ -8,6 +8,12 @@
 
 | 記録 | 日付 | 主題 | 対応するコミット |
 | --- | --- | --- | --- |
+| [2026-12-08-sevenzip-random-access-smb.md](2026-12-08-sevenzip-random-access-smb.md) | 2026-12-08 | solid 7z の単項目読み取り、連続表示と中央移動の SMB 計測 | v0.25.0 |
+| [2026-12-08-signature-scan.md](2026-12-08-signature-scan.md) | 2026-12-08 | 署名探索の読み取り量と公開138書庫の展開照合 | v0.25.0 |
+| [2026-12-08-rar29-ppmd-tar.md](2026-12-08-rar29-ppmd-tar.md) | 2026-12-08 | RAR4・PPMd・LZ4の展開時間と出力の照合 | v0.25.0 |
+| [2026-12-08-archive-name-codecs.md](2026-12-08-archive-name-codecs.md) | 2026-12-08 | ペルシャ語・アイスランド語・ベトナム語の旧符号化 | v0.25.0 |
+| [2026-12-08-name-encoding-language-hints.md](2026-12-08-name-encoding-language-hints.md) | 2026-12-08 | 文字コード判定の言語・書庫構成別評価 | v0.25.0 |
+| [2026-12-08-hebrew-name-detection.md](2026-12-08-hebrew-name-detection.md) | 2026-12-08 | ヘブライ語の単語内の文字の並びと日付の評価 | v0.25.0 |
 | [2026-12-01-format-review.md](2026-12-01-format-review.md) | 2026-12-01 | PR #98 の新形式の review、Apple Archive・LZFSE・ASAR・framed Snappy の修正、2 形式の削除 | v0.24.0 |
 | [2026-11-05-codec-performance.md](2026-11-05-codec-performance.md) | 2026-11-05 | LZ4 小 block 集約、LArc・PPMd・RAR・LZX の最適化、0.22.1 の LZ4 早期終了・両機計測 | v0.22.0 / v0.22.1 |
 | [2026-11-03-decode-performance.md](2026-11-03-decode-performance.md) | 2026-11-03 | 全形式の再計測、RAR15・LZ4・Deflate64・CAB LZX の最適化、818 fixture・変異入力・他実装比較 | v0.21.0 |

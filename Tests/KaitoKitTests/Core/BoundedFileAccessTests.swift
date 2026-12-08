@@ -40,6 +40,42 @@ final class BoundedFileAccessTests: XCTestCase {
         readers.removeAll()
     }
 
+    func testEvictedSourceFollowsAFileThatMovedOnTheSameVolume() throws {
+        let root = try directory()
+        let original = root.appendingPathComponent("first.cbz")
+        let moved = root.appendingPathComponent("next.cbz")
+        try Data("page".utf8).write(to: original)
+        let source = try FileByteSource(url: original, accessPolicy: .bounded)
+        FileAccessPolicy.releaseIdleCachedHandles()
+        try FileManager.default.moveItem(at: original, to: moved)
+        XCTAssertEqual(try readByteRange(source: source, offset: 0, count: 4), Array("page".utf8))
+        FileAccessPolicy.releaseIdleCachedHandles()
+        try Data("longer".utf8).write(to: moved)
+        XCTAssertThrowsError(try readByteRange(source: source, offset: 0, count: 4)) {
+            XCTAssertEqual($0 as? KaitoError, .io(ESTALE))
+        }
+    }
+
+    func testRenamedSplitMemberStaysInsideTheAnchoredDirectory() throws {
+        let root = try directory()
+        let other = root.appendingPathComponent("other")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: false)
+        let first = root.appendingPathComponent("part1")
+        let second = root.appendingPathComponent("part2")
+        try Data([1]).write(to: first)
+        try Data([2]).write(to: second)
+        let opened = try FileByteSource.openAnchored(url: first, accessPolicy: .bounded)
+        let parent = try XCTUnwrap(opened.directory)
+        let source = try XCTUnwrap(parent.openRegularFile(named: "part2", label: "test"))
+        let renamed = root.appendingPathComponent("renamed")
+        FileAccessPolicy.releaseIdleCachedHandles()
+        try FileManager.default.moveItem(at: second, to: renamed)
+        XCTAssertEqual(try readByteRange(source: source, offset: 0, count: 1), [2])
+        FileAccessPolicy.releaseIdleCachedHandles()
+        try FileManager.default.moveItem(at: renamed, to: other.appendingPathComponent("renamed"))
+        XCTAssertThrowsError(try readByteRange(source: source, offset: 0, count: 1))
+    }
+
     func testEvictedSourceRejectsReplacementAndSameInodeChanges() throws {
         let root = try directory()
         for replaces in [false, true] {

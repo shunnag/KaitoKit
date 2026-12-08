@@ -101,17 +101,55 @@ public final class FileByteSource: ByteSource, VolumeLocalityHinting {
         self.length = length
     }
 
+    fileprivate enum MoveLookup: Sendable {
+        case file
+        case sibling(DirectoryAnchor)
+
+        func open(volume: fsid_t, inode: ino_t) throws -> Int32 {
+            var volume = volume
+            var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+            guard fsgetpath(&path, path.count, &volume, UInt64(inode)) > 0 else { throw KaitoError.io(errno) }
+            let flags = O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW
+            let descriptor: Int32
+            switch self {
+            case .file:
+                descriptor = Darwin.open(path, flags)
+            case .sibling(let parent):
+                // A discovered volume may only be reopened below the same
+                // anchored directory, even if the kernel found it elsewhere.
+                let leaf = path.withUnsafeBufferPointer { pointer in
+                    String(validatingCString: pointer.baseAddress!).map { URL(fileURLWithPath: $0).lastPathComponent }
+                }
+                guard let leaf, !leaf.isEmpty else { throw KaitoError.io(ENOENT) }
+                descriptor = try parent.withDescriptor {
+                    let fd = Darwin.openat($0, leaf, flags)
+                    guard fd >= 0 else { throw KaitoError.io(errno) }
+                    return fd
+                }
+            }
+            guard descriptor >= 0 else { throw KaitoError.io(errno) }
+            return descriptor
+        }
+    }
+
     /// 初回 FD の所有権を引き受け、再 open でも同じ実体・同じ内容属性を要求する。
     fileprivate static func makeHandle(
-        _ descriptor: Int32, policy: FileAccessPolicy,
+        _ descriptor: Int32, policy: FileAccessPolicy, moveLookup: MoveLookup? = nil,
         reopen: @escaping @Sendable () throws -> Int32
     ) throws -> InputFileDescriptor {
         if case .persistent = policy { return InputFileDescriptor(takingOwnershipOf: descriptor) }
         let identity: InputFileIdentity
         do { identity = try InputFileIdentity(descriptor: descriptor) }
         catch { Darwin.close(descriptor); throw error }
+        var volumeInfo = statfs()
+        let volume = moveLookup != nil && fstatfs(descriptor, &volumeInfo) == 0 ? volumeInfo.f_fsid : nil
         return try InputFileDescriptor(takingOwnershipOf: descriptor) {
-            let descriptor = try reopen()
+            let descriptor: Int32
+            do { descriptor = try reopen() }
+            catch KaitoError.io(ENOENT) {
+                guard let volume, let moveLookup else { throw KaitoError.io(ENOENT) }
+                descriptor = try moveLookup.open(volume: volume, inode: identity.inode)
+            }
             do { try identity.validate(descriptor) }
             catch { Darwin.close(descriptor); throw error }
             return descriptor
@@ -123,7 +161,7 @@ public final class FileByteSource: ByteSource, VolumeLocalityHinting {
         let standardized = url.standardizedFileURL
         let path = standardized.path
         let name = standardized.lastPathComponent
-        return try makeHandle(descriptor, policy: policy) {
+        return try makeHandle(descriptor, policy: policy, moveLookup: .file) {
             let descriptor: Int32
             if let directory {
                 descriptor = try directory.withDescriptor {
@@ -341,7 +379,7 @@ extension FileByteSource.DirectoryAnchor {
             throw KaitoError.malformed("file has a negative size")
         }
         let isOnNonLocalVolume = FileByteSource.nonLocalVolume(descriptor)
-        let handle = try FileByteSource.makeHandle(descriptor, policy: accessPolicy) { [self] in
+        let handle = try FileByteSource.makeHandle(descriptor, policy: accessPolicy, moveLookup: .sibling(self)) { [self] in
             let descriptor = try withDescriptor {
                 let descriptor = Darwin.openat($0, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
                 guard descriptor >= 0 else { throw KaitoError.io(errno) }

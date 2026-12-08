@@ -49,8 +49,13 @@ final class RARSolidCoordinator<State: RARSolidState> {
 
     /// Three machine words per slot live inside the reserved arena. A complete entry is
     /// indexed only after the inner stream has verified its length and checksums.
-    private struct HistoryEntry { var member = -1; var start: UInt64 = 0; var end: UInt64 = 0 }
+    private struct HistoryEntry {
+        var member = -1
+        var start: UInt64 = 0
+        var end: UInt64 = 0
+    }
     private static var slotCount: Int { 128 }
+    private let historyUsefulBytes: UInt64
     private let historyBudget: ParallelDecodeMemoryBudget?
     private var history: SolidOutputHistory?
     private var activeHistoryStart: UInt64?
@@ -69,6 +74,7 @@ final class RARSolidCoordinator<State: RARSolidState> {
         dictionarySize: UInt64,
         limits: ReadLimits,
         historyBudget: ParallelDecodeMemoryBudget? = nil,
+        publishedEntries: [ArchiveEntry] = [],
         factory: @escaping StreamFactory
     ) {
         self.formatLabel = formatLabel
@@ -80,6 +86,18 @@ final class RARSolidCoordinator<State: RARSolidState> {
         self.limits = limits
         self.factory = factory
         self.historyBudget = historyBudget
+        // A small group only claims the pages needed for its complete output. A missing size
+        // leaves the existing bounded maximum in force. No per-member offset table is built.
+        var useful: UInt64 = 0
+        let maximum = UInt64(SolidOutputHistory.maximumPerGroup)
+        if historyBudget != nil {
+            for index in entryIndices {
+                guard publishedEntries.indices.contains(index), let size = publishedEntries[index].uncompressedSize,
+                      size < maximum - useful else { useful = maximum; break }
+                useful += size
+            }
+        }
+        self.historyUsefulBytes = useful
     }
 
     deinit {
@@ -95,7 +113,7 @@ final class RARSolidCoordinator<State: RARSolidState> {
         generation = try Checked.add(generation, 1)
 
         if history == nil, let historyBudget {
-            history = SolidOutputHistory(budget: historyBudget, maximumSize: limits.maxInMemorySize,
+            history = SolidOutputHistory(budget: historyBudget, maximumSize: limits.maxInMemorySize, usefulBytes: historyUsefulBytes,
                 reservedPrefix: Self.slotCount * MemoryLayout<HistoryEntry>.stride)
             history?.allocation.initializeMemory(as: HistoryEntry.self, repeating: HistoryEntry(), count: Self.slotCount)
         }
@@ -188,7 +206,11 @@ final class RARSolidCoordinator<State: RARSolidState> {
     private func remember(_ buffer: UnsafeMutableRawBufferPointer, count: Int) {
         guard let history else { return }
         let start = history.range.upperBound
-        guard UInt64(count) <= UInt64.max - start else { self.history = nil; activeHistoryStart = nil; return }
+        guard UInt64(count) <= UInt64.max - start else {
+            self.history = nil
+            activeHistoryStart = nil
+            return
+        }
         history.append(UnsafeRawBufferPointer(rebasing: buffer[..<count]), at: start)
     }
 
@@ -225,7 +247,7 @@ final class RARSolidCoordinator<State: RARSolidState> {
         }
         // EntryStream receives exactly the allocated extent and validates its
         // returned count. It writes bytes before CRC/limit checks read them;
-        // scratch contents are never consumed here, so no zero fill is needed.
+        // only the successfully read prefix may be copied into the history arena.
         let scratch = UnsafeMutableRawBufferPointer(start: drainScratch!, count: drainCapacity)
         while activeStream.remaining != 0 {
             let count = try activeStream.read(into: scratch)

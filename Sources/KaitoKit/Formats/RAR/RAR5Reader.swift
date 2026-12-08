@@ -388,7 +388,8 @@ final class RAR5Reader: FormatReader {
                 entryIndices: groupIndices,
                 dictionarySize: dictionarySize,
                 limits: limits,
-                historyBudget: options.solidHistoryBudget != nil && password == nil && allowsSolidHistory ? options.solidHistoryBudget : nil
+                historyBudget: options.solidHistoryBudget != nil && password == nil && allowsSolidHistory ? options.solidHistoryBudget : nil,
+                publishedEntries: capturedEntries
             ) { index, state in
                 guard capturedEntries.indices.contains(index),
                       capturedRecords.indices.contains(index) else {

@@ -364,7 +364,7 @@ final class RAR4Reader: FormatReader {
                 entryIndices: groupIndices,
                 dictionarySize: dictionarySize,
                 limits: limits,
-                historyBudget: solidHistoryBudget
+                historyBudget: solidHistoryBudget, publishedEntries: capturedEntries
             ) { index, state in
                 guard capturedEntries.indices.contains(index),
                       capturedRecords.indices.contains(index) else {
@@ -445,7 +445,7 @@ final class RAR4Reader: FormatReader {
                 entryIndices: groupIndices,
                 dictionarySize: dictionarySize,
                 limits: limits,
-                historyBudget: solidHistoryBudget
+                historyBudget: solidHistoryBudget, publishedEntries: capturedEntries
             ) { index, state in
                 guard capturedEntries.indices.contains(index), capturedRecords.indices.contains(index) else {
                     throw KaitoError.malformed("RAR4 solid coordinator references an invalid entry")
@@ -507,7 +507,7 @@ final class RAR4Reader: FormatReader {
                 entryIndices: groupIndices,
                 dictionarySize: dictionarySize,
                 limits: limits,
-                historyBudget: solidHistoryBudget
+                historyBudget: solidHistoryBudget, publishedEntries: capturedEntries
             ) { index, state in
                 guard capturedEntries.indices.contains(index), capturedRecords.indices.contains(index) else {
                     throw KaitoError.malformed("RAR4 solid coordinator references an invalid entry")

@@ -81,6 +81,7 @@ final class SolidOutputHistoryTests: XCTestCase {
             let packed = source.bytesRead
             if history {
                 XCTAssertLessThan(budget.availableBytes, budget.capacity)
+                XCTAssertGreaterThan(budget.availableBytes, 0, "small groups only reserve their own working set")
                 let stale = try reader.stream(reader.entries[1])
                 let current = try reader.stream(reader.entries[2])
                 var scratch = [UInt8](repeating: 0, count: 32)

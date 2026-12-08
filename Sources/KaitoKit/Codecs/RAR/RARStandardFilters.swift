@@ -340,45 +340,96 @@ enum RARStandardFilters {
         let count = input.count
         let encoded = input.baseAddress!.assumingMemoryBound(to: UInt8.self)
         let decoded = output.baseAddress!.assumingMemoryBound(to: UInt8.self)
-        // For aligned widths >= 6 the predictor reads only earlier samples
-        // of this component, already written by this invocation. Other valid
-        // widths can read not-yet-written components or the current sample;
-        // preserve the original zero-initialized work-area behavior for them.
-        if width < 6 || width % 3 != 0 {
+        if width >= 6 {
+            decodeRGBPixels(input: encoded, output: decoded, count: count, width: width)
+        } else {
+            // Neighbor lookups at small widths can reach the current sample or
+            // an unwritten component. Keep the original zeroed, planar order.
             output.initializeMemory(as: UInt8.self, repeating: 0)
-        }
-        var encodedIndex = 0
-        for component in 0..<3 {
-            var predictor: UInt8 = 0
-            var upperIndex = component - width
-            var outputIndex = component
-            while outputIndex < count {
-                if upperIndex >= 0, upperIndex + 3 < count {
-                    let upper = decoded[upperIndex]
-                    let upperRight = decoded[upperIndex + 3]
-                    let verticalChange = abs(Int(upperRight) - Int(upper))
-                    let leftChange = abs(Int(predictor) - Int(upper))
-                    let diagonalChange = abs(
-                        Int(upperRight) + Int(predictor) - 2 * Int(upper)
-                    )
-                    if verticalChange > leftChange || verticalChange > diagonalChange {
-                        predictor = leftChange <= diagonalChange ? upperRight : upper
+            var inputIndex = 0
+            for component in 0..<3 {
+                var previous: UInt8 = 0
+                var index = component
+                while index < count {
+                    let upper = index - width
+                    if upper >= 0, upper + 3 < count {
+                        previous = rgbPrediction(previous, decoded[upper], decoded[upper + 3])
                     }
+                    previous &-= encoded[inputIndex]
+                    decoded[index] = previous
+                    inputIndex += 1
+                    index += 3
                 }
-                predictor &-= encoded[encodedIndex]
-                decoded[outputIndex] = predictor
-                encodedIndex += 1
-                outputIndex += 3
-                upperIndex += 3
             }
         }
-        precondition(encodedIndex == count)
 
         var red = positionR
         while red + 2 < count {
             decoded[red] &+= decoded[red + 1]
             decoded[red + 2] &+= decoded[red + 1]
             red += 3
+        }
+    }
+
+    // Select the closest neighbor to left + right - upper, with upper losing
+    // ties. Doubling the midpoints between the three neighbors gives these
+    // thresholds. Byte-valued inputs keep all signed intermediates in range.
+    @inline(__always)
+    private static func rgbPrediction(_ left: UInt8, _ upper: UInt8, _ right: UInt8) -> UInt8 {
+        let lower = min(left, right)
+        let higher = max(left, right)
+        let difference = Int(left) + Int(right) - 3 * Int(upper)
+        if difference >= -Int(lower) { return higher }
+        if difference <= -Int(higher) { return lower }
+        return upper
+    }
+
+    private static func decodeRGBPixels(
+        input: UnsafePointer<UInt8>, output: UnsafeMutablePointer<UInt8>, count: Int, width: Int
+    ) {
+        let pixels = count / 3
+        let tail = count % 3
+        let greenInput = input + pixels + (tail > 0 ? 1 : 0)
+        let blueInput = greenInput + pixels + (tail > 1 ? 1 : 0)
+        let componentOffset = width % 3
+        let firstNeighborPixel = width / 3
+
+        // At width >= 6 both references, when present, precede this pixel.
+        // In the original component-major transform, components below width%3
+        // refer to a not-yet-decoded plane: both neighbor values are zero,
+        // so their prediction is exactly the preceding component sample.
+        var red: UInt8 = 0, green: UInt8 = 0, blue: UInt8 = 0
+        for pixel in 0..<pixels {
+            let offset = pixel * 3
+            if pixel >= firstNeighborPixel {
+                let above = offset - width
+                if componentOffset == 0 {
+                    red = rgbPrediction(red, output[above], output[above + 3])
+                }
+                if componentOffset <= 1 {
+                    green = rgbPrediction(green, output[above + 1], output[above + 4])
+                }
+                blue = rgbPrediction(blue, output[above + 2], output[above + 5])
+            }
+            red &-= input[pixel]
+            green &-= greenInput[pixel]
+            blue &-= blueInput[pixel]
+            output[offset] = red
+            output[offset + 1] = green
+            output[offset + 2] = blue
+        }
+        if tail > 0 {
+            let offset = pixels * 3
+            if pixels >= firstNeighborPixel, componentOffset == 0 {
+                red = rgbPrediction(red, output[offset - width], output[offset - width + 3])
+            }
+            output[offset] = red &- input[pixels]
+            if tail > 1 {
+                if pixels >= firstNeighborPixel, componentOffset <= 1 {
+                    green = rgbPrediction(green, output[offset + 1 - width], output[offset + 4 - width])
+                }
+                output[offset + 1] = green &- greenInput[pixels]
+            }
         }
     }
 

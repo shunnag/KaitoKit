@@ -37,6 +37,37 @@ final class PPMdStateScanTests: XCTestCase {
         }
     }
 
+    func testVariantIMaskedFrequenciesAcrossEveryContextSize() {
+        for count in 1...256 {
+            // Exactly six bytes per state, an unaligned start and no readable tail.
+            let allocation = UnsafeMutablePointer<UInt8>.allocate(capacity: count * 6 + 1)
+            allocation.initialize(repeating: 0, count: count * 6 + 1)
+            defer {
+                allocation.deinitialize(count: count * 6 + 1)
+                allocation.deallocate()
+            }
+            let states = allocation + 1
+            for index in 0..<count {
+                states[index * 6] = UInt8(truncatingIfNeeded: index * 97 + 127)
+                states[index * 6 + 1] = UInt8(truncatingIfNeeded: index * 59 + 255)
+            }
+            // Both varying and constant epochs exercise all four table ranges.
+            for mask in [(0...255).map { UInt8($0 % 5) },
+                         [UInt8](repeating: 255, count: 256)] {
+                for epoch: UInt8 in [0, 3, 255] {
+                    mask.withUnsafeBufferPointer { buffer in
+                        let available = (0..<count).filter { mask[Int(states[$0 * 6])] != epoch }
+                        let expected = available.reduce(0) { $0 + Int(states[$1 * 6 + 1]) }
+                        let scan = PPMdStateScan.unmaskedForVariantI(
+                            in: states, count: count, mask: buffer.baseAddress!, escapeCount: epoch)
+                        XCTAssertEqual(scan.count, available.count)
+                        XCTAssertEqual(scan.frequency, expected)
+                    }
+                }
+            }
+        }
+    }
+
     func testEveryStateCountAndSymbolInAnExactUnalignedSpan() {
         for count in 1...256 {
             let capacity = count * 6 + 1

@@ -1,3 +1,7 @@
+対象ファイル: Sources/KaitoKit/Text/ThaiAnnotationPairs.swift
+生成元: Unicode CLDR 48 common/annotations/th.xml (https://github.com/unicode-org/cldr/blob/release-48/common/annotations/th.xml)
+Copyright © 1991–2025 Unicode, Inc. 隣接するタイ文字対の有無を集計。適用ライセンス: 下記 Unicode License v3。
+
 対象ファイル: Sources/KaitoKit/Text/LanguageExemplars.swift
 生成元: Unicode CLDR (https://github.com/unicode-org/cldr/tree/main/common/main)、取得日 2026-09-14
 主・補助文字集合を加工したデータ。適用ライセンス: Unicode License v3。

@@ -1,0 +1,30 @@
+import XCTest
+@testable import KaitoKit
+
+final class NameEncodingCyrillicAlphabetTests: XCTestCase {
+    private func bytes(_ name: String, codec: String) throws -> [UInt8] {
+        let encoding = try XCTUnwrap(NameEncodingCandidates.all.first { $0.name == codec }?.encoding)
+        return Array(try XCTUnwrap(name.data(using: encoding)))
+    }
+
+    func testSharedCyrillicLettersNeedTheSpecificWrittenLanguage() throws {
+        let ambiguous = try bytes("Плато", codec: "x-mac-cyrillic")
+        XCTAssertEqual(ambiguous, try bytes("Џлато", codec: "windows-1251"))
+        XCTAssertEqual(EncodingDetector.detect(bytes: ambiguous, policy: .automatic(likelyLanguage: "ru_RU")).string, "Плато")
+        XCTAssertEqual(EncodingDetector.detect(bytes: ambiguous, policy: .automatic(likelyLanguage: "sr")).string, "Џлато")
+        XCTAssertEqual(EncodingDetector.detect(bytes: ambiguous, policy: .automatic(likelyLanguage: nil)).string, "Џлато")
+        for codec in ["x-mac-cyrillic", "windows-1251"] {
+            let jazz = try bytes("Џез", codec: codec)
+            XCTAssertEqual(EncodingDetector.detect(bytes: jazz, policy: .automatic(likelyLanguage: "sr")).string, "Џез")
+        }
+    }
+
+    func testArchiveUsesAgreeingNamesAndRepeatedNames() throws {
+        let plateau = try bytes("Плато", codec: "x-mac-cyrillic")
+        let algiers = try bytes("Алжир", codec: "x-mac-cyrillic")
+        let mac = try XCTUnwrap(NameEncodingCandidates.all.first { $0.name == "x-mac-cyrillic" }?.encoding)
+        for names in [[plateau], [plateau, plateau, plateau], [plateau, algiers], [algiers, plateau]] {
+            XCTAssertEqual(EncodingDetector.detectArchiveEncoding(names: names, policy: .automatic(likelyLanguage: "ru")), mac)
+        }
+    }
+}

@@ -652,7 +652,8 @@ public enum EncodingDetector {
         let ranked = NameEncodingScorer.ranked(
             NameEncodingScorer.allScores(bytes, fromWindows: fromWindows),
             likelyLanguage: likelyLanguage, fromWindows: fromWindows,
-            turkishIcelandicAmbiguity: NameEncodingScorer.containsTurkishIcelandicAmbiguity(bytes)
+            turkishIcelandicAmbiguity: NameEncodingScorer.containsTurkishIcelandicAmbiguity(bytes),
+            cyrillicSamples: { [bytes] }
         )
         if let winner = ranked.first {
             let candidate = NameEncodingCandidates.all[winner.candidateIndex]
@@ -754,7 +755,8 @@ public enum EncodingDetector {
             return NameEncodingScorer.Result(candidateIndex: i, string: "", score: best / Double(max(1, evidenceCounts[i])), hanOnly: hanOnly[i], byteCount: evidenceCounts[i])
         }
         guard let winner = NameEncodingScorer.ranked(results, likelyLanguage: likelyLanguage, fromWindows: fromWindows,
-                                                   turkishIcelandicAmbiguity: turkishIcelandicAmbiguity).first else { return .foundation(.isoLatin1) }
+                                                   turkishIcelandicAmbiguity: turkishIcelandicAmbiguity,
+                                                   cyrillicSamples: { selected.keys.map { frequencies[$0].bytes } }).first else { return .foundation(.isoLatin1) }
         return candidates[winner.candidateIndex].nameEncoding
     }
 

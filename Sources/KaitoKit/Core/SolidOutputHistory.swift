@@ -3,6 +3,7 @@ import Darwin
 /// A rolling window of decoded bytes. The reader and its streams are serial; only the
 /// reservation is shared between readers. mmap releases resident pages on teardown.
 final class SolidOutputHistory {
+    static let maximumPerGroup = 4 << 20
     private static let processBudget = ParallelDecodeMemoryBudget(capacity: 16 << 20)
     private let processReservation: ParallelDecodeMemoryReservation
     private let reservation: ParallelDecodeMemoryReservation
@@ -11,11 +12,12 @@ final class SolidOutputHistory {
     let capacity: Int
     private(set) var range: Range<UInt64> = 0..<0
 
-    init?(budget: ParallelDecodeMemoryBudget?, maximumSize: UInt64, reservedPrefix: Int = 0) {
+    init?(budget: ParallelDecodeMemoryBudget?, maximumSize: UInt64, usefulBytes: UInt64 = .max, reservedPrefix: Int = 0) {
         guard let budget else { return nil }
         let page = Int(getpagesize())
-        let maximum = min(4 << 20, budget.capacity, Int(clamping: maximumSize))
-        let capacity = maximum / page * page
+        let maximum = min(Self.maximumPerGroup, budget.capacity, Int(clamping: maximumSize))
+        let useful = min(Int(clamping: usefulBytes), maximum) + reservedPrefix
+        let capacity = min(maximum / page, (useful + page - 1) / page) * page
         guard capacity > reservedPrefix,
               let processReservation = ParallelDecodeMemoryReservation(exactly: capacity, budget: Self.processBudget),
               let reservation = ParallelDecodeMemoryReservation(exactly: capacity, budget: budget),

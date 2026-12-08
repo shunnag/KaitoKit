@@ -287,7 +287,7 @@ final class SevenZipReader: FormatReader {
                 entryKDFBudget: entryKDFBudget
             )
             let history = solidHistoryBudget != nil && folderHasMultipleSubstreams && password == nil && allowsSolidHistory
-                ? SolidOutputHistory(budget: solidHistoryBudget, maximumSize: min(limits.maxInMemorySize, factory.finalSize)) : nil
+                ? SolidOutputHistory(budget: solidHistoryBudget, maximumSize: limits.maxInMemorySize, usefulBytes: factory.finalSize) : nil
             coordinator = SevenZipFolderCoordinator(factory: factory, history: history)
             if folderHasMultipleSubstreams {
                 coordinators[substream.folderIndex] = coordinator

@@ -127,7 +127,9 @@ final class SevenZipFolderCoordinator {
     }
 
     private func checkGeneration(_ expected: UInt64) throws {
-        guard expected == generation else { throw KaitoError.malformed("a newer 7z folder stream invalidated this stream") }
+        guard expected == generation else {
+            throw KaitoError.malformed("a newer 7z folder stream invalidated this stream")
+        }
     }
 
     private func restart() throws {
@@ -186,7 +188,11 @@ final class SevenZipFolderCoordinator {
                         checksum.update(UnsafeRawBufferPointer(rebasing: bytes[..<actual]))
                     }
                 }
-                if let history { scratch.withUnsafeBytes { history.append(UnsafeRawBufferPointer(rebasing: $0[..<actual]), at: position) } }
+                if let history {
+                    scratch.withUnsafeBytes { bytes in
+                        history.append(UnsafeRawBufferPointer(rebasing: bytes[..<actual]), at: position)
+                    }
+                }
                 position = try Checked.add(position, UInt64(actual))
             } catch {
                 history?.reset()

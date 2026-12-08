@@ -24,9 +24,23 @@ enum RAR5VolumeParser {
         // Recovery applies to the first volume only; a later volume that ends
         // early reports truncation.
         let recoverDamagedArchives = options.recoverDamagedArchives && volumeNumber == 0
+        let highLatency = options.resolvedInputLatency(for: source) == .high
         let window = HeaderWindowByteSource(base: source,
-            planner: HeaderReadPlanner(options.resolvedInputLatency(for: source) == .high ? .adaptive : .fixed(16 << 10)),
+            planner: HeaderReadPlanner(highLatency ? .adaptive : .fixed(16 << 10)),
             maximumReadSize: Int(min(options.limits.maxMetadataSize, UInt64(Int.max))))
+        if volumeNumber == 0 {
+            let signature = RAR5Reader.signature
+            guard source.length >= UInt64(signature.count) else { throw KaitoError.truncated }
+            // A short first read normally covers the main header as well. Let
+            // the parser check its CRC and volume number before an adaptive
+            // window can fetch the entire input of a small standalone volume.
+            let count = highLatency
+                ? max(signature.count, Int(min(512, source.length, options.limits.maxMetadataSize)))
+                : signature.count
+            let prefix = try readByteRange(source: source, offset: 0, count: count)
+            guard prefix.starts(with: signature) else { throw KaitoError.unsupportedFormat }
+            if count > signature.count { window.seed(offset: 0, bytes: prefix) }
+        }
         var state = RAR5VolumeParseState()
         var offset = UInt64(RAR5Reader.signature.count)
         var archiveEncryption: RAR5ArchiveEncryptionContext?

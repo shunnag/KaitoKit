@@ -71,12 +71,6 @@ final class RAR5Reader: FormatReader {
             memoryBudget: options.limits.resolvedParallelDecodeMemory()
         )
 
-        guard source.length >= UInt64(Self.signature.count) else {
-            throw KaitoError.truncated
-        }
-        let signature = try readByteRange(source: source, offset: 0, count: Self.signature.count)
-        guard signature == Self.signature else { throw KaitoError.unsupportedFormat }
-
         let parsed = try RAR5EntryPublisher.parse(
             source: source,
             sourceURL: sourceURL,

@@ -11,12 +11,16 @@ final class RAR5VolumeTests: XCTestCase {
         try RAR5TestSupport.makeGeneratedArchive(sourceDirectory: directory, paths: ["payload.bin"], archiveURL: first,
             options: ["-m0", "-qo-", "-v64k"])
         let second = directory.appendingPathComponent("parts.part2.rar")
-        let source = CallCountingByteSource(DataByteSource(try Data(contentsOf: second)))
+        let bytes = try Data(contentsOf: second)
         XCTAssertTrue(FileManager.default.fileExists(atPath: directory.appendingPathComponent("parts.part3.rar").path))
-        XCTAssertThrowsError(try RAR5Reader(source: source, options: ReaderOptions(), sourceURL: second)) {
-            XCTAssertEqual($0 as? KaitoError, .malformed("RAR5 volume number 1 does not match expected 0"))
+        for remote in [false, true] {
+            let source = CallCountingByteSource(DataByteSource(bytes), reportsNonLocalVolume: remote)
+            XCTAssertThrowsError(try RAR5Reader(source: source, options: ReaderOptions(), sourceURL: second)) {
+                XCTAssertEqual($0 as? KaitoError, .malformed("RAR5 volume number 1 does not match expected 0"))
+            }
+            XCTAssertLessThanOrEqual(source.readCount, 3)
+            XCTAssertLessThanOrEqual(source.readBytes, remote ? 512 : (16 << 10) + 8)
         }
-        XCTAssertLessThanOrEqual(source.readCount, 3)
     }
 
     func testNonzeroFirstVolumeNumberIsRejectedForDataAndArbitrarySource() throws {

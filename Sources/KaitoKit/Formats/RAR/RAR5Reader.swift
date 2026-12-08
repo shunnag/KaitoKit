@@ -27,7 +27,7 @@ final class RAR5Reader: FormatReader {
     private let quickOpenVerification: RAR5QuickOpenVerification
     private let solidGroupMembers: [Int: [Int]]
     private let solidGroupExcludedMembers: [Int: [Int]]
-    private let keyCache = RAR5KeyCache()
+    private let keyCache: RAR5KeyCache
     let entryKDFBudget: KDFWorkBudget
     // Independent members recycle decoder windows and tables through this pool.
     private let scratchPool: RAR5Decoder.ScratchPool
@@ -63,6 +63,7 @@ final class RAR5Reader: FormatReader {
         self.source = source
         self.sourceURL = sourceURL
         self.options = options
+        self.keyCache = RAR5KeyCache(scope: options.keyDerivationScope)
         self.entryKDFBudget = KDFWorkBudget(limit: options.limits.maxRAR5EntryKDFWork,
                                           subject: "RAR5 entry KDF work")
         self.password = options.password
@@ -125,6 +126,7 @@ final class RAR5Reader: FormatReader {
         self.source = source
         self.sourceURL = sourceURL
         self.options = options
+        self.keyCache = RAR5KeyCache(scope: options.keyDerivationScope)
         self.entryKDFBudget = KDFWorkBudget(limit: options.limits.maxRAR5EntryKDFWork,
                                           subject: "RAR5 entry KDF work")
         self.additionalVolumeBytes = additionalVolumeBytes

@@ -112,7 +112,7 @@ enum RAR5EntryPublisher {
         // derivations rather than charging harmless repeated envelopes.
         let headerKeyCache = RAR5KeyCache(
             capacity: max(1, options.limits.maxVolumeCount),
-            passwordSelection: passwordSelection
+            passwordSelection: passwordSelection, scope: options.keyDerivationScope
         )
         var headerKDFBudget = RAR5HeaderKDFWorkBudget(
             limit: options.limits.maxRAR5HeaderKDFWork

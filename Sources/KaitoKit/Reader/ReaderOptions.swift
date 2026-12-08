@@ -103,6 +103,10 @@ public struct ReaderOptions: Sendable {
     /// Resource limits applied while parsing and reading.
     public var limits: ReadLimits
 
+    /// Reuse a scope when opening multiple readers for the same book. Reopens
+    /// inherit it. Independent opens have no shared cache unless the host sets it.
+    public var keyDerivationScope: ArchiveKeyDerivationScope?
+
     /// An initial archive password.
     public var password: String?
 
@@ -232,6 +236,9 @@ public struct ReaderOptions: Sendable {
         }
         try requireUnchanged(expansionLimit, proposed.expansionLimit, "expansionLimit")
         try requireUnchanged(fileAccessPolicy, proposed.fileAccessPolicy, "fileAccessPolicy")
+        guard keyDerivationScope === proposed.keyDerivationScope else {
+            throw KaitoError.unsupportedMethod("reopen cannot change keyDerivationScope")
+        }
         try requireUnchanged(rar5QuickOpenPolicy, proposed.rar5QuickOpenPolicy, "rar5QuickOpenPolicy")
         try requireUnchanged(recordsSevenZipEditLayout, proposed.recordsSevenZipEditLayout, "recordsSevenZipEditLayout")
         try requireUnchanged(recordsTarEditLayout, proposed.recordsTarEditLayout, "recordsTarEditLayout")

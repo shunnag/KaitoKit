@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Recognizes LHA member headers at offset zero or after a bounded executable
@@ -104,19 +105,22 @@ enum LHASignatureScanner {
         let maximumStart = min(Int(maximumSFXSize), bytes.count - 21)
         guard maximumStart >= 1 else { return [] }
 
-        var matches: [Match] = []
-        matches.reserveCapacity(1)
-        for index in 1...maximumStart where bytes[index + 2] == 0x2D {
-            guard isFamilyMethod(bytes, at: index),
-                  isAuthenticatedSFXHeader(bytes, at: index) else {
-                continue
+        return bytes.withUnsafeBytes { buffer in
+            guard let base = buffer.baseAddress else { return [] }
+            var matches: [Match] = []
+            let lastMarker = maximumStart + 2
+            var cursor = 3
+            while cursor <= lastMarker,
+                  let marker = memchr(base.advanced(by: cursor), 0x2D, lastMarker - cursor + 1) {
+                let offset = base.distance(to: marker) - 2
+                cursor = offset + 3
+                if isFamilyMethod(bytes, at: offset), isAuthenticatedSFXHeader(bytes, at: offset) {
+                    matches.append(Match(offset: UInt64(offset)))
+                    if matches.count == maximumSFXCandidates { break }
+                }
             }
-            matches.append(Match(offset: UInt64(index)))
-            if matches.count == maximumSFXCandidates {
-                break
-            }
+            return matches
         }
-        return matches
     }
 
     private static func isFamilyMethod(_ bytes: [UInt8], at index: Int) -> Bool {

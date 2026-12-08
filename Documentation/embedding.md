@@ -26,8 +26,16 @@ StuffIt X は約4 KiBの一導出が目安です。padding・verifier も数え�
 仕事量が残予算と等しい場合は受理し、超えた場合だけ拒否します。
 超過時はそれぞれ `limitExceeded("7z entry KDF work")` / `limitExceeded("StuffIt X KDF work")`。
 RAR5 entry の予算は下記「RAR5 の KDF とサイズ不明 entry」のとおり独立です。いずれの予算も別の password を設定すると全額戻ります。同じ password の再設定・`stream()` の繰返し・読取失敗では戻りません。
-`reopen()` / `open()` も全額の独立した予算を持ちます。複数 password を自動試行する host は自分で試行回数を縛る責務があり、
+既定では `reopen()` / `open()` も全額の独立した予算を持ちます。複数 password を自動試行する host は自分で試行回数を縛る責務があり、
 全体の露出は試行回数 × reader 数に比例します。7z の鍵 cache は最大 64 件の FIFO です。
+
+同じ本に主読取・先読み・スプール用の reader を持つ場合は、原本を開く前に
+`options.keyDerivationScope = ArchiveKeyDerivationScope(limits: options.limits)` を設定します。
+`reopen()` は自動的に同じ scope を継承します。新規に `open()` する場合も同じ scope を渡します。
+7z と RAR5 のヘッダ・項目で完了した鍵導出を、本の存続中に形式ごとに累積します。上限には各形式の
+entry 用の設定値を使用します。パスワードの変更や読取係の作り直しでこの累積値は戻りません。
+同一パスワード・salt・反復数の結果はメモリ内の FIFO に保持し、同時要求でも導出は1回です。
+独立した本を開くときは新しい scope を作ります。
 
 XZ / bzip2 は単独 stream と圧縮 tar の staging で自動並列復号します。
 `ReaderOptions.decodeThreads` は既定 `nil`。active logical CPU 数と物理メモリの GiB 数（最低 1）の
@@ -357,7 +365,7 @@ entry の導出は別の `ReadLimits.maxRAR5EntryKDFWork` で reader と passwor
 通常・solid の各経路で cache miss の直前に `2^count + 32` を課金し、cache hit は無料です。
 FIFO cache は最大16鍵で、退去後の再導出も課金します。超過は `limitExceeded("RAR5 entry KDF work")` です。
 別の UTF-8 byte 列の password を設定したときだけ全額戻り、同じ password の再設定・読取失敗では戻りません。
-`reopen()` / `open()` は独立した満額の予算を持ち、複数 password の試行回数は host が縛ります。
+既定では `reopen()` / `open()` は独立した満額の予算を持ち、複数 password の試行回数は host が縛ります。
 導出は4,096 HMAC ごとに取消しを検査し、`CancellationError` で中断した導出だけを返金します。
 
 RAR5 のサイズ不明 entry は `uncompressedSize == nil` のまま、復号器の終端まで逐次
@@ -381,7 +389,7 @@ streaming します。`read(_:)` も宣言サイズを仮定せず、設定さ�
 > immediately before a cache miss. Cache hits are free; the FIFO cache holds sixteen keys and
 > eviction followed by derivation is charged again. Exhaustion throws `limitExceeded("RAR5 entry KDF work")`.
 > A different UTF-8 password replenishes the budget; the same password and failed reads do not.
-> `reopen()` / `open()` start with full independent budgets; hosts must bound password attempts.
+> By default, each reader has an independent budget. Hosts can also share one book scope across opens.
 > Cancellation is checked every 4,096 HMACs; only derivations stopped by `CancellationError` are refunded.
 >
 > A RAR5 entry of unknown size keeps `uncompressedSize == nil` and is streamed incrementally to the

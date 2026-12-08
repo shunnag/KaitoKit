@@ -193,11 +193,14 @@ final class RAR5PasswordSelection {
 
 final class RAR5KeyCache {
     let passwordSelection: RAR5PasswordSelection
+    private let scope: ArchiveKeyDerivationScope?
     private let capacity: Int
     private var values: [RAR5KeyCacheKey: RAR5DerivedKeys] = [:]
     private var insertionOrder: [RAR5KeyCacheKey] = []
 
-    init(capacity: Int = 16, passwordSelection: RAR5PasswordSelection = RAR5PasswordSelection()) {
+    init(capacity: Int = 16, passwordSelection: RAR5PasswordSelection = RAR5PasswordSelection(),
+         scope: ArchiveKeyDerivationScope? = nil) {
+        self.scope = scope
         self.capacity = max(1, capacity)
         self.passwordSelection = passwordSelection
     }
@@ -251,18 +254,17 @@ final class RAR5KeyCache {
             count: count
         )
         if let cached = values[cacheKey] { return cached }
-        try charge(passwordUTF8)
-        let derived: RAR5DerivedKeys
-        do {
-            derived = try RAR5KeyDerivation.derive(
-                passwordUTF8: cacheKey.passwordUTF8,
-                salt: salt,
-                count: count
-            )
-        } catch is CancellationError {
-            refund((UInt64(1) << UInt64(count)) + 32)
-            throw CancellationError()
+        let work = (UInt64(1) << UInt64(count)) + 32
+        func derive() throws -> RAR5DerivedKeys {
+            try charge(passwordUTF8)
+            do { return try RAR5KeyDerivation.derive(passwordUTF8: cacheKey.passwordUTF8, salt: salt, count: count) }
+            catch is CancellationError {
+                refund(work)
+                throw CancellationError()
+            }
         }
+        if let scope { return try scope.rar5.value(for: cacheKey, work: work, derive: derive) }
+        let derived = try derive()
         insert(derived, for: cacheKey)
         return derived
     }

@@ -76,7 +76,7 @@ final class SevenZipReader: FormatReader {
 
         let editRecorder = options.recordsSevenZipEditLayout ? SevenZipEditRecorder() : nil
         editRecorder?.state.baseOffset = baseOffset
-        let keyCache = SevenZipAESKeyCache()
+        let keyCache = SevenZipAESKeyCache(scope: options.keyDerivationScope)
         let packedStreamVerifier = SevenZipPackedStreamVerifier(source: source)
         let metadataBudget = SevenZipMetadataBudget(
             limit: options.limits.maxTotalMetadataSize
@@ -141,7 +141,7 @@ final class SevenZipReader: FormatReader {
         self.packedRanges = packedRanges
         self.records = records
         self.editState = editState
-        self.keyCache = SevenZipAESKeyCache()
+        self.keyCache = SevenZipAESKeyCache(scope: options.keyDerivationScope)
         self.packedStreamVerifier = SevenZipPackedStreamVerifier(source: source)
         self.password = options.password
     }

@@ -50,6 +50,9 @@ final class SevenZipAESKeyCache {
     @TaskLocal static var didDeriveKey: (@Sendable () -> Void)?
     // reader 内で最大 64 鍵。FIFO で追い出し、再導出は予算に再び課金する。
     static let capacity = 64
+    private let scope: ArchiveKeyDerivationScope?
+
+    init(scope: ArchiveKeyDerivationScope? = nil) { self.scope = scope }
     private var values: [SevenZipAESKeyCacheKey: Data] = [:]
     private var insertionOrder: [SevenZipAESKeyCacheKey] = []
 
@@ -70,13 +73,16 @@ final class SevenZipAESKeyCache {
         // 予算で拒んだ仕事を導出 loop へ進ませない。
         let rounds = properties.cyclesPower == 0x3F
             ? 0 : try Checked.shiftLeft(1, by: UInt64(properties.cyclesPower))
-        try chargeKDFWork(rounds)
-        let derived: Data
-        do { derived = try Self.derive(cacheKey) }
-        catch is CancellationError {
-            refundKDFWork(rounds)
-            throw CancellationError()
+        func derive() throws -> Data {
+            try chargeKDFWork(rounds)
+            do { return try Self.derive(cacheKey) }
+            catch is CancellationError {
+                refundKDFWork(rounds)
+                throw CancellationError()
+            }
         }
+        if let scope { return try scope.sevenZip.value(for: cacheKey, work: rounds, derive: derive) }
+        let derived = try derive()
         if insertionOrder.count == Self.capacity {
             values.removeValue(forKey: insertionOrder.removeFirst())
         }

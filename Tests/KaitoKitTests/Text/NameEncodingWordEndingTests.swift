@@ -16,6 +16,15 @@ final class NameEncodingWordEndingTests: XCTestCase {
         try verifyUnhinted("Thanksgiving (ταινία)", codec: "windows-1253")
     }
 
+    func testGershayimAndLegacyDoubleQuotePrecedeTheLastHebrewLetter() throws {
+        try verifyUnhinted("תשפ״ד", codec: "windows-1255")
+        try verifyUnhinted("תשפ\"ד.jpg", codec: "cp862")
+        try verifyUnhinted("Греция", codec: "iso-8859-5")
+        let plain = NameEncodingScorer.orthography("תה\"ד", language: "he")
+        let quoted = NameEncodingScorer.orthography("\"תהד\"", language: "he")
+        XCTAssertGreaterThan(plain.positive, quoted.positive)
+    }
+
     func testSimplifiedTownshipEndingWithExtension() throws {
         try verifyUnhinted("西巩驿镇.jpg", codec: "gb18030")
     }

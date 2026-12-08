@@ -292,6 +292,7 @@ extension NameEncodingScorer {
         }
 
         var plainHebrewPlural = false
+        var hebrewInitialism = false
         var base = Script.other
         var cyrillicCount = 0
         var hardSigns = 0
@@ -315,6 +316,15 @@ extension NameEncodingScorer {
                    base == .hebrew || (nextIndex + 1 < properties.count && properties[nextIndex + 1].script == .hebrew) {
                     result.positive += 3
                     result.score += 3
+                }
+                // Gershayim precedes the last letter of a Hebrew initialism or numeral.
+                // Legacy names may use a plain quotation mark at the same position.
+                if value == 0x05F4 || value == 0x22, i >= 2, i + 1 < properties.count,
+                   properties[i - 2].letter, properties[i - 2].script == .hebrew,
+                   properties[i - 1].letter, properties[i - 1].script == .hebrew,
+                   properties[i + 1].letter, properties[i + 1].script == .hebrew,
+                   (i + 2 < properties.count ? !properties[i + 2].letter : i + 2 < Tuning.scoringScalarLimit) {
+                    hebrewInitialism = true
                 }
                 if (value == 0x5D9 || value == 0x5D5), i > 0, base == .hebrew, properties[i - 1].scalar != value,
                    next?.scalar == value, nextIndex + 1 < properties.count, properties[nextIndex + 1].letter,
@@ -391,6 +401,12 @@ extension NameEncodingScorer {
             }
             if p.letter { base = p.script }
             else if !p.mark { base = .other }
+        }
+        if hebrewInitialism, properties.allSatisfy({
+            $0.scalar < 128 || (0x05D0...0x05EA).contains($0.scalar) || $0.scalar == 0x05F4
+        }) {
+            result.score += 3
+            result.positive += 3
         }
         if plainHebrewPlural, properties.allSatisfy({ $0.scalar < 128 || $0.script == .hebrew && $0.letter }) {
             result.score += 1

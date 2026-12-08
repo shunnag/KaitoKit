@@ -787,13 +787,17 @@ enum NameEncodingScorer {
         bytes.contains { [0xD0, 0xDD, 0xDE, 0xF0, 0xFD, 0xFE].contains($0) }
     }
 
+    private static let cyrillicExemplarMasks = Dictionary(uniqueKeysWithValues:
+        ["ru", "uk", "be", "bg", "sr", "mk"].map { ($0, UInt64(1) << exemplarLanguages.firstIndex(of: $0)!) }
+    )
+    private static let allCyrillicExemplars = cyrillicExemplarMasks.values.reduce(0, |)
+
     // Mac Cyrillic and Windows-1251 share many lowercase letters. Resolve a near tie
-    // when the explicit language's main CLDR alphabet distinguishes one letter.
+    // when the main CLDR alphabets of the supported languages distinguish one letter.
     private static func cyrillicAlphabetPreference(
         _ ranked: [Result], language: String?, samples: () -> [[UInt8]]
     ) -> Int? {
-        guard let top = ranked.first, let language,
-              ["ru", "uk", "be", "bg", "sr", "mk"].contains(language) else { return nil }
+        guard let top = ranked.first else { return nil }
         let topName = NameEncodingCandidates.all[top.candidateIndex].name
         let otherName: String
         switch topName {
@@ -802,9 +806,10 @@ enum NameEncodingScorer {
         default: return nil
         }
         guard let index = ranked.firstIndex(where: { NameEncodingCandidates.all[$0.candidateIndex].name == otherName }),
-              top.score - ranked[index].score < Tuning.cyrillicAlphabetTieThreshold,
-              let languageIndex = exemplarLanguages.firstIndex(of: language) else { return nil }
-        let mask = UInt64(1) << languageIndex
+              top.score - ranked[index].score < Tuning.cyrillicAlphabetTieThreshold else { return nil }
+        let hintedAlphabet = language.flatMap { cyrillicExemplarMasks[$0] }
+        let mask = hintedAlphabet ?? allCyrillicExemplars
+        var commonAlphabet = mask
         let previous = singleByteTraits[top.candidateIndex]
         let preferred = singleByteTraits[ranked[index].candidateIndex]
         var foundEvidence = false
@@ -812,21 +817,27 @@ enum NameEncodingScorer {
             guard name.count <= Tuning.scoringScalarLimit else { return nil }
             var nativeLetters = 0
             var differs = false
+            var previousAlphabets = mask
             for byte in name where byte >= 128 {
                 let a = previous[Int(byte)]
                 let b = preferred[Int(byte)]
                 if a.scalar != b.scalar {
-                    guard !differs, a.letter, a.script == .cyrillic, a.mainMask & mask == 0,
-                          b.letter, b.script == .cyrillic, b.mainMask & mask != 0 else { return nil }
+                    guard !differs, a.letter, a.script == .cyrillic, b.letter, b.script == .cyrillic,
+                          hintedAlphabet == nil || a.mainMask & mask == 0 else { return nil }
                     differs = true
                 }
                 if b.letter {
-                    guard b.script == .cyrillic, b.mainMask & mask != 0 else { return nil }
+                    guard b.script == .cyrillic else { return nil }
+                    previousAlphabets &= a.mainMask
+                    commonAlphabet &= b.mainMask
+                    guard commonAlphabet != 0 else { return nil }
                     nativeLetters += 1
                 }
             }
             if differs {
-                guard nativeLetters >= 2 else { return nil }
+                // Without a Cyrillic-language hint, prefer a coherent alphabet only if none of the six
+                // can explain the competing spelling of this complete name.
+                guard nativeLetters >= 2, previousAlphabets == 0 else { return nil }
                 foundEvidence = true
             }
         }

@@ -57,6 +57,14 @@ curl -fsSL https://raw.githubusercontent.com/unicode-org/cldr/release-48/common/
 python3 "$tools/make-region-name-corpus.py" --kind units --cldr inbox/cldr --zh-subdivisions "$scratch/zh-subdivisions.xml" --out-dir "$scratch/units"
 ```
 
+## キリル言語を指定できない場合
+
+`a061ae5` の後、Mac Cyrillic と Windows-1251 の近接候補について、非 ASCII の各字を説明できる標準字母の共通部分を比較した。6言語のどの字母でも元の読みの1つの名前を完全に説明できず、もう一方の全標本を同じ言語の字母で説明できる場合だけ、順位を変える。例えば `гадзіны` にはベラルーシ語の読みが成立する一方、`гадзґны` の `ґ` と `ы` をともに主字母に持つ言語は6言語にない。`Плато` と `Џлато` はこの条件では区別できない。
+
+無ヒントの開発単名でウクライナ語1・ベラルーシ語1件が新たに正答となった。日本語固定、中国語固定でも同じ2件。38言語のCLDR地域名は同数で、単位・中国語行政区画の試料ではベラルーシ語30件が新規正答となった。これらの単名で正答から誤答に変わった例は0件。6言語以外のキリル文字を使う固有名では、この標準字母の範囲外のため誤る可能性がある。
+
+開発分割の無ヒントの誤答で同じ入力に別の正解が実在したのは短名でヘブライ語34/401、ロシア語57/528、簡体字7/312。このうち実際の出力が別の標本の正解に一致したのは各2・13・0件だった。`a061ae5` の長名の未解決分（ヘブライ語111・簡体字131・ロシア語126件）には、その分割内で同じ入力の別の正解は確認されていない。短名と同じ衝突の説明だけで長名の未達を説明することはできない。
+
 ## 再現
 
 両版の release ビルドの `kaito` への絶対パスを `KAITO_BEFORE`、`KAITO_AFTER` に指定する。記事名の取得元と分割方法は生成器と既存の測定手順を参照する。[測定手順](../../Tests/Measurement/name-encoding/README.md)
@@ -74,3 +82,11 @@ done
 ```
 
 `report.json` の `totals`、`single_by_length`、`archive_by_encoding_k` から同じ条件の分子・分母を合算できる。`single_script_competition` は4字以上の誤答の文字種、`single_byte_gold_collisions` は重複入力についての誤答数の下限を示す。
+
+比較に用いた生成ファイルの SHA-256 を示す。
+
+| 試料 | names.tsv | archives.tsv |
+|---|---|---|
+| 記事開発 | `efc420ff42e8a8782afb656968a8c43c6e11b131332e5bdf13751832b1950755` | `5b6b977602cba5f073087622f87cbfdf89efc4cfbb28ece74cdcb740b55d6c65` |
+| CLDR 地域 | `4f53e863ad2df043b8baf32f4f6133559433e008bf3f4e575657d85954c6e751` | `506607d5281cf69300e3108c76a22089909cf462b38ac723e18a28face67fa76` |
+| CLDR 単位・行政区画 | `b540416093cf8bb00af7657ad820126602965dec88e1fe802ba16524fc5759c5` | `ad9217720691fc2a0c8f67421f7e7db121678fc1fb34a618711706ecadaba59f` |

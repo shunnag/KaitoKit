@@ -19,6 +19,20 @@ final class NameEncodingCyrillicAlphabetTests: XCTestCase {
         }
     }
 
+    func testCoherentAlphabetCanResolveASharedScriptWithoutACyrillicHint() throws {
+        let name = "тры гадзіны.jpg"
+        let data = try bytes(name, codec: "x-mac-cyrillic")
+        let mac = try XCTUnwrap(NameEncodingCandidates.all.first { $0.name == "x-mac-cyrillic" }?.encoding)
+        for hint: String? in [nil, "ja", "zh"] {
+            let policy = EncodingPolicy.automatic(likelyLanguage: hint)
+            XCTAssertEqual(EncodingDetector.detect(bytes: data, policy: policy).string, name)
+            XCTAssertEqual(EncodingDetector.detectArchiveEncoding(names: [data], policy: policy), mac)
+        }
+        let ukrainian = "ґанок"
+        let windows = try bytes(ukrainian, codec: "windows-1251")
+        XCTAssertEqual(EncodingDetector.detect(bytes: windows, policy: .automatic(likelyLanguage: nil)).string, ukrainian)
+    }
+
     func testArchiveUsesAgreeingNamesAndRepeatedNames() throws {
         let plateau = try bytes("Плато", codec: "x-mac-cyrillic")
         let algiers = try bytes("Алжир", codec: "x-mac-cyrillic")

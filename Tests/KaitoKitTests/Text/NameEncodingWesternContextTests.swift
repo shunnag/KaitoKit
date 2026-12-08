@@ -6,11 +6,14 @@ final class NameEncodingWesternContextTests: XCTestCase {
         func score(_ s: String, _ i: Int) -> Double? {
             NameEncodingScorer.symbolScore(s.unicodeScalars.map { NameEncodingScorer.traits($0.value) }, at: i)
         }
-        XCTAssertEqual(score("c½ur", 1), -1)
+        XCTAssertEqual(score("c½ur", 1), -4)
         XCTAssertEqual(score("1½ litres", 1), 0)
         XCTAssertEqual(score("½ tasse", 0), 0)
-        XCTAssertEqual(score("¦ab", 0), -1)
+        XCTAssertEqual(score("¦ab", 0), -4)
         XCTAssertEqual(score("¦ ab", 0), 0)
+        XCTAssertEqual(score("A¦12", 1), 0)
+        XCTAssertEqual(score("3½m", 1), 0)
+        XCTAssertEqual(score("¦", 0), 0)
     }
 
     func testVietnameseHornAndBreveInSyllableContext() {

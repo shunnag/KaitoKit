@@ -703,16 +703,16 @@ enum NameEncodingScorer {
         let right = offset + 1 < properties.count ? properties[offset + 1] : nil
         let beside = left?.letter == true || right?.letter == true
         let between = left?.letter == true && right?.letter == true
-        // ¼ ½ ¾ は数量。Latin 小文字の間に数字のない分数が入る綴りは弱い反証とする。
+        // ¼ ½ ¾ は数量。Latin 小文字の間に数字のない分数が入る綴りは反証とする。
         if p.category == .otherNumber {
             return left?.script == .latin && left?.lower == true
-                && right?.script == .latin && right?.lower == true ? -1 : 0
+                && right?.script == .latin && right?.lower == true ? -4 : 0
         }
         // Broken bar is a separator. A lexical initial directly adjoining two lowercase letters
         // competes with ISO-8859-15 Š; spaced separators and isolated symbols remain usable.
         if p.scalar == 0xA6, left?.letter != true, right?.script == .latin, right?.lower == true,
            offset + 2 < properties.count, properties[offset + 2].script == .latin, properties[offset + 2].lower {
-            return -1
+            return -4
         }
         // 括弧は両側が字母の位置だけを減点し、通常の括弧付き副題は許す。
         if between, p.category == .openPunctuation || p.category == .closePunctuation { return -2 }

@@ -18,7 +18,16 @@ final class SevenZipFolderCoordinator {
     private var checksumCoversWholeFolder = true
     private var independentlySkippedPrefix = false
 
-    init(factory: SevenZipFolderDecoderFactory) {
+    private var history: SolidOutputHistory?
+
+    func invalidateHistory() {
+        guard history != nil else { return }
+        generation &+= 1
+        history = nil
+    }
+
+    init(factory: SevenZipFolderDecoderFactory, history: SolidOutputHistory? = nil) {
+        self.history = history
         self.factory = factory
         verifiesFolderCRC = factory.folder.digest.value != nil
     }
@@ -29,6 +38,11 @@ final class SevenZipFolderCoordinator {
         let end = try Checked.add(offset, length)
         guard end <= factory.finalSize else {
             throw KaitoError.malformed("7z substream exceeds its folder")
+        }
+        if let history, history.contains(offset..<end), end < factory.finalSize || completionVerified {
+            generation = try Checked.add(generation, 1)
+            let expected = generation
+            return history.stream(offset..<end) { try self.checkGeneration(expected) }
         }
         // 次の順方向要求まで走査を遅らせ、初回ページの応答時間を保つ。
         // 成功時は既存の並列経路で先頭から CRC と filter state を作り直す。
@@ -86,9 +100,7 @@ final class SevenZipFolderCoordinator {
         endsFolder: Bool,
         into buffer: UnsafeMutableRawBufferPointer
     ) throws -> Int {
-        guard expectedGeneration == generation else {
-            throw KaitoError.malformed("a newer 7z folder stream invalidated this stream")
-        }
+        try checkGeneration(expectedGeneration)
         guard remaining > 0, !buffer.isEmpty else {
             if remaining == 0, endsFolder { try verifyCompletion() }
             return 0
@@ -99,6 +111,7 @@ final class SevenZipFolderCoordinator {
             let destination = UnsafeMutableRawBufferPointer(rebasing: buffer[..<requested])
             let actual = try decoder.read(into: destination)
             guard actual > 0, actual <= requested else { throw KaitoError.truncated }
+            history?.append(UnsafeRawBufferPointer(rebasing: destination[..<actual]), at: position)
             position = try Checked.add(position, UInt64(actual))
             remaining = try Checked.sub(remaining, UInt64(actual))
             if verifiesFolderCRC {
@@ -107,9 +120,14 @@ final class SevenZipFolderCoordinator {
             if remaining == 0, endsFolder { try verifyCompletion() }
             return actual
         } catch {
+            history?.reset()
             self.decoder = nil
             throw factory.translateEncryptedError(error)
         }
+    }
+
+    private func checkGeneration(_ expected: UInt64) throws {
+        guard expected == generation else { throw KaitoError.malformed("a newer 7z folder stream invalidated this stream") }
     }
 
     private func restart() throws {
@@ -121,6 +139,7 @@ final class SevenZipFolderCoordinator {
             checksumCoversWholeFolder = true
             independentlySkippedPrefix = false
         } catch {
+            history?.reset()
             self.decoder = nil
             throw factory.translateEncryptedError(error)
         }
@@ -143,6 +162,7 @@ final class SevenZipFolderCoordinator {
             }
             try restart()
         } catch {
+            history?.reset()
             self.decoder = nil
             throw factory.translateEncryptedError(error)
         }
@@ -166,8 +186,10 @@ final class SevenZipFolderCoordinator {
                         checksum.update(UnsafeRawBufferPointer(rebasing: bytes[..<actual]))
                     }
                 }
+                if let history { scratch.withUnsafeBytes { history.append(UnsafeRawBufferPointer(rebasing: $0[..<actual]), at: position) } }
                 position = try Checked.add(position, UInt64(actual))
             } catch {
+                history?.reset()
                 self.decoder = nil
                 throw factory.translateEncryptedError(error)
             }
@@ -200,6 +222,7 @@ final class SevenZipFolderCoordinator {
             }
             completionVerified = true
         } catch {
+            history?.reset()
             self.decoder = nil
             throw factory.translateEncryptedError(error)
         }

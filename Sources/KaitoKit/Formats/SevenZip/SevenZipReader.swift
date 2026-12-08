@@ -20,6 +20,9 @@ final class SevenZipReader: FormatReader {
     let entries: [ArchiveEntry]
     let nameCodec: ArchiveNameEncoding? = nil
 
+    private let openedWithCredentials: Bool
+    private lazy var allowsSolidHistory = !openedWithCredentials && !entries.contains(where: \.isEncrypted)
+    private let solidHistoryBudget: ParallelDecodeMemoryBudget?
     private let source: any ByteSource
     private let limits: ReadLimits
     let avoidsHeaderScans: Bool
@@ -122,13 +125,17 @@ final class SevenZipReader: FormatReader {
         self.records = built.records
         self.keyCache = keyCache
         self.packedStreamVerifier = packedStreamVerifier
+        self.openedWithCredentials = decoder.password != nil
+        self.solidHistoryBudget = options.solidHistoryBudget
         self.password = decoder.password
         self.editState = editRecorder?.state
     }
 
     private init(source: any ByteSource, options: ReaderOptions, entries: [ArchiveEntry],
                  streams: SevenZipStreamsInfo?, packedRanges: [[Int: SevenZipPackRange]], records: [Record],
-                 editState: SevenZipEditState?) {
+                 editState: SevenZipEditState?, openedWithCredentials: Bool) {
+        self.openedWithCredentials = openedWithCredentials
+        self.solidHistoryBudget = options.solidHistoryBudget
         self.source = source
         self.limits = options.limits
         self.entryKDFBudget = KDFWorkBudget(limit: options.limits.maxSevenZipEntryKDFWork,
@@ -155,7 +162,7 @@ final class SevenZipReader: FormatReader {
         // folder coordinator、reset index、検証済み pack の記録、導出済みの鍵
         // （header の復号に使った鍵を含む）は reader の境界を越えて共有しない。
         SevenZipReader(source: source, options: options, entries: entries,
-                       streams: streams, packedRanges: packedRanges, records: records, editState: editState)
+                       streams: streams, packedRanges: packedRanges, records: records, editState: editState, openedWithCredentials: openedWithCredentials)
     }
 
     func editingSnapshot() -> SevenZipEditingSnapshot? {
@@ -181,6 +188,7 @@ final class SevenZipReader: FormatReader {
         self.password = password
         keyCache.removeAll()
         entryKDFBudget.reset()
+        for coordinator in coordinators.values { coordinator.invalidateHistory() }
         coordinators.removeAll(keepingCapacity: false)
         // 暗号化 folder の index と unit は旧 key の復号位置・入力を保持している。
         resetIndexCaches = resetIndexCaches.filter { index, _ in
@@ -278,7 +286,9 @@ final class SevenZipReader: FormatReader {
                 avoidsHeaderScans: avoidsHeaderScans,
                 entryKDFBudget: entryKDFBudget
             )
-            coordinator = SevenZipFolderCoordinator(factory: factory)
+            let history = solidHistoryBudget != nil && folderHasMultipleSubstreams && password == nil && allowsSolidHistory
+                ? SolidOutputHistory(budget: solidHistoryBudget, maximumSize: min(limits.maxInMemorySize, factory.finalSize)) : nil
+            coordinator = SevenZipFolderCoordinator(factory: factory, history: history)
             if folderHasMultipleSubstreams {
                 coordinators[substream.folderIndex] = coordinator
             }

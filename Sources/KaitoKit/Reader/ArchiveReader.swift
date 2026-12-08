@@ -334,7 +334,7 @@ public final class ArchiveReader {
     /// Makes an independent reader with different execution options, sharing parsed state
     /// wherever ``reopen()`` does.
     ///
-    /// Only `decodeThreads`, `decodePowerPolicy`, `inputLatency`, and
+    /// Only `decodeThreads`, `decodePowerPolicy`, `inputLatency`, `solidHistoryBudget`, and
     /// `limits.parallelDecodeMemory` may differ from the original opening options.
     /// Automatic thread counts and input latency are resolved again for the returned
     /// reader. Formats supporting parsed-state sharing retain their entry list and

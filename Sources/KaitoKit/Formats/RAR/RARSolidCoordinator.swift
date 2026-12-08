@@ -47,6 +47,14 @@ final class RARSolidCoordinator<State: RARSolidState> {
     private let limits: ReadLimits
     private let factory: StreamFactory
 
+    /// Three machine words per slot live inside the reserved arena. A complete entry is
+    /// indexed only after the inner stream has verified its length and checksums.
+    private struct HistoryEntry { var member = -1; var start: UInt64 = 0; var end: UInt64 = 0 }
+    private static var slotCount: Int { 128 }
+    private let historyBudget: ParallelDecodeMemoryBudget?
+    private var history: SolidOutputHistory?
+    private var activeHistoryStart: UInt64?
+
     private let drainCapacity = 256 * 1_024
     private var drainScratch: UnsafeMutableRawPointer?
     private var state: State?
@@ -60,6 +68,7 @@ final class RARSolidCoordinator<State: RARSolidState> {
         entryIndices: [Int],
         dictionarySize: UInt64,
         limits: ReadLimits,
+        historyBudget: ParallelDecodeMemoryBudget? = nil,
         factory: @escaping StreamFactory
     ) {
         self.formatLabel = formatLabel
@@ -70,6 +79,7 @@ final class RARSolidCoordinator<State: RARSolidState> {
         self.dictionarySize = dictionarySize
         self.limits = limits
         self.factory = factory
+        self.historyBudget = historyBudget
     }
 
     deinit {
@@ -84,6 +94,18 @@ final class RARSolidCoordinator<State: RARSolidState> {
         }
         generation = try Checked.add(generation, 1)
 
+        if history == nil, let historyBudget {
+            history = SolidOutputHistory(budget: historyBudget, maximumSize: limits.maxInMemorySize,
+                reservedPrefix: Self.slotCount * MemoryLayout<HistoryEntry>.stride)
+            history?.allocation.initializeMemory(as: HistoryEntry.self, repeating: HistoryEntry(), count: Self.slotCount)
+        }
+        if let history {
+            let slot = history.allocation.assumingMemoryBound(to: HistoryEntry.self)[requestedPosition % Self.slotCount]
+            if slot.member == requestedPosition, history.contains(slot.start..<slot.end) {
+                let expected = generation
+                return history.stream(slot.start..<slot.end) { try self.checkGeneration(expected) }
+            }
+        }
         do {
             if state == nil || requestedPosition < nextPosition
                 || activePosition.map({ requestedPosition <= $0 }) == true {
@@ -125,11 +147,7 @@ final class RARSolidCoordinator<State: RARSolidState> {
         finished: inout Bool,
         into buffer: UnsafeMutableRawBufferPointer
     ) throws -> Int {
-        guard expectedGeneration == generation else {
-            throw KaitoError.malformed(
-                "a newer \(formatLabel) solid stream invalidated this stream"
-            )
-        }
+        try checkGeneration(expectedGeneration)
         guard !finished, !buffer.isEmpty else { return 0 }
         guard let activePosition,
               entryIndices[activePosition] == entryIndex,
@@ -141,6 +159,7 @@ final class RARSolidCoordinator<State: RARSolidState> {
 
         do {
             let actual = try activeStream.read(into: buffer)
+            remember(buffer, count: actual)
             if let current = remaining {
                 remaining = try Checked.sub(current, UInt64(actual))
             }
@@ -156,6 +175,21 @@ final class RARSolidCoordinator<State: RARSolidState> {
             abandonState()
             throw error
         }
+    }
+
+    private func checkGeneration(_ expectedGeneration: UInt64) throws {
+        guard expectedGeneration == generation else {
+            throw KaitoError.malformed(
+                "a newer \(formatLabel) solid stream invalidated this stream"
+            )
+        }
+    }
+
+    private func remember(_ buffer: UnsafeMutableRawBufferPointer, count: Int) {
+        guard let history else { return }
+        let start = history.range.upperBound
+        guard UInt64(count) <= UInt64.max - start else { self.history = nil; activeHistoryStart = nil; return }
+        history.append(UnsafeRawBufferPointer(rebasing: buffer[..<count]), at: start)
     }
 
     private func restart() throws {
@@ -178,6 +212,7 @@ final class RARSolidCoordinator<State: RARSolidState> {
         let position = nextPosition
         activeStream = try factory(entryIndices[position], state)
         activePosition = position
+        activeHistoryStart = history?.range.upperBound
     }
 
     private func drainActiveStream() throws {
@@ -194,6 +229,7 @@ final class RARSolidCoordinator<State: RARSolidState> {
         let scratch = UnsafeMutableRawBufferPointer(start: drainScratch!, count: drainCapacity)
         while activeStream.remaining != 0 {
             let count = try activeStream.read(into: scratch)
+            remember(scratch, count: count)
             guard count > 0 || activeStream.remaining == 0 else {
                 throw KaitoError.truncated
             }
@@ -203,6 +239,10 @@ final class RARSolidCoordinator<State: RARSolidState> {
 
     private func completeActiveStream(preserveState: Bool) {
         guard let position = activePosition else { return }
+        if let history, let activeHistoryStart, history.contains(activeHistoryStart..<history.range.upperBound) {
+            history.allocation.assumingMemoryBound(to: HistoryEntry.self)[position % Self.slotCount] =
+                HistoryEntry(member: position, start: activeHistoryStart, end: history.range.upperBound)
+        }
         nextPosition = position + 1
         activePosition = nil
         activeStream = nil
@@ -230,6 +270,7 @@ final class RARSolidCoordinator<State: RARSolidState> {
     }
 
     private func abandonState() {
+        history = nil
         state = nil
         nextPosition = 0
         activePosition = nil

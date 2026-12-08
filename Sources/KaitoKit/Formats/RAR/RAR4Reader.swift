@@ -32,6 +32,8 @@ final class RAR4Reader: FormatReader {
     private let source: any ByteSource
     private let sourceURL: URL?
     private let options: ReaderOptions
+    private let openedWithCredentials: Bool
+    private lazy var allowsSolidHistory = !openedWithCredentials && !entries.contains(where: \.isEncrypted)
     private let records: [RAR4EntryRecord]
     private let solidGroupMembers: [Int: [Int]]
     private let firstEncryptedSolidMembers: [Int: Int]
@@ -107,6 +109,7 @@ final class RAR4Reader: FormatReader {
         self.solidGroupMembers = groups
         self.firstEncryptedSolidMembers = Self.indexPasswordProbes(groups, records: parsed.records)
         self.nameCodec = parsed.nameCodec
+        self.openedWithCredentials = parsed.resolvedPassword != nil
         self.password = parsed.resolvedPassword
     }
 
@@ -115,6 +118,7 @@ final class RAR4Reader: FormatReader {
         sourceURL: URL?,
         options: ReaderOptions,
         additionalVolumeBytes: UInt64,
+        openedWithCredentials: Bool,
         entries: [ArchiveEntry],
         records: [RAR4EntryRecord],
         nameCodec: ArchiveNameEncoding?,
@@ -127,6 +131,7 @@ final class RAR4Reader: FormatReader {
         self.source = source
         self.sourceURL = sourceURL
         self.options = options
+        self.openedWithCredentials = openedWithCredentials
         self.additionalVolumeBytes = additionalVolumeBytes
         self.entries = entries
         self.records = records
@@ -143,6 +148,7 @@ final class RAR4Reader: FormatReader {
             sourceURL: sourceURL,
             options: options,
             additionalVolumeBytes: additionalVolumeBytes,
+            openedWithCredentials: openedWithCredentials,
             entries: entries,
             records: records,
             nameCodec: nameCodec,
@@ -276,6 +282,20 @@ final class RAR4Reader: FormatReader {
         )
     }
 
+    private func selectSolidGroup(_ group: Int) {
+        if let activeSolidGroup, activeSolidGroup != group {
+            solidCoordinators[activeSolidGroup]?.invalidateAndRelease()
+            solid15Coordinators[activeSolidGroup]?.invalidateAndRelease()
+            solid20Coordinators[activeSolidGroup]?.invalidateAndRelease()
+        }
+        activeSolidGroup = group
+    }
+
+    private var solidHistoryBudget: ParallelDecodeMemoryBudget? {
+        guard let budget = options.solidHistoryBudget, password == nil, allowsSolidHistory else { return nil }
+        return budget
+    }
+
     private func streamSolidEntry(
         _ entry: ArchiveEntry,
         group: Int,
@@ -289,11 +309,7 @@ final class RAR4Reader: FormatReader {
                 return try streamSolid20Entry(entry, group: group, limits: limits)
             }
         }
-        if let activeSolidGroup, activeSolidGroup != group {
-            solidCoordinators[activeSolidGroup]?.invalidateAndRelease()
-            solid15Coordinators[activeSolidGroup]?.invalidateAndRelease()
-        }
-        activeSolidGroup = group
+        selectSolidGroup(group)
 
         let coordinator: RARSolidCoordinator<RAR29Decoder.SolidState>
         if let existing = solidCoordinators[group] {
@@ -347,7 +363,8 @@ final class RAR4Reader: FormatReader {
                 formatLabel: "RAR4",
                 entryIndices: groupIndices,
                 dictionarySize: dictionarySize,
-                limits: limits
+                limits: limits,
+                historyBudget: solidHistoryBudget
             ) { index, state in
                 guard capturedEntries.indices.contains(index),
                       capturedRecords.indices.contains(index) else {
@@ -389,12 +406,7 @@ final class RAR4Reader: FormatReader {
         group: Int,
         limits: ReadLimits
     ) throws -> EntryStream {
-        if let activeSolidGroup, activeSolidGroup != group {
-            solidCoordinators[activeSolidGroup]?.invalidateAndRelease()
-            solid20Coordinators[activeSolidGroup]?.invalidateAndRelease()
-            solid15Coordinators[activeSolidGroup]?.invalidateAndRelease()
-        }
-        activeSolidGroup = group
+        selectSolidGroup(group)
 
         let coordinator: RARSolidCoordinator<RAR15Decoder.SolidState>
         if let existing = solid15Coordinators[group] {
@@ -432,7 +444,8 @@ final class RAR4Reader: FormatReader {
                 formatLabel: "RAR4",
                 entryIndices: groupIndices,
                 dictionarySize: dictionarySize,
-                limits: limits
+                limits: limits,
+                historyBudget: solidHistoryBudget
             ) { index, state in
                 guard capturedEntries.indices.contains(index), capturedRecords.indices.contains(index) else {
                     throw KaitoError.malformed("RAR4 solid coordinator references an invalid entry")
@@ -458,12 +471,7 @@ final class RAR4Reader: FormatReader {
         group: Int,
         limits: ReadLimits
     ) throws -> EntryStream {
-        if let activeSolidGroup, activeSolidGroup != group {
-            solidCoordinators[activeSolidGroup]?.invalidateAndRelease()
-            solid20Coordinators[activeSolidGroup]?.invalidateAndRelease()
-            solid15Coordinators[activeSolidGroup]?.invalidateAndRelease()
-        }
-        activeSolidGroup = group
+        selectSolidGroup(group)
 
         let coordinator: RARSolidCoordinator<RAR20Decoder.SolidState>
         if let existing = solid20Coordinators[group] {
@@ -498,7 +506,8 @@ final class RAR4Reader: FormatReader {
                 formatLabel: "RAR4",
                 entryIndices: groupIndices,
                 dictionarySize: dictionarySize,
-                limits: limits
+                limits: limits,
+                historyBudget: solidHistoryBudget
             ) { index, state in
                 guard capturedEntries.indices.contains(index), capturedRecords.indices.contains(index) else {
                     throw KaitoError.malformed("RAR4 solid coordinator references an invalid entry")
@@ -605,7 +614,8 @@ final class RAR4Reader: FormatReader {
         for unixScalars in [false, true] {
             let probe = RAR4Reader(
                 source: source, sourceURL: sourceURL, options: options,
-                additionalVolumeBytes: additionalVolumeBytes, entries: entries, records: records, nameCodec: nameCodec,
+                additionalVolumeBytes: additionalVolumeBytes, openedWithCredentials: true,
+                entries: entries, records: records, nameCodec: nameCodec,
                 keyCache: keyCache, unixScalars: unixScalars
             )
             probe.password = password

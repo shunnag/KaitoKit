@@ -23,6 +23,8 @@ final class RAR5Reader: FormatReader {
     private let source: any ByteSource
     private let sourceURL: URL?
     private let options: ReaderOptions
+    private let openedWithCredentials: Bool
+    private lazy var allowsSolidHistory = !openedWithCredentials && !entries.contains(where: \.isEncrypted)
     private let records: [RAR5EntryRecord]
     private let quickOpenVerification: RAR5QuickOpenVerification
     private let solidGroupMembers: [Int: [Int]]
@@ -93,6 +95,7 @@ final class RAR5Reader: FormatReader {
         let groups = Self.indexSolidGroups(parsed.entries)
         self.solidGroupMembers = groups
         self.solidGroupExcludedMembers = Self.indexSolidGroupExclusions(groups, records: parsed.records)
+        self.openedWithCredentials = parsed.password != nil
         self.password = parsed.password
     }
 
@@ -106,6 +109,7 @@ final class RAR5Reader: FormatReader {
             sourceURL: sourceURL,
             options: options,
             additionalVolumeBytes: additionalVolumeBytes,
+            openedWithCredentials: openedWithCredentials,
             entries: entries,
             records: records,
             quickOpenVerification: quickOpenVerification
@@ -119,6 +123,7 @@ final class RAR5Reader: FormatReader {
         sourceURL: URL?,
         options: ReaderOptions,
         additionalVolumeBytes: UInt64,
+        openedWithCredentials: Bool,
         entries: [ArchiveEntry],
         records: [RAR5EntryRecord],
         quickOpenVerification: RAR5QuickOpenVerification
@@ -129,6 +134,7 @@ final class RAR5Reader: FormatReader {
         self.keyCache = RAR5KeyCache(scope: options.keyDerivationScope)
         self.entryKDFBudget = KDFWorkBudget(limit: options.limits.maxRAR5EntryKDFWork,
                                           subject: "RAR5 entry KDF work")
+        self.openedWithCredentials = openedWithCredentials
         self.additionalVolumeBytes = additionalVolumeBytes
         self.entries = entries
         self.records = records
@@ -381,7 +387,8 @@ final class RAR5Reader: FormatReader {
                 formatLabel: "RAR5",
                 entryIndices: groupIndices,
                 dictionarySize: dictionarySize,
-                limits: limits
+                limits: limits,
+                historyBudget: options.solidHistoryBudget != nil && password == nil && allowsSolidHistory ? options.solidHistoryBudget : nil
             ) { index, state in
                 guard capturedEntries.indices.contains(index),
                       capturedRecords.indices.contains(index) else {

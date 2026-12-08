@@ -5,6 +5,13 @@
 
 ## 組み込みの注意
 
+表示順が書庫順と異なる場合や逆方向に読む場合は、`ReaderOptions.solidHistoryBudget` に複数の reader で共有する
+`ParallelDecodeMemoryBudget` を渡すと、7z・RAR4・RAR5 の非暗号 solid 群で最近復号した範囲を再利用します。
+既定は無効です。1 群あたり最大 4 MiB、プロセス全体で合計 16 MiB までをメモリに保持し、共有予算や
+`maxInMemorySize` がそれより小さければそちらに従います。予算を確保できない場合は従来の再展開を使います。
+ストリームを閉じて reader を解放すると予算が戻ります。暗号化した親から取り出した子書庫には、呼び出し側でも
+このオプションを渡さないでください。独立した decoder 辞書・並列展開の予算は従来どおりです。
+
 `ArchiveReader` と `EntryStream` は thread-safe ではありません。一つの instance の操作は actor や
 serial queue で直列化し、並列展開には `reopen()` で作った独立 reader を使ってください。同じ
 `solidGroup >= 0` の entry は同じ worker へ割り当て、`solidGroup == -1` は entry 単位で並列化できます。

@@ -275,9 +275,9 @@ source file の拡張子を除いた名前を entry 名にします。
 | 中国語（簡体字） | GB18030（GBK / GB2312 を包含） |
 | 中国語（繁体字） | CP950、Big5-HKSCS（CP950 で復号不能の場合） |
 | 韓国語 | CP949（EUC-KR を包含） |
-| タイ語 / ベトナム語 | CP874・MacThai / CP1258 |
+| タイ語 / ベトナム語 | CP874・MacThai / CP1258、VISCII、TCVN3 |
 | uk / ru / bg / sr / mk / be | CP1251、KOI8-U/R、CP866、ISO-8859-5、MacCyrillic、CP855、MacUkrainian |
-| es / pt / fr / de / it / en / da / nb / sv / fi / is / nl | CP1252、ISO-8859-15、MacRoman、CP850、CP865、MacIcelandic、ISO-8859-10、CP437 |
+| es / pt / fr / de / it / en / da / nb / sv / fi / is / nl | CP1252、ISO-8859-15、MacRoman、CP850、CP865、CP861、MacIcelandic、ISO-8859-10、CP437 |
 | pl / cs / hu / ro / hr / sl / sk / sr-Latn | CP1250、ISO-8859-2、MacCE、ISO-8859-16、MacRomanian、CP852、MacCroatian |
 | ギリシア語 | CP1253、ISO-8859-7、CP737、CP869、MacGreek |
 | トルコ語 | CP1254、ISO-8859-9、CP857、MacTurkish |
@@ -285,8 +285,8 @@ source file の拡張子を除いた名前を entry 名にします。
 | アラビア語 / ペルシア語 | CP1256、ISO-8859-6、CP864、MacArabic、MacFarsi |
 | リトアニア語 / ラトビア語 / エストニア語 | CP1257、ISO-8859-4、ISO-8859-13、CP775 |
 
-ISO-2022-JP、VISCII、TCVN3 は自動判定の対象外です。CP861 は CF の表が CP775 と同一のため候補に含めません。
-CP1256 の欠落8文字は判定用の表にだけ補っており、ペルシア語の ک などは、正しい encoding を選べても既存の CF 復号で復元できず、名前全体が fallback 表記になる場合があります。MacArabic / MacFarsi の CF が挿入する方向制御は採点から除きますが、reader の出力には残ります。
+CP861・VISCII・TCVN3・Windows-1256 の名前は KaitoKit の対応表で復号します。TCVN3 を明示する場合は ReaderOptions の encodingPolicy に .tcvn3 を渡します。ArchiveReader.nameCodec と EncodingDetector.detect の nameEncoding は、Foundation に識別子のない TCVN3 も表します。Foundation 用の nameEncoding（reader）と encoding（単名判定）はこの場合 nil です。ISO-2022-JP は自動判定の対象外です。
+ペルシア語の ک を含む Windows-1256 の8文字も、実際の書庫名に反映されます。MacArabic / MacFarsi の CF が挿入する方向制御は採点から除きますが、reader の出力には残ります。
 既定の `likelyLanguage: "ja"` では、単独の韓国語・中国語の短名（8音節未満）が日本語に解決されることがあります。他アプリは対象の言語に合わせた `likelyLanguage` を渡してください。
 
 54 legacy候補・CLDRの40集合（測定39言語と補助の英語）を使用します（Unicode License v3、[NOTICE](../NOTICE)）。漢字だけの短名、文字配置が重なる欧州系 code page、他の文字体系への交差復号には曖昧性・規則不足が残ります。候補に含まれることは正解率の保証ではありません。CP864 と生成codecのないMac系候補には統計評価の不足もあります。4方式の測定値、旧49群との比較、精度の残差、テスト結果と性能の測定値は[Task C-Bの検証記録](verification/2026-09-14-name-encoding-languages.md)を参照してください。
@@ -303,6 +303,10 @@ staging は chunk ごとに task の cancellation を確認します。
 > of ZIP, RAR4, LHA, tar and gzip FNAME, preferring any Unicode name the format declares. When a
 > single-file format carries no FNAME, the entry name is the source file name with its extension
 > removed.
+>
+> Set `ReaderOptions.encodingPolicy` to `.tcvn3` to select VN3 explicitly.
+> `ArchiveReader.nameCodec` and `EncodingDetector.detect` expose a typed codec for
+> VN3. Its Foundation identifier is nil.
 >
 > The expansion of a compressed tar is held in memory when it is at or below
 > `ReadLimits.inMemorySingleFileLimit`, and otherwise in an immediately unlinked temporary file

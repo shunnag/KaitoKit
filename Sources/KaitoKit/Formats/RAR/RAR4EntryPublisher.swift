@@ -288,7 +288,7 @@ enum RAR4EntryPublisher {
             limits.maxMetadataSize,
             UInt64(Int.max)
         ))
-        let archiveEncoding = EncodingDetector.detectArchiveEncoding(
+        let archiveEncoding = EncodingDetector.detectArchiveNameEncoding(
             names: undecoratedNames,
             policy: policy,
             fromWindows: true,
@@ -379,7 +379,7 @@ enum RAR4EntryPublisher {
         return RAR4ParsedArchive(
             entries: entries,
             records: records,
-            nameEncoding: archiveEncoding,
+            nameCodec: archiveEncoding,
             resolvedPassword: resolvedPassword
         )
     }

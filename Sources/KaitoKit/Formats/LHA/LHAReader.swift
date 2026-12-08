@@ -4,7 +4,7 @@ import Foundation
 final class LHAReader: FormatReader {
     let format: ArchiveFormat = ArchiveFormat.lha
     let entries: [ArchiveEntry]
-    let nameEncoding: String.Encoding?
+    let nameCodec: ArchiveNameEncoding?
 
     private let source: any ByteSource
     private let records: [LHAEntryRecord]
@@ -27,7 +27,7 @@ final class LHAReader: FormatReader {
         )
         self.source = source
         self.entries = parsed.entries
-        self.nameEncoding = parsed.nameEncoding
+        self.nameCodec = parsed.nameCodec
         self.records = parsed.records
         self.firstHeaderOffset = parsed.firstHeaderOffset
         self.terminator = parsed.terminator
@@ -35,12 +35,12 @@ final class LHAReader: FormatReader {
     }
 
     private init(source: any ByteSource, entries: [ArchiveEntry],
-                 nameEncoding: String.Encoding?, records: [LHAEntryRecord],
+                 nameCodec: ArchiveNameEncoding?, records: [LHAEntryRecord],
                  firstHeaderOffset: UInt64, terminator: LHAArchiveTerminator?,
                  unpublishedMembers: [LHAUnpublishedMember]) {
         self.source = source
         self.entries = entries
-        self.nameEncoding = nameEncoding
+        self.nameCodec = nameCodec
         self.records = records
         self.firstHeaderOffset = firstHeaderOffset
         self.terminator = terminator
@@ -48,7 +48,7 @@ final class LHAReader: FormatReader {
     }
 
     func reopened(options: ReaderOptions) -> sending (any FormatReader)? {
-        LHAReader(source: source, entries: entries, nameEncoding: nameEncoding, records: records,
+        LHAReader(source: source, entries: entries, nameCodec: nameCodec, records: records,
                   firstHeaderOffset: firstHeaderOffset, terminator: terminator,
                   unpublishedMembers: unpublishedMembers)
     }

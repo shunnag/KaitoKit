@@ -5,7 +5,7 @@ import Foundation
 final class CabReader: FormatReader {
     let format: ArchiveFormat = .cab
     let entries: [ArchiveEntry]
-    let nameEncoding: String.Encoding?
+    let nameCodec: ArchiveNameEncoding?
     private let source: any ByteSource
     private let folders: [CabFolder]
     private let files: [CabFile]
@@ -129,7 +129,7 @@ final class CabReader: FormatReader {
                 methodDescription: "cab (\(method))", formatSpecific: specific))
         }
         self.entries = entries; self.folders = folders; self.files = files
-        self.blocks = blocks; self.folderSizes = folderSizes; nameEncoding = names.archiveEncoding
+        self.blocks = blocks; self.folderSizes = folderSizes; nameCodec = names.archiveEncoding
         hasNextCabinet = header.flags & 2 != 0
     }
 

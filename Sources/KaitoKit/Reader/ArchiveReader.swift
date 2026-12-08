@@ -46,8 +46,11 @@ public final class ArchiveReader {
     /// With automatic detection this is `nil` when every name was declared by
     /// the format or was valid UTF-8 without guessing. A fixed policy is
     /// reported whenever it applies to an undeclared name.
-    public var nameEncoding: String.Encoding? {
-        reader.nameEncoding
+    public var nameEncoding: String.Encoding? { nameCodec?.foundationEncoding }
+
+    /// The selected archive filename codec, including TCVN3.
+    public var nameCodec: ArchiveNameEncoding? {
+        reader.nameCodec
     }
 
     /// The password used for subsequent encrypted-entry operations.

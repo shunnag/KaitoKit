@@ -2,7 +2,7 @@
 // キリルの排他的な専用字。score の走査が LetterRuleState に一 scalar ずつ加え、語の境界の finish が減点を確定する。
 extension NameEncodingScorer {
     static let southSlavicLetters = Set("ђјљњћџѓќѕЂЈЉЊЋЏЃЌЅ".unicodeScalars.map(\.value))
-    static let eastSlavicLetters = Set("ёыэюяїєґьЁЫЭЮЯЇЄҐЬ".unicodeScalars.map(\.value))
+    static let eastSlavicLetters = Set("ёыэюяїєґьйъщіўЁЫЭЮЯЇЄҐЬЙЪЩІЎ".unicodeScalars.map(\.value))
     // 言語ごとの規則で同じ scalar 列を再走査せず、名前単位の属性を一度だけ集める。
     struct LanguageRuleContext {
         var latin = 0
@@ -35,6 +35,7 @@ extension NameEncodingScorer {
         var greek = false
         var previousScalar: UInt32 = 0
         var latinLetters = 0
+        var previousFullyMarkedLatinLength = 0
         var markedLatin = 0
         var length = 0
         var lowercase = false
@@ -50,11 +51,18 @@ extension NameEncodingScorer {
         var terminalUpper = false
         var southSlavic = false
         var eastSlavic = false
+        var mixedSlavicWord = false
+        var wordAlphabets: AlphabetFlags = []
         @inline(__always) mutating func finish() {
             if terminalUpper { penalty -= 1 }
             // 六字以上の Latin 語で 2/3 超が非 ASCII 字母なら、弱い密度の証拠とする。
             // ベトナム語は独立の正書法経路を使う。
             if !skipLatinDensity, latinLetters == length, latinLetters >= 6, markedLatin * 3 > latinLetters * 2 { penalty -= 2 }
+            // 短い語でも、すべて非 ASCII の Latin 字母からなる語が二つ続けば弱い密度の証拠になる。
+            if !skipLatinDensity, latinLetters == length, latinLetters >= 2, latinLetters == markedLatin {
+                if previousFullyMarkedLatinLength >= 2, previousFullyMarkedLatinLength + markedLatin >= 5 { penalty -= 1 }
+                previousFullyMarkedLatinLength = markedLatin
+            } else { previousFullyMarkedLatinLength = 0 }
             latinLetters = 0; markedLatin = 0
             if lowercase { penalty -= 1.5 * Double(innerUpper) }
             else if length >= 4, allUpper { penalty -= 0.3 }
@@ -68,11 +76,25 @@ extension NameEncodingScorer {
             }
             // セルビア・マケドニアの専用字と東スラブの専用字は同一語の綴りを作らない。
             // 他言語の固有名そのものは許し、排他的な字の共存だけを弱く減点する。
-            if southSlavic && eastSlavic { penalty -= 1 }
+            if length >= 2, cyrillicLetters == length {
+                if southSlavic { wordAlphabets.insert(.southSlavic) }
+                if eastSlavic { wordAlphabets.insert(.eastSlavic) }
+            }
+            if southSlavic && eastSlavic {
+                penalty -= 1
+                mixedSlavicWord = true
+            }
             southSlavic = false; eastSlavic = false
             length = 0; lowercase = false; allUpper = true; innerUpper = 0
             vowels = 0; letters = 0; cyrillicLetters = 0; consonants = 0; longConsonants = 0; previous = .other
             previousLower = false; terminalUpper = false; previousScalar = 0
+        }
+        mutating func finishName() {
+            finish()
+            // 同じ名前でも別の語なら外来名を併記できる。同一語ほど強い証拠にはしない。
+            if !mixedSlavicWord, wordAlphabets.contains([.southSlavic, .eastSlavic]) {
+                penalty -= 0.5
+            }
         }
         @inline(__always) mutating func append(_ p: Traits) {
             context.append(p)
@@ -129,7 +151,7 @@ extension NameEncodingScorer {
             if (0x2500...0x25FF).contains(p.scalar), !cjkGeometricNotation(properties, at: offset) { state.penalty -= 3 }
             state.append(p)
         }
-        state.finish()
+        state.finishName()
         return state.penalty
     }
 }

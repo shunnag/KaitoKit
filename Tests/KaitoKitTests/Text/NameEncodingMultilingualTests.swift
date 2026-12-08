@@ -13,10 +13,10 @@ final class NameEncodingMultilingualTests: XCTestCase {
 
     private func assertCollection(_ names: [String], encoding: String, languages: [String?]) throws {
         let candidate = try XCTUnwrap(NameEncodingCandidates.all.first { $0.name == encoding })
-        let bytes = try names.map { Array(try XCTUnwrap($0.data(using: candidate.encoding))) }
+        let bytes = try names.map { Array(try XCTUnwrap($0.data(using: XCTUnwrap(candidate.encoding)))) }
         for language in languages {
-            let selected = EncodingDetector.detectArchiveEncoding(names: bytes, policy: .automatic(likelyLanguage: language))
-            XCTAssertEqual(selected, candidate.encoding, "\(encoding), language=\(language ?? "nil")")
+            let selected = EncodingDetector.detectArchiveNameEncoding(names: bytes, policy: .automatic(likelyLanguage: language))
+            XCTAssertEqual(selected, candidate.nameEncoding, "\(encoding), language=\(language ?? "nil")")
             for (raw, expected) in zip(bytes, names) {
                 XCTAssertEqual(EncodingDetector.resolveUndeclaredName(bytes: raw, policy: .automatic(likelyLanguage: language), archiveEncoding: selected).string, expected)
             }
@@ -72,7 +72,7 @@ final class NameEncodingMultilingualTests: XCTestCase {
             for k in [1, 3, 10] {
                 for offset in members.indices {
                     let sample = (0..<k).map { members[(offset + $0) % members.count] }
-                    let selected = EncodingDetector.detectArchiveEncoding(names: sample.map(\.bytes), policy: .automatic(likelyLanguage: sample[0].language))
+                    let selected = EncodingDetector.detectArchiveNameEncoding(names: sample.map(\.bytes), policy: .automatic(likelyLanguage: sample[0].language))
                     for name in sample {
                         let result = EncodingDetector.resolveUndeclaredName(bytes: name.bytes, policy: .automatic(likelyLanguage: name.language), archiveEncoding: selected)
                         XCTAssertEqual(result.string.unicodeScalars.map(\.value), name.text.unicodeScalars.map(\.value),

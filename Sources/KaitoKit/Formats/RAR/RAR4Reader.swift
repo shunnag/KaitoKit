@@ -27,7 +27,7 @@ final class RAR4Reader: FormatReader {
     let additionalVolumeBytes: UInt64
     let format: ArchiveFormat = .rar
     private(set) var entries: [ArchiveEntry]
-    private(set) var nameEncoding: String.Encoding?
+    private(set) var nameCodec: ArchiveNameEncoding?
 
     private let source: any ByteSource
     private let sourceURL: URL?
@@ -106,7 +106,7 @@ final class RAR4Reader: FormatReader {
         let groups = Self.indexSolidGroups(parsed.entries)
         self.solidGroupMembers = groups
         self.firstEncryptedSolidMembers = Self.indexPasswordProbes(groups, records: parsed.records)
-        self.nameEncoding = parsed.nameEncoding
+        self.nameCodec = parsed.nameCodec
         self.password = parsed.resolvedPassword
     }
 
@@ -117,7 +117,7 @@ final class RAR4Reader: FormatReader {
         additionalVolumeBytes: UInt64,
         entries: [ArchiveEntry],
         records: [RAR4EntryRecord],
-        nameEncoding: String.Encoding?,
+        nameCodec: ArchiveNameEncoding?,
         keyCache: RAR3KeyCache = RAR3KeyCache(),
         unixScalars: Bool? = nil
     ) {
@@ -133,7 +133,7 @@ final class RAR4Reader: FormatReader {
         let groups = Self.indexSolidGroups(entries)
         self.solidGroupMembers = groups
         self.firstEncryptedSolidMembers = Self.indexPasswordProbes(groups, records: records)
-        self.nameEncoding = nameEncoding
+        self.nameCodec = nameCodec
         self.password = options.password
     }
 
@@ -145,7 +145,7 @@ final class RAR4Reader: FormatReader {
             additionalVolumeBytes: additionalVolumeBytes,
             entries: entries,
             records: records,
-            nameEncoding: nameEncoding,
+            nameCodec: nameCodec,
             unixScalars: options.password == password ? passwordEncodings.unixScalars : nil
         )
     }
@@ -605,7 +605,7 @@ final class RAR4Reader: FormatReader {
         for unixScalars in [false, true] {
             let probe = RAR4Reader(
                 source: source, sourceURL: sourceURL, options: options,
-                additionalVolumeBytes: additionalVolumeBytes, entries: entries, records: records, nameEncoding: nameEncoding,
+                additionalVolumeBytes: additionalVolumeBytes, entries: entries, records: records, nameCodec: nameCodec,
                 keyCache: keyCache, unixScalars: unixScalars
             )
             probe.password = password

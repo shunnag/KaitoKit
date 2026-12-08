@@ -6,7 +6,7 @@ import Foundation
 final class RpmReader: FormatReader {
     let format: ArchiveFormat = .rpm
     let entries: [ArchiveEntry]
-    var nameEncoding: String.Encoding? { stripped == nil ? cpio?.nameEncoding : .utf8 }
+    var nameCodec: ArchiveNameEncoding? { stripped == nil ? cpio?.nameCodec : .foundation(.utf8) }
     private let payload: any ByteSource
     private let cpio: CpioReader?
     private let stripped: RpmStrippedPayload?

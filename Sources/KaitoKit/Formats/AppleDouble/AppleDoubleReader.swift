@@ -48,7 +48,7 @@ final class AppleDoubleReader: FormatReader {
     let entries: [ArchiveEntry]
     private let mappings: [Mapping]
     var format: ArchiveFormat { inner.format }
-    var nameEncoding: String.Encoding? { inner.nameEncoding }
+    var nameCodec: ArchiveNameEncoding? { inner.nameCodec }
 
     private init(inner: any FormatReader, entries: [ArchiveEntry], mappings: [Mapping]) {
         self.inner = inner

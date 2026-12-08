@@ -9,8 +9,8 @@ final class NameEncodingLanguageExtensionTests: XCTestCase {
     }
 
     func testAdditionalLanguagesAndWideMasks() {
-        XCTAssertEqual(NameEncodingCandidates.all.count, 56)
-        XCTAssertTrue(["cp861", "viscii"].allSatisfy { name in NameEncodingCandidates.all.contains { $0.name == name } })
+        XCTAssertEqual(NameEncodingCandidates.all.count, 57)
+        XCTAssertTrue(["cp861", "viscii", "tcvn3"].allSatisfy { name in NameEncodingCandidates.all.contains { $0.name == name } })
         for entry in LanguageExemplars.additionalTable {
             let lang = entry.language.replacingOccurrences(of: "_", with: "-")
             XCTAssertNotNil(NameEncodingScorer.exemplars[lang])
@@ -127,7 +127,7 @@ final class NameEncodingLanguageExtensionTests: XCTestCase {
             let index = try XCTUnwrap(NameEncodingCandidates.all.firstIndex { $0.name == name })
             let candidate = NameEncodingCandidates.all[index]
             func score(_ text: String) throws -> Double {
-                let bytes = Array(try XCTUnwrap(text.data(using: candidate.encoding)))
+                let bytes = Array(try XCTUnwrap(text.data(using: XCTUnwrap(candidate.encoding))))
                 return try XCTUnwrap(NameEncodingScorer.score(text, bytes: bytes, candidateIndex: index, fromWindows: false)).score
             }
             XCTAssertEqual(try score(short), 2.5, accuracy: 1e-12)
@@ -158,10 +158,10 @@ final class NameEncodingLanguageExtensionTests: XCTestCase {
         let chars = Array(hex)
         let bytes = stride(from: 0, to: chars.count, by: 2).map { UInt8(String(chars[$0...($0 + 1)]), radix: 16)! }
         let candidate = try XCTUnwrap(NameEncodingCandidates.all.first { $0.name == "windows-1256" })
-        XCTAssertEqual(EncodingDetector.decode(bytes: bytes, as: candidate.encoding), "کتاب پژوهش")
+        XCTAssertEqual(EncodingDetector.decode(bytes: bytes, using: candidate.nameEncoding), "کتاب پژوهش")
         let automatic = EncodingDetector.detect(bytes: bytes, policy: .automatic(likelyLanguage: "fa"))
         XCTAssertEqual(automatic.encoding, candidate.encoding)
-        XCTAssertEqual(automatic.string, EncodingDetector.detect(bytes: bytes, policy: .fixed(candidate.encoding)).string)
+        XCTAssertEqual(automatic.string, EncodingDetector.detect(bytes: bytes, policy: .fixed(try XCTUnwrap(candidate.encoding))).string)
         XCTAssertEqual(automatic.string, candidate.decode(bytes))
     }
 
@@ -214,7 +214,7 @@ final class NameEncodingLanguageExtensionTests: XCTestCase {
         XCTAssertEqual(NameEncodingCandidates.cp1256Supplement, expected)
         for (byte, scalar) in expected {
             XCTAssertEqual(arabic.decode([byte])?.unicodeScalars.map(\.value), [scalar])
-            XCTAssertEqual(EncodingDetector.decode(bytes: [byte], as: arabic.encoding)?.unicodeScalars.map(\.value), [scalar])
+            XCTAssertEqual(EncodingDetector.decode(bytes: [byte], using: arabic.nameEncoding)?.unicodeScalars.map(\.value), [scalar])
         }
         for name in ["x-mac-arabic", "x-mac-farsi"] {
             let c = try XCTUnwrap(NameEncodingCandidates.all.first { $0.name == name })

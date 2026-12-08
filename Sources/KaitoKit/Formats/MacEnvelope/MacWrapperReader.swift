@@ -5,7 +5,7 @@ import Foundation
 final class MacWrapperReader: FormatReader {
     let format: ArchiveFormat
     let entries: [ArchiveEntry]
-    let nameEncoding: String.Encoding?
+    let nameCodec: ArchiveNameEncoding?
     private let envelope: MacEnvelope
 
     init(envelope: MacEnvelope, format: ArchiveFormat, options: ReaderOptions, fallbackFileName: String?) throws {
@@ -19,27 +19,27 @@ final class MacWrapperReader: FormatReader {
         // wrapper の拡張子を 1 つ外す。
         var rawName = info.name ?? []
         var resolved: String
-        var encoding: String.Encoding?
+        var encoding: ArchiveNameEncoding?
         if !rawName.isEmpty {
-            encoding = EncodingDetector.detectArchiveEncoding(names: [rawName], policy: options.encodingPolicy,
+            encoding = EncodingDetector.detectArchiveNameEncoding(names: [rawName], policy: options.encodingPolicy,
                                                               maximumBatchByteCount: Int(clamping: options.limits.maxMetadataSize))
             let detection = EncodingDetector.resolveUndeclaredName(bytes: rawName, policy: options.encodingPolicy, archiveEncoding: encoding)
             resolved = detection.string
-            if encoding == .shiftJIS, detection.encoding != .shiftJIS, detection.encoding != .utf8,
+            if encoding == .foundation(.shiftJIS), detection.encoding != .shiftJIS, detection.encoding != .utf8,
                let macJapanese = EncodingDetector.decodeMacJapanese(bytes: rawName) {
                 resolved = macJapanese
             }
         } else {
             resolved = Self.fallbackName(fallbackFileName, kind: info.kind)
             rawName = Array(resolved.utf8)
-            encoding = .utf8
+            encoding = .foundation(.utf8)
         }
         // Mac の名前は `/` を含みうる（HFS の区切りは `:`）。path として安全な形に写す。
         resolved = resolved.replacingOccurrences(of: "/", with: ":")
         guard !resolved.isEmpty, resolved != ".", resolved != "..", !resolved.utf8.contains(0) else {
             throw KaitoError.malformed("\(format.rawValue) file name")
         }
-        nameEncoding = encoding
+        nameCodec = encoding
 
         var specific: [String: String] = ["wrapper": info.kind.rawValue, "fork": "data"]
         if let type = info.type, type != 0 { specific["macType"] = Self.fourCC(type) }
@@ -55,7 +55,7 @@ final class MacWrapperReader: FormatReader {
         case .appleSingle: method = "AppleSingle (stored)"
         case .binHex: method = "BinHex 4.0 (RLE90)"
         }
-        var result = [ArchiveEntry(index: 0, rawName: RawName(bytes: rawName, declaredEncoding: encoding == .utf8 ? .utf8 : nil),
+        var result = [ArchiveEntry(index: 0, rawName: RawName(bytes: rawName, declaredEncoding: encoding == .foundation(.utf8) ? .utf8 : nil),
                                    name: resolved, pathComponents: [resolved], kind: .file,
                                    uncompressedSize: envelope.data.length, compressedSize: envelope.data.length,
                                    modificationDate: info.modified, posixPermissions: nil, isEncrypted: false, solidGroup: -1,

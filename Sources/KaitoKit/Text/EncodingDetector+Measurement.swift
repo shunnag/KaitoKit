@@ -26,9 +26,9 @@ extension EncodingDetector {
     package static func resolveUndeclaredNameForMeasurement(
         bytes: [UInt8],
         policy: EncodingPolicy,
-        archiveEncoding: String.Encoding?,
+        archiveEncoding: ArchiveNameEncoding?,
         fromWindows: Bool
-    ) -> EncodingDetection {
+    ) -> ArchiveNameDetection {
         resolveUndeclaredName(
             bytes: bytes,
             policy: policy,

@@ -10,7 +10,8 @@ private struct NameDetectionError: Error, CustomStringConvertible {
 let detectEncodingUsage =
     "detect-encoding [--archive | --check-orthography] [--language <code> | --no-language] [--from-windows] [--decode <iana>] <tsv>"
 
-private func ianaName(_ encoding: String.Encoding) throws -> String {
+private func ianaName(_ nameEncoding: ArchiveNameEncoding) throws -> String {
+    guard let encoding = nameEncoding.foundationEncoding else { return "tcvn3" }
     // Foundation の別名をコーパスの表記に揃える。
     switch encoding {
     case .shiftJIS: return "cp932"
@@ -84,7 +85,7 @@ func runDetectEncoding(_ arguments: [String]) throws {
     var language: String? = "ja"
     var hasLanguage = false
     var fromWindows = false
-    var decodeEncoding: String.Encoding?
+    var decodeEncoding: ArchiveNameEncoding?
     var path: String?
     // 引数の誤りは usage エラー（終了 2）ではなく、この command の error（終了 1）として返す。
     func invalid() -> NameDetectionError { NameDetectionError(description: detectEncodingUsage) }
@@ -110,7 +111,7 @@ func runDetectEncoding(_ arguments: [String]) throws {
             fromWindows = true
         case "--decode":
             guard decodeEncoding == nil, let name = cursor.next() else { throw invalid() }
-            decodeEncoding = try encodingForIANA(name)
+            decodeEncoding = name.lowercased() == "tcvn3" ? .tcvn3 : .foundation(try encodingForIANA(name))
         default:
             guard path == nil, !argument.hasPrefix("-") else { throw invalid() }
             path = argument
@@ -147,22 +148,22 @@ func runDetectEncoding(_ arguments: [String]) throws {
             guard names.count >= k else {
                 throw NameDetectionError(description: "line \(offset + 1): fewer names than k")
             }
-            let encoding = EncodingDetector.detectArchiveEncoding(names: names, policy: policy, fromWindows: fromWindows)
+            let encoding = EncodingDetector.detectArchiveNameEncoding(names: names, policy: policy, fromWindows: fromWindows)
             var fallbackCount = 0
             let decoded = names.map { bytes in
                 let isUTF8 = EncodingDetector.decode(bytes: bytes, as: .utf8) != nil
-                if !isUTF8, encoding.flatMap({ EncodingDetector.decode(bytes: bytes, as: $0) }) == nil {
+                if !isUTF8, encoding.flatMap({ EncodingDetector.decode(bytes: bytes, using: $0) }) == nil {
                     fallbackCount += 1
                 }
                 return nameDetectionEscape(EncodingDetector.resolveUndeclaredNameForMeasurement(
                     bytes: bytes, policy: policy, archiveEncoding: encoding, fromWindows: fromWindows
                 ).string)
             }
-            print("\(fields[0])\t\(try ianaName(encoding ?? .utf8))\t\(fallbackCount)\t\(decoded.joined(separator: "|"))")
+            print("\(fields[0])\t\(try ianaName(encoding ?? .foundation(.utf8)))\t\(fallbackCount)\t\(decoded.joined(separator: "|"))")
         } else {
             let bytes = try nameDetectionBytes(fields[3], line: offset + 1)
             if let decodeEncoding {
-                if let decoded = EncodingDetector.decode(bytes: bytes, as: decodeEncoding) {
+                if let decoded = EncodingDetector.decode(bytes: bytes, using: decodeEncoding) {
                     // Swift の正準等価比較を避け、測定側と同じ scalar の完全一致で判定する。
                     let equal = decoded.unicodeScalars.elementsEqual(fields[4].unicodeScalars)
                     print("\(fields[0])\t\(equal ? "OK" : "MISMATCH")\t\(nameDetectionEscape(decoded))")
@@ -172,7 +173,7 @@ func runDetectEncoding(_ arguments: [String]) throws {
             } else {
                 let result = EncodingDetector.detect(bytes: bytes, policy: policy, fromWindows: fromWindows)
                 let confidence = String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), result.confidence)
-                print("\(fields[0])\t\(try ianaName(result.encoding))\t\(confidence)\t\(nameDetectionEscape(result.string))")
+                print("\(fields[0])\t\(try ianaName(result.nameEncoding))\t\(confidence)\t\(nameDetectionEscape(result.string))")
             }
         }
     }

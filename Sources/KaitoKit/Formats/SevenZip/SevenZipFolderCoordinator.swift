@@ -52,7 +52,11 @@ final class SevenZipFolderCoordinator {
         let firstIndependentJump = generation == 0 && seekingToIndependentEntry && offset > 0
             && factory.canSeekToIndependentEntry
         let prepared: Bool
-        if firstIndependentJump || (generation > 0 && position > 0 && offset >= position && decoder != nil) {
+        // An adjacent preview can continue its live serial decoder without any SMB
+        // header requests. Probe on the next page or immediately on an actual jump.
+        let adjacentSecondPreview = seekingToIndependentEntry && generation == 1 && offset == position
+        let forwardStream = generation > 0 && position > 0 && offset >= position && decoder != nil
+        if firstIndependentJump || (forwardStream && !adjacentSecondPreview) {
             prepared = try factory.prepareDeferredParallelDecode()
         } else {
             prepared = false

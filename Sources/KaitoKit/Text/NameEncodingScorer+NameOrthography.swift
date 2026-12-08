@@ -200,6 +200,28 @@ extension NameEncodingScorer {
         return result
     }
 
+    // Wide month names and the day–month pattern d בMMMM in Unicode CLDR he.xml.
+    private static let hebrewMonths: Set<String> = [
+        "ינואר", "פברואר", "מרץ", "אפריל", "מאי", "יוני", "יולי", "אוגוסט", "ספטמבר", "אוקטובר", "נובמבר", "דצמבר",
+        "תשרי", "חשוון", "כסלו", "טבת", "שבט", "אדר", "ניסן", "אייר", "סיוון", "תמוז", "אב", "אלול"
+    ]
+    private static func hebrewNumericDate(_ properties: [Traits], at index: Int) -> Bool {
+        guard index >= 2, properties[index - 1].scalar == 0x20 else { return false }
+        var start = index - 2
+        let ones = properties[start].scalar
+        guard (0x30...0x39).contains(ones) else { return false }
+        var day = ones - 0x30
+        if start > 0, (0x30...0x39).contains(properties[start - 1].scalar) {
+            start -= 1
+            day += 10 * (properties[start].scalar - 0x30)
+        }
+        guard (1...31).contains(day), start == 0 || !properties[start - 1].letter && properties[start - 1].category != .decimalNumber else { return false }
+        let letters = properties[(index + 1)...].prefix { $0.script == .hebrew && $0.letter }
+        let end = index + 1 + letters.count
+        guard !letters.isEmpty, end < properties.count ? !properties[end].letter : end < Tuning.scoringScalarLimit else { return false }
+        return hebrewMonths.contains(String(String.UnicodeScalarView(letters.compactMap { UnicodeScalar($0.scalar) })))
+    }
+
     private static func icelandicOrthography(_ properties: [Traits], context suppliedContext: LanguageRuleContext?,
                                              recordViolations: Bool) -> Orthography {
         var result = Orthography(recordViolations: recordViolations)
@@ -316,6 +338,10 @@ extension NameEncodingScorer {
                    base == .hebrew || (nextIndex + 1 < properties.count && properties[nextIndex + 1].script == .hebrew) {
                     result.positive += 3
                     result.score += 3
+                }
+                if value == 0x5D1, hebrewNumericDate(properties, at: i) {
+                    result.positive += 4
+                    result.score += 4
                 }
                 // Gershayim precedes the last letter of a Hebrew initialism or numeral.
                 // Legacy names may use a plain quotation mark at the same position.

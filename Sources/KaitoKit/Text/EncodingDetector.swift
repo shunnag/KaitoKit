@@ -122,13 +122,21 @@ public enum EncodingDetector {
         case let .automatic(likelyLanguage):
             let legacyNames = names.filter { !isStrictUTF8($0) }
             guard !legacyNames.isEmpty else { return nil }
-            return automaticallyDetectArchiveEncoding(
+            let selected = automaticallyDetectArchiveEncoding(
                 names: legacyNames,
                 likelyLanguage: likelyLanguage,
                 fromWindows: fromWindows,
                 maximumBatchByteCount: maximumBatchByteCount,
                 metrics: metrics
             )
+            // A lone legacy name can use the same word-boundary evidence as an individual read.
+            if likelyLanguage == nil, selected == .foundation(.japaneseEUC), legacyNames.count == 1,
+               let bytes = legacyNames.first, bytes.count <= min(maximumBatchByteCount ?? Int.max, NameEncodingScorer.Tuning.scoringScalarLimit),
+               let japanese = decode(bytes: bytes, as: .japaneseEUC),
+               let gb = HanNameWordBoundaries.chineseReading(of: bytes, comparedTo: japanese) {
+                return gb.nameEncoding
+            }
+            return selected
         }
     }
 
@@ -675,6 +683,10 @@ public enum EncodingDetector {
         let japanese = JapaneseNameEncodingResolver.automaticallyDetectJapanese(
             bytes: bytes, likelyLanguage: likelyLanguage, fromWindows: fromWindows
         )
+        if likelyLanguage == nil, japanese.encoding == .japaneseEUC,
+           let gb = HanNameWordBoundaries.chineseReading(of: bytes, comparedTo: japanese.string) {
+            return gb
+        }
         return ArchiveNameDetection(.foundation(japanese.encoding), japanese.string, NameEncodingScorer.confidence(ranked))
     }
 

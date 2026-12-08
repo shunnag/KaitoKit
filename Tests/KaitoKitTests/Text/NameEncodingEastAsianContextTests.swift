@@ -2,6 +2,33 @@ import XCTest
 @testable import KaitoKit
 
 final class NameEncodingEastAsianContextTests: XCTestCase {
+    func testWordBoundariesInFourHanTitlesWithoutALanguageHint() throws {
+        let policy = EncodingPolicy.automatic(likelyLanguage: nil)
+        for (title, name) in [("春季水库.jpg", "gb18030"), ("海岛书屋", "gb18030"), ("資料整理.jpg", "euc-jp")] {
+            let encoding = try XCTUnwrap(NameEncodingCandidates.all.first { $0.name == name }?.encoding)
+            let bytes = Array(try XCTUnwrap(title.data(using: encoding)))
+            XCTAssertEqual(EncodingDetector.detect(bytes: bytes, policy: policy).string, title)
+            let archive = try XCTUnwrap(EncodingDetector.detectArchiveEncoding(names: [Array("index.txt".utf8), bytes], policy: policy))
+            XCTAssertEqual(String(data: Data(bytes), encoding: archive), title)
+        }
+    }
+
+    func testConcurrentWordBreaksKeepEachReadingWithItsOwnName() throws {
+        let jp = try XCTUnwrap(NameEncodingCandidates.all.first { $0.name == "euc-jp" }?.encoding)
+        let gb = try XCTUnwrap(NameEncodingCandidates.all.first { $0.name == "gb18030" }?.encoding)
+        let examples = try [("資料整理", jp), ("海島書屋", jp), ("春季水库", gb), ("海岛书屋", gb)].map { text, encoding in
+            Array(try XCTUnwrap(text.data(using: encoding)))
+        }
+        let policy = EncodingPolicy.automatic(likelyLanguage: nil)
+        let expected = examples.map { EncodingDetector.detect(bytes: $0, policy: policy).string }
+        DispatchQueue.concurrentPerform(iterations: 8) { worker in
+            for step in 0..<32 {
+                let index = (worker + step) % examples.count
+                XCTAssertEqual(EncodingDetector.detect(bytes: examples[index], policy: policy).string, expected[index])
+            }
+        }
+    }
+
     func testThaiLengthAndPostposedVowels() {
         func rules(_ text: String) -> [String] {
             NameEncodingScorer.orthography(text, language: "th").violations.map(\.rule)

@@ -4,6 +4,70 @@ import Foundation
 import XCTest
 
 final class RAR20DecoderTests: XCTestCase {
+    private struct ShortSource: ByteSource {
+        let data: DataByteSource
+        var length: UInt64 { data.length }
+
+        func read(into buffer: UnsafeMutableRawBufferPointer, at offset: UInt64) throws -> Int {
+            try data.read(into: UnsafeMutableRawBufferPointer(rebasing: buffer.prefix(3)), at: offset)
+        }
+    }
+
+    func testRAR15ShortSourceRetainsPreviousFragments() throws {
+        let source = ShortSource(data: DataByteSource(try TestFixtures.base64("rar15/normal.rar")))
+        let decoder = try RAR15Decoder(source: source, offset: 64, compressedSize: 8, expectedSize: 8,
+            unpackVersion: 15, method: 0x33, dictionarySize: 65_536, isSolid: false, limits: ReadLimits())
+        var output = [UInt8](repeating: 0xA5, count: 9)
+        XCTAssertEqual(try output.withUnsafeMutableBytes { try decoder.read(into: $0) }, 8)
+        XCTAssertEqual(output, Array("RAR15!\r\n".utf8) + [0xA5])
+        XCTAssertTrue(decoder.isFinished)
+    }
+
+    func testAudioToMatchToMonoAcrossShortReads() throws {
+        let source = ShortSource(data: DataByteSource(try TestFixtures.base64("rar20/switch-20.rar")))
+        for chunk in [1, 7, 97, 1023, 1024, 1025, 4099, 8192] {
+            let decoder = try RAR20Decoder(source: source, offset: 60, compressedSize: 4962, expectedSize: 4099,
+                unpackVersion: 20, method: 0x35, dictionarySize: 1 << 20, isSolid: false, limits: ReadLimits())
+            var output = Data()
+            while !decoder.isFinished {
+                var buffer = [UInt8](repeating: 0xA5, count: chunk + 2)
+                let count = try buffer.withUnsafeMutableBytes { bytes in
+                    try decoder.read(into: UnsafeMutableRawBufferPointer(rebasing: bytes[1...chunk]))
+                }
+                guard count > 0, count <= chunk else { return XCTFail("Invalid RAR20 read size: \(count)") }
+                XCTAssertEqual(buffer[0], 0xA5)
+                XCTAssertTrue(buffer[(count + 1)...].allSatisfy { $0 == 0xA5 })
+                output.append(contentsOf: buffer[1...count])
+            }
+            XCTAssertEqual(output.count, 4099)
+            XCTAssertEqual(try hash(output), "22c0a2bff6d755747ada27d7af91f0912aad21c23431f6943aeafec777ef24c1")
+        }
+    }
+
+    func testSecondaryHuffmanWidthsAndEndOfInput() throws {
+        let table = RAR20HuffmanTable()
+        try table.build([1, 11, 15])
+        var short = MSBFirstBitReader(bytes: [0x80, 0x15])
+        XCTAssertEqual(try table.decode(&short), 1)
+        XCTAssertEqual(try short.read(5), 0x15)
+        XCTAssertFalse(short.overrun)
+        var longest = MSBFirstBitReader(bytes: [0x80, 0x21])
+        XCTAssertEqual(try table.decode(&longest), 2)
+        XCTAssertEqual(try longest.read(1), 1)
+        XCTAssertFalse(longest.overrun)
+        var padded = MSBFirstBitReader(bytes: [0x80])
+        XCTAssertEqual(try table.decode(&padded), 1)
+        XCTAssertTrue(padded.overrun)
+        var missing = MSBFirstBitReader(bytes: [0xFF])
+        XCTAssertThrowsError(try table.decode(&missing)) { XCTAssertEqual($0 as? KaitoError, .truncated) }
+        var invalid = MSBFirstBitReader(bytes: [0xFF, 0xFF])
+        XCTAssertThrowsError(try table.decode(&invalid)) {
+            XCTAssertEqual($0 as? KaitoError, .malformed("RAR4 invalid Huffman code"))
+        }
+        XCTAssertEqual(try invalid.read(1), 1)
+        XCTAssertFalse(invalid.overrun)
+    }
+
     func testRAR250PlainLZArchivesMatchUnrarOutput() throws {
         let fixtures = [
             ("autorej", "dfa78453a790fcfd9ccb70b8363b0a6f5376371082a78127d8281ec4fb6156db"),

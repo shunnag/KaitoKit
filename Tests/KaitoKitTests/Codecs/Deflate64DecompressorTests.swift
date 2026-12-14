@@ -192,6 +192,37 @@ final class Deflate64DecompressorTests: XCTestCase {
         )
     }
 
+    func testNonuniformHistoryAcrossStoredBlockAndOverlappingFullWindowMatches() throws {
+        var writer = Deflate64TestBitWriter()
+        let literalCodes = Self.fixedCodes()
+        let distanceCodes = Self.canonicalCodes([UInt8](repeating: 5, count: 32))
+        let seed = (0..<65_536).map { UInt8(truncatingIfNeeded: $0 ^ ($0 >> 8)) }
+        writer.writeLSB(0, count: 3)
+        writer.alignToByte()
+        writer.writeUInt16LE(.max)
+        writer.writeUInt16LE(0)
+        writer.writeAlignedBytes(Array(seed.dropLast()))
+        writer.writeLSB(1, count: 1)
+        writer.writeLSB(1, count: 2)
+        writer.writeHuffman(Int(seed[65_535]), codes: literalCodes)
+        for _ in 0..<2 {
+            writer.writeHuffman(285, codes: literalCodes)
+            writer.writeLSB(UInt32(UInt16.max), count: 16)
+            writer.writeHuffman(31, codes: distanceCodes)
+            writer.writeLSB(16_383, count: 14)
+        }
+        writer.writeHuffman(256, codes: literalCodes)
+
+        let expected = Data(seed + seed + seed + seed.prefix(4))
+        for size in [257, 65_535, 65_536, 65_537, 131_072, 262_144] {
+            let decoder = try Deflate64Decompressor(
+                source: DataByteSource(data: writer.data), offset: 0,
+                compressedSize: UInt64(writer.data.count), expectedSize: UInt64(expected.count)
+            )
+            XCTAssertEqual(try drain(decoder, bufferSize: size), expected, "buffer=\(size)")
+        }
+    }
+
     func testReservedLiteralLengthSymbolIsRejected() throws {
         var writer = Deflate64TestBitWriter()
         writer.writeLSB(1, count: 1)

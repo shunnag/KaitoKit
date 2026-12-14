@@ -240,11 +240,11 @@ final class LHAStaticHuffmanTable {
             let bitCount = Int(record >> 16)
             let symbol = Int(record & LHAStaticHuffmanTable.symbolMask)
             // Build validates every leaf and child before publishing the table.
-            bits.consume(bitCount)
+            bits.consumePeeked(bitCount)
             return symbol - 1
         }
 
-        bits.consume(LHAStaticHuffmanTable.primaryBits)
+        bits.consumePeeked(LHAStaticHuffmanTable.primaryBits)
         var depth = LHAStaticHuffmanTable.primaryBits
         while depth < LHAStaticHuffmanTable.maximumBits {
             let nodeIndex = branchIndex(record)

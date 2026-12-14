@@ -46,6 +46,24 @@ final class StreamingDecompressorTests: XCTestCase {
         XCTAssertTrue(decoder.isFinished)
     }
 
+    func testRawDeflateDrainsPendingMatchAfterLastInputByte() throws {
+        let packed = Data([0x8B, 0x8A, 0xC2, 0x02, 0x00])
+        for bufferSize in [1, 20, 21] {
+            let decoder = try DeflateDecompressor(
+                source: DataByteSource(data: packed), offset: 0, compressedSize: UInt64(packed.count)
+            )
+            XCTAssertEqual(try drain(decoder, bufferSize: bufferSize), Data(repeating: 0x5A, count: 21))
+            XCTAssertTrue(decoder.isFinished)
+
+            let truncated = try DeflateDecompressor(
+                source: DataByteSource(data: packed), offset: 0, compressedSize: UInt64(packed.count - 1)
+            )
+            XCTAssertThrowsError(try drain(truncated, bufferSize: bufferSize)) { error in
+                XCTAssertEqual(error as? KaitoError, .truncated)
+            }
+        }
+    }
+
     func testRawDeflateDecompressorRejectsTruncatedInput() throws {
         let fixture = try codecFixture()
         let truncated = Data(fixture.deflate.dropLast())

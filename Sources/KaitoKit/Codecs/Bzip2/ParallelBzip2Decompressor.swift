@@ -10,8 +10,6 @@ final class ParallelBzip2Decompressor: Decompressor {
     private static let maximumIntervalSize = 8 * 1_048_576
     /// 一区間の展開 byte 数の上限。init の既定値でもある。
     private static let maximumIntervalOutputSize = 16 * 1_048_576
-    /// worker が放棄を確かめるまでに書く展開 byte 数。
-    private static let abandonmentCheckInterval = 1_048_576
     /// 一回の `read(into:)` で返す byte 数の上限。
     private static let outputChunkSize = 256 * 1_024
     /// worker の完了を待つ間に Task の取消を確かめる間隔（秒）。
@@ -41,7 +39,8 @@ final class ParallelBzip2Decompressor: Decompressor {
         deinit { diagnostics?.bytes(-size) }
     }
     private struct Decoded: Sendable {
-        let bytes: Data
+        let chunks: [Data]
+        let count: Int
         let reservation: Reservation
     }
     private enum Outcome: Sendable {
@@ -119,39 +118,42 @@ final class ParallelBzip2Decompressor: Decompressor {
             guard BZ2_bzDecompressInit(&stream, 0, 0) == BZ_OK else { return nil }
             defer { BZ2_bzDecompressEnd(&stream) }
             let reservation = Reservation(outputLimit, diagnostics: diagnostics)
-            var output = Data(count: outputLimit)
+            var chunks: [Data] = []
             let produced: Int? = bytes.withUnsafeBytes { input in
-                output.withUnsafeMutableBytes { destination in
-                    stream.next_in = UnsafeMutablePointer(mutating: input.bindMemory(to: CChar.self).baseAddress)
-                    stream.avail_in = UInt32(input.count)
-                    defer { stream.next_in = nil; stream.next_out = nil }
-                    var total = 0
-                    while total < destination.count {
-                        // worker は Task を持たない。放棄は最大 1 MiB の出力ごとに観測する。
-                        if isAbandoned { return nil }
-                        let capacity = min(ParallelBzip2Decompressor.abandonmentCheckInterval, destination.count - total)
-                        stream.next_out = destination.bindMemory(to: CChar.self).baseAddress!.advanced(by: total)
+                stream.next_in = UnsafeMutablePointer(mutating: input.bindMemory(to: CChar.self).baseAddress)
+                stream.avail_in = UInt32(input.count)
+                defer { stream.next_in = nil }
+                var total = 0
+                while total < outputLimit {
+                    if isAbandoned { return nil }
+                    let capacity = min(ParallelBzip2Decompressor.outputChunkSize, outputLimit - total)
+                    var chunk = Data(count: capacity)
+                    let status = chunk.withUnsafeMutableBytes { destination -> Int32 in
+                        stream.next_out = destination.bindMemory(to: CChar.self).baseAddress
+                        defer { stream.next_out = nil }
                         stream.avail_out = UInt32(capacity)
-                        let before = stream.avail_in
-                        let status = BZ2_bzDecompress(&stream)
-                        let count = capacity - Int(stream.avail_out)
-                        total += count
-                        if status == BZ_STREAM_END { return stream.avail_in == 0 ? total : nil }
-                        guard status == BZ_OK, count > 0 || stream.avail_in < before else { return nil }
-                        // avail_in == 0 でも、libbz2 に残る出力を最後まで排出する。
+                        repeat {
+                            let inputBefore = stream.avail_in, outputBefore = stream.avail_out
+                            let result = BZ2_bzDecompress(&stream)
+                            if result != BZ_OK || stream.avail_out == 0 { return result }
+                            if stream.avail_in == inputBefore && stream.avail_out == outputBefore { return BZ_DATA_ERROR }
+                        } while true
                     }
-                    // 上限ちょうどで END だけが残る場合は、1 byte の別領域で確かめる。
-                    var probe: CChar = 0
-                    return withUnsafeMutablePointer(to: &probe) { pointer in
-                        stream.next_out = pointer; stream.avail_out = 1
-                        let status = BZ2_bzDecompress(&stream)
-                        return status == BZ_STREAM_END && stream.avail_in == 0 && stream.avail_out == 1 ? total : nil
-                    }
+                    guard status == BZ_OK || status == BZ_STREAM_END else { return nil }
+                    total += capacity - Int(stream.avail_out)
+                    chunks.append(chunk)
+                    if status == BZ_STREAM_END { return stream.avail_in == 0 ? total : nil }
+                }
+                var probe: CChar = 0
+                return withUnsafeMutablePointer(to: &probe) { pointer in
+                    stream.next_out = pointer; stream.avail_out = 1
+                    defer { stream.next_out = nil }
+                    let status = BZ2_bzDecompress(&stream)
+                    return status == BZ_STREAM_END && stream.avail_in == 0 && stream.avail_out == 1 ? total : nil
                 }
             }
             guard let produced else { return nil }
-            output.removeLast(output.count - produced)
-            return Decoded(bytes: output, reservation: reservation)
+            return Decoded(chunks: chunks, count: produced, reservation: reservation)
         }
     }
 
@@ -212,7 +214,7 @@ final class ParallelBzip2Decompressor: Decompressor {
         self.workers = Workers(outputLimit: outputLimit, diagnostics: diagnostics, reservation: reservation)
         // 窓、再 framing の一時コピー、候補配列、読み込み領域を含む予約。
         self.scannerReservation = Reservation(scannerBytes, diagnostics: diagnostics)
-        self.scanner = try Bzip2BlockScanner(source: source, compressedLimit: compressedLimit, outputLimit: outputLimit,
+        self.scanner = try Bzip2BlockScanner(source: source, compressedLimit: compressedLimit,
                                             recordsChecksum: recorder != nil, injectedCandidates: injectedCandidates,
                                             injectedBitCandidates: injectedBitCandidates, concatenatedStreams: concatenatedStreams)
     }
@@ -229,10 +231,11 @@ final class ParallelBzip2Decompressor: Decompressor {
                     try discardSerialPrefix(serial)
                     return try serial.read(into: buffer)
                 }
-                if let current, currentOffset < current.bytes.count {
-                    let count = min(buffer.count, Self.outputChunkSize, current.bytes.count - currentOffset)
-                    current.bytes.withUnsafeBytes { bytes in
-                        buffer.baseAddress!.copyMemory(from: bytes.baseAddress!.advanced(by: currentOffset), byteCount: count)
+                if let current, currentOffset < current.count {
+                    let offset = currentOffset % Self.outputChunkSize
+                    let count = min(buffer.count, Self.outputChunkSize - offset, current.count - currentOffset)
+                    current.chunks[currentOffset / Self.outputChunkSize].withUnsafeBytes { bytes in
+                        buffer.baseAddress!.copyMemory(from: bytes.baseAddress!.advanced(by: offset), byteCount: count)
                     }
                     currentOffset += count
                     streamOutput = try Checked.add(streamOutput, UInt64(count))
@@ -253,7 +256,7 @@ final class ParallelBzip2Decompressor: Decompressor {
                     diagnostics?.decoded()
                     if outputStreamStart != job.streamStart { outputStreamStart = job.streamStart; streamOutput = 0 }
                     if let end = job.end {
-                        let total = try Checked.add(streamOutput, UInt64(output.bytes.count))
+                        let total = try Checked.add(streamOutput, UInt64(output.count))
                         recorder?.appendBzip2(compressedRange: end.range, outputSize: total, level: end.level, crc: end.crc)
                     }
                     current = output

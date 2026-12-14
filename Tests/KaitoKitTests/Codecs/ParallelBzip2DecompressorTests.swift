@@ -2,6 +2,16 @@ import Foundation
 @_spi(TarEditLayout) @testable import KaitoKit
 import XCTest
 
+extension Bzip2StreamLayout {
+    static func blockMagicPositions(in bytes: UnsafeRawBufferPointer, baseBit: UInt64) -> [UInt64] {
+        markers(in: bytes, baseBit: baseBit).compactMap { $0.kind == .block ? $0.bit : nil }
+    }
+
+    static func endMagicPositions(in bytes: UnsafeRawBufferPointer, baseBit: UInt64) -> [UInt64] {
+        markers(in: bytes, baseBit: baseBit).compactMap { $0.kind == .end ? $0.bit : nil }
+    }
+}
+
 final class ParallelBzip2DecompressorTests: XCTestCase {
     private struct Corpus: Sendable {
         let image: Data
@@ -56,7 +66,7 @@ final class ParallelBzip2DecompressorTests: XCTestCase {
                 XCTAssertEqual(recorder.finish(imageLength: UInt64(actual.count), archiveLength: source.length).map, expectedMap)
                 XCTAssertEqual(source.bytesRead, source.length)
                 XCTAssertEqual(diagnostics.fallbackCount, 0)
-                XCTAssertGreaterThan(diagnostics.decodedRunCount, 1)
+                XCTAssertEqual(diagnostics.decodedRunCount, positions.count)
                 XCTAssertGreaterThanOrEqual(diagnostics.peakWorkers, 1)
                 XCTAssertLessThanOrEqual(diagnostics.peakWorkers, workers)
                 XCTAssertLessThanOrEqual(diagnostics.peakHeldBytes, (workers + 2) * 24 * 1_048_576)
@@ -146,12 +156,79 @@ final class ParallelBzip2DecompressorTests: XCTestCase {
             let end = index + 1 < positions.count ? positions[index + 1] : eos
             let framed = packed.withUnsafeBytes { raw in
                 Bzip2StreamLayout.reframe(stream: 9, bits: raw, firstBit: first, bitCount: end - first,
-                    blockCRCs: [Bzip2StreamLayout.crc(in: raw, atBit: first + Bzip2StreamLayout.magicBitCount)])
+                    blockCRC: Bzip2StreamLayout.crc(in: raw, atBit: first + Bzip2StreamLayout.magicBitCount))
             }
-            output.append(contentsOf: try drain(Bzip2Decompressor(source: DataByteSource(Data(framed)), offset: 0,
+            output.append(contentsOf: try drain(Bzip2Decompressor(source: DataByteSource(framed), offset: 0,
                                                                   compressedSize: UInt64(framed.count)), bufferSize: 65_536))
         }
         XCTAssertEqual(Data(output), corpus.image)
+    }
+
+    func testMarkerIndexCoversEveryByteAndBitOffset() {
+        typealias Layout = Bzip2StreamLayout
+        for prefix in 0..<4 {
+            let padding = [UInt8](repeating: 0xff, count: prefix)
+            let baseBit = UInt64(80 + 8 * prefix)
+            for (kind, magic) in [(Layout.Kind.block, Layout.blockMagic), (.end, Layout.endOfStreamMagic)] {
+                for digit in Layout.levelDigits {
+                    let bytes = padding + Layout.signature + [digit] + magic
+                    let found = bytes.withUnsafeBytes { Layout.markers(in: $0, baseBit: 80) }
+                    XCTAssertEqual(found.map(\.bit), [baseBit, baseBit + 32])
+                    XCTAssertEqual(found.map(\.kind), [.stream, kind])
+                }
+                for alignment in 0..<8 {
+                    var bytes = padding + [UInt8](repeating: 0, count: alignment == 0 ? 6 : 7)
+                    for (index, byte) in magic.enumerated() {
+                        bytes[prefix + index] |= byte >> alignment
+                        if alignment != 0 { bytes[prefix + index + 1] |= byte << (8 - alignment) }
+                    }
+                    let found = bytes.withUnsafeBytes { Layout.markers(in: $0, baseBit: 80) }
+                    XCTAssertEqual(found.map(\.bit), [baseBit + UInt64(alignment)])
+                    XCTAssertEqual(found.map(\.kind), [kind])
+                    XCTAssertTrue(bytes.dropLast().withUnsafeBytes { Layout.markers(in: $0, baseBit: 80).isEmpty })
+                    for bit in alignment..<(alignment + 48) {
+                        var damaged = bytes
+                        damaged[prefix + bit / 8] ^= 0x80 >> (bit % 8)
+                        XCTAssertTrue(damaged.withUnsafeBytes { Layout.markers(in: $0, baseBit: 80).isEmpty })
+                    }
+                }
+            }
+        }
+    }
+
+    func testReframeAtExactInputEndMatchesBitwisePacking() {
+        let bytes = (0..<32).map { UInt8(truncatingIfNeeded: $0 * 119 + 61) }
+        let trailer = Bzip2StreamLayout.endOfStreamMagic + [0x91, 0x23, 0x45, 0x67]
+        for alignment in 0..<8 {
+            let first = 24 + alignment
+            for length in 0...200 {
+                let input = bytes.prefix((first + length + 7) / 8)
+                let framed = input.withUnsafeBytes { raw in
+                    Bzip2StreamLayout.reframe(stream: 4, bits: raw, firstBit: UInt64(first),
+                                              bitCount: UInt64(length), blockCRC: 0x91234567)
+                }
+                var expected = Data("BZh4".utf8)
+                for index in 0..<(length + trailer.count * 8) {
+                    let offset = index < length ? first + index : index - length
+                    let byte = index < length ? input[offset / 8] : trailer[offset / 8]
+                    if index % 8 == 0 { expected.append(0) }
+                    expected[expected.count - 1] |= ((byte >> (7 - offset % 8)) & 1) << (7 - index % 8)
+                }
+                XCTAssertEqual(framed, expected, "alignment=\(alignment), length=\(length)")
+            }
+        }
+    }
+
+    func testChunkedOutputHandlesExactAndPartialChunksAtLimit() throws {
+        for length in [0, 1, 262_143, 262_144, 262_145, 524_288, 524_301] {
+            let original = Data(repeating: 65, count: length)
+            let packed = try CompressedTarFramingTestSupport.bzip2(original, chunkSize: max(1, length)).data
+            let counters = ParallelBzip2Decompressor.Diagnostics()
+            let decoder = try ParallelBzip2Decompressor(source: DataByteSource(packed), workers: 2,
+                                                        maximumOutputSize: max(1, length), diagnostics: counters)
+            XCTAssertEqual(try drain(decoder, bufferSize: 19_991), original)
+            XCTAssertEqual(counters.fallbackCount, 0)
+        }
     }
 
     func testBlockCandidatesAcrossReadWindows() throws {

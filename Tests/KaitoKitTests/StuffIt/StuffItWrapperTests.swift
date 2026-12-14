@@ -5,6 +5,29 @@ import Foundation
 import XCTest
 
 final class StuffItWrapperTests: XCTestCase {
+    func testXModemContiguousAndSequenceAcrossEightByteGroups() {
+        let bytes = (0..<289).map { UInt8(truncatingIfNeeded: $0 * 157 + 51) }
+        var expected: UInt16 = 0
+        for end in 1...bytes.count {
+            let slice = bytes[1..<end]
+            XCTAssertEqual(CRC16XModem.checksum(slice), expected)
+            XCTAssertEqual(CRC16XModem.checksum(AnySequence(slice)), expected)
+            if end == bytes.count { break }
+            expected ^= UInt16(bytes[end]) << 8
+            for _ in 0..<8 {
+                expected = expected & 0x8000 != 0 ? (expected << 1) ^ 0x1021 : expected << 1
+            }
+        }
+    }
+
+    func testBinHexBatchBoundaryEscapedBytes() throws {
+        let data = Data((0..<49_153).map { UInt8(truncatingIfNeeded: $0) })
+        let reader = try ArchiveReader.open(data: Self.binHex(data))
+        XCTAssertEqual(reader.format, .binHex)
+        XCTAssertEqual(try reader.read(reader.entries[0]), data)
+        XCTAssertThrowsError(try ArchiveReader.open(data: Self.binHex(data, corruptFork: true)))
+    }
+
     static func macBinary(_ data: Data, resource: Data = StuffItSlice2CryptoTests.resources(), version: Int = 2, usb: Bool = false) -> Data {
         var h = [UInt8](repeating: 0, count: 256)
         h[1] = 1; h[2] = 65

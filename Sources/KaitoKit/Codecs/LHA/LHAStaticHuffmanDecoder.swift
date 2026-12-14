@@ -146,30 +146,25 @@ final class LHAStaticHuffmanDecoder: Decompressor {
         let window = windowStorage.bytes
         let windowMask = windowStorage.mask
         var localBits = bits
-        var localWindowPosition = windowPosition
-        var localProduced = produced
+        let localWindowPosition = windowPosition
+        let availableOutput = expectedSize - produced
+        let outputLimit = Int(min(UInt64(buffer.count), availableOutput))
         var localBlockRemaining = blockRemaining
         var localPendingDistance = pendingDistance
         var localPendingLength = pendingLength
         var outputPosition = 0
         var failure: KaitoError?
 
-        while outputPosition < buffer.count,
-              localProduced < expectedSize,
-              failure == nil {
+        while outputPosition < outputLimit, failure == nil {
             if localPendingLength > 0 {
-                let before = outputPosition
-                copyLZMatchThroughWindow(
-                    window: window,
-                    windowMask: windowMask,
-                    windowPosition: &localWindowPosition,
-                    distance: localPendingDistance,
-                    remaining: &localPendingLength,
-                    output: output,
-                    outputPosition: &outputPosition,
-                    outputLimit: buffer.count
+                let count = min(localPendingLength, outputLimit - outputPosition)
+                copyLZMatchFillingBuffer(
+                    window: window, windowMask: windowMask, windowPosition: localWindowPosition,
+                    distance: localPendingDistance, output: output, outputPosition: outputPosition,
+                    count: count, outputLimit: outputLimit, block: SIMD32<UInt8>.self
                 )
-                localProduced += UInt64(outputPosition - before)
+                outputPosition += count
+                localPendingLength -= count
                 continue
             }
 
@@ -197,11 +192,8 @@ final class LHAStaticHuffmanDecoder: Decompressor {
 
             if command < 256 {
                 let byte = UInt8(truncatingIfNeeded: command)
-                window[localWindowPosition] = byte
-                localWindowPosition = (localWindowPosition + 1) & windowMask
                 output[outputPosition] = byte
                 outputPosition += 1
-                localProduced += 1
                 continue
             }
 
@@ -222,8 +214,7 @@ final class LHAStaticHuffmanDecoder: Decompressor {
                 failure = KaitoError.malformed("invalid LHA match length")
                 continue
             }
-            guard localProduced <= expectedSize,
-                  UInt64(length) <= expectedSize - localProduced else {
+            guard UInt64(length) <= availableOutput - UInt64(outputPosition) else {
                 failure = KaitoError.malformed(
                     "LHA match exceeds the declared output size"
                 )
@@ -267,7 +258,13 @@ final class LHAStaticHuffmanDecoder: Decompressor {
         }
 
         bits = localBits
-        windowPosition = localWindowPosition
+        let localProduced = produced + UInt64(outputPosition)
+        if localProduced < expectedSize, failure == nil, outputPosition > 0 {
+            appendLZHistory(
+                window: window, windowMask: windowMask, windowPosition: &windowPosition,
+                output: output, count: outputPosition
+            )
+        }
         produced = localProduced
         blockRemaining = localBlockRemaining
         pendingDistance = localPendingDistance
@@ -518,6 +515,7 @@ private struct LHAStaticConfiguration {
         isLHArk = lhark
     }
 
+    @inline(__always)
     func matchLength(
         command: Int,
         bits: inout LHAStaticBitCursor
@@ -538,16 +536,17 @@ private struct LHAStaticConfiguration {
         return ((4 + command % 4) << extraBitCount) + suffix + 3
     }
 
+    @inline(__always)
     func position(
         symbol: Int,
         bits: inout LHAStaticBitCursor
     ) throws -> Int {
         if !isLHArk {
             guard symbol > 0 else { return 0 }
-            let extraBitCount = symbol - 1
+            let extraBitCount = symbol &- 1
             let suffix = Int(bits.read(extraBitCount))
             guard !bits.overrun else { throw KaitoError.truncated }
-            return (1 << extraBitCount) + suffix
+            return (1 &<< extraBitCount) | suffix
         }
 
         guard symbol >= 4 else { return symbol }

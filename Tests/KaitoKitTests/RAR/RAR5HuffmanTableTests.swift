@@ -3,6 +3,49 @@ import Foundation
 import XCTest
 
 final class RAR5HuffmanTableTests: XCTestCase {
+    func testLiteralRunsMatchScalarAtLogicalAndOutputBoundaries() {
+        let table = RAR5HuffmanTable()
+        let reference = RAR5ReferenceHuffmanTable()
+        let lengths = Array(repeating: UInt8(8), count: 254) + [9, 11, 10]
+        XCTAssertNil(build(table, lengths: lengths, required: true))
+        XCTAssertNil(build(reference, lengths: lengths, required: true))
+        var random = Random(state: 0x5241_5235_5255_4e53)
+        for iteration in 0..<128 {
+            var input = (0..<40).map { _ in UInt8(random.next(254)) }
+            let boundary = 4 + iteration % 16
+            input[boundary] = iteration.isMultiple(of: 2) ? 254 : 255
+            input[boundary + 1] = UInt8(truncatingIfNeeded: iteration * 37)
+            input.withUnsafeBufferPointer { buffer in
+                for start in 0..<8 {
+                    for capacity in [0, 1, 3, 4, 7, 8, 13, 24, 32] {
+                        let limit = start + random.next(249)
+                        var actual = RAR5RawBitReader(pointer: buffer.baseAddress!, bitLimit: limit, bitPosition: start)
+                        var expected = actual
+                        var output = Array(repeating: UInt8(0xa5), count: capacity + 2)
+                        var scalar = output
+                        let count = output.withUnsafeMutableBytes {
+                            table.decodeLiterals(from: &actual, into: $0.baseAddress!.advanced(by: 1), capacity: capacity)
+                        }
+                        var decoded = 0
+                        batches: while capacity - decoded >= 4, limit - expected.bitPosition >= 40 {
+                            for _ in 0..<4 {
+                                var next = expected
+                                guard let symbol = reference.decode(from: &next), symbol < 256,
+                                      next.bitPosition - expected.bitPosition <= 10 else { break batches }
+                                expected = next
+                                decoded += 1
+                                scalar[decoded] = UInt8(symbol)
+                            }
+                        }
+                        XCTAssertEqual(count, decoded)
+                        XCTAssertEqual(output, scalar)
+                        XCTAssertEqual(actual.bitPosition, expected.bitPosition)
+                    }
+                }
+            }
+        }
+    }
+
     func testBuildAndDecodeMatchOriginalForRandomLengthSets() throws {
         let table = RAR5HuffmanTable()
         let reference = RAR5ReferenceHuffmanTable()

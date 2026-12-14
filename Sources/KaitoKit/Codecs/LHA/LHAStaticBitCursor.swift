@@ -32,31 +32,29 @@ struct LHAStaticBitCursor {
             let intraByte = bitOffset & 7
             let word = UnsafeRawPointer(bytes + (bitOffset >> 3))
                 .loadUnaligned(as: UInt64.self)
-            reservoir = UInt64(bigEndian: word) << intraByte
-            available = 64 - intraByte
+            reservoir = UInt64(bigEndian: word) &<< intraByte
+            available = 64 &- intraByte
         }
-        return UInt32(truncatingIfNeeded: reservoir >> (64 - count))
+        return UInt32(truncatingIfNeeded: reservoir &>> (64 &- count))
     }
 
     @inline(__always)
     mutating func read(_ count: Int) -> UInt32 {
         let value = peek(count)
-        consume(count)
+        consumePeeked(count)
         return value
     }
 
     @inline(__always)
-    mutating func consume(_ count: Int) {
-        // Consume can follow a shorter primary peek on the long-code path.
-        if available < count { _ = peek(count) }
-        reservoir <<= count
-        available -= count
-        if count > logicalBitCount - bitOffset {
+    mutating func consumePeeked(_ count: Int) {
+        if count > logicalBitCount &- bitOffset {
             overrun = true
             bitOffset = logicalBitCount
             available = 0
         } else {
-            bitOffset += count
+            reservoir &<<= count
+            available &-= count
+            bitOffset &+= count
         }
     }
 }

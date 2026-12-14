@@ -42,7 +42,7 @@ final class LArcDecoder: Decompressor {
     private let windowSize: Int
     private let windowMask: Int
 
-    private var bits: LArcLZSBitCursor
+    private var bits: LHAStaticBitCursor
     private var inputOffset = 0
     private var flagByte: UInt8 = 0
     private var flagBitsRemaining = 0
@@ -72,10 +72,14 @@ final class LArcDecoder: Decompressor {
         try Checked.size(UInt64(windowSize), limit: limits.maxDictionarySize)
 
         let inputCount = try Checked.toInt(compressedSize)
+        guard inputCount <= Int.max / 8 else {
+            throw KaitoError.limitExceeded("LArc compressed input size")
+        }
         let input = try LHAPackedInputStorage(
             source: source,
             offset: offset,
-            count: inputCount
+            count: inputCount,
+            sentinelCount: 8
         )
         guard let allocation = malloc(windowSize) else {
             throw KaitoError.limitExceeded("unable to allocate LArc dictionary")
@@ -99,9 +103,10 @@ final class LArcDecoder: Decompressor {
         self.window = window
         self.windowSize = windowSize
         self.windowMask = windowSize - 1
-        self.bits = LArcLZSBitCursor(
-            borrowing: UnsafePointer(input.bytes),
-            count: input.logicalCount
+        self.bits = LHAStaticBitCursor(
+            bytes: UnsafePointer(input.bytes),
+            physicalByteCount: input.physicalCount,
+            logicalBitCount: input.logicalCount * 8
         )
         self.finished = uncompressedSize == 0
     }
@@ -123,142 +128,124 @@ final class LArcDecoder: Decompressor {
         let outputLimit = try Checked.toInt(min(UInt64(buffer.count), remainingOutput))
         var outputPosition = 0
 
-        while outputPosition < outputLimit {
-            if pendingLength > 0 {
-                let before = outputPosition
-                copyLZMatchThroughWindow(
-                    window: window,
-                    windowMask: windowMask,
-                    windowPosition: &windowPosition,
-                    distance: pendingDistance,
-                    remaining: &pendingLength,
-                    output: output,
-                    outputPosition: &outputPosition,
-                    outputLimit: outputLimit
+        var localBits = bits
+        var offset = inputOffset
+        var flags = flagByte
+        var flagCount = flagBitsRemaining
+        var distance = pendingDistance
+        var remaining = pendingLength
+        let bytes = input.bytes
+        let byteCount = input.logicalCount
+        let start = windowPosition
+        defer {
+            bits = localBits
+            inputOffset = offset
+            flagByte = flags
+            flagBitsRemaining = flagCount
+            pendingDistance = distance
+            pendingLength = remaining
+            produced += UInt64(outputPosition)
+            if !finished, outputPosition > 0 {
+                appendLZHistory(
+                    window: window, windowMask: windowMask, windowPosition: &windowPosition,
+                    output: output, count: outputPosition
                 )
-                produced = try Checked.add(produced, UInt64(outputPosition - before))
-                if pendingLength == 0 { pendingDistance = 0 }
+            }
+        }
+
+        while outputPosition < outputLimit {
+            if remaining > 0 {
+                let count = min(remaining, outputLimit - outputPosition)
+                if distance == 1, outputPosition > 0, outputLimit - outputPosition >= 18 {
+                    let byte = output[outputPosition - 1]
+                    let destination = UnsafeMutableRawPointer(output.advanced(by: outputPosition))
+                    destination.storeBytes(of: SIMD16<UInt8>(repeating: byte), as: SIMD16<UInt8>.self)
+                    destination.storeBytes(of: UInt16(byte) * 0x101, toByteOffset: 16, as: UInt16.self)
+                } else if distance >= 18, outputPosition >= distance, outputLimit - outputPosition >= 18 {
+                    let source = UnsafeRawPointer(output.advanced(by: outputPosition - distance))
+                    let destination = UnsafeMutableRawPointer(output.advanced(by: outputPosition))
+                    destination.storeBytes(of: source.loadUnaligned(as: SIMD16<UInt8>.self), as: SIMD16<UInt8>.self)
+                    destination.storeBytes(
+                        of: source.loadUnaligned(fromByteOffset: 16, as: UInt16.self),
+                        toByteOffset: 16, as: UInt16.self
+                    )
+                } else {
+                    copyLZMatch(
+                        window: window, windowMask: windowMask, windowPosition: start,
+                        distance: distance, output: output, outputPosition: outputPosition, count: count
+                    )
+                }
+                outputPosition += count
+                remaining -= count
                 continue
             }
 
+            let position: Int
+            let length: Int
             switch method {
-            case Method.lzs:
-                try decodeLZSToken(into: output, outputPosition: &outputPosition)
-            case Method.lz5:
-                try decodeLZ5Token(into: output, outputPosition: &outputPosition)
+            case .lzs:
+                let word = localBits.peek(27)
+                let literalFlags: UInt32 = (1 << 26) | (1 << 17) | (1 << 8)
+                if word & literalFlags == literalFlags, outputLimit - outputPosition >= 3 {
+                    localBits.consumePeeked(27)
+                    guard !localBits.overrun else { throw KaitoError.truncated }
+                    output[outputPosition] = UInt8(truncatingIfNeeded: word >> 18)
+                    output[outputPosition + 1] = UInt8(truncatingIfNeeded: word >> 9)
+                    output[outputPosition + 2] = UInt8(truncatingIfNeeded: word)
+                    outputPosition += 3
+                    continue
+                }
+                let value = word >> 11
+                let literal = value & 0x8000 != 0
+                localBits.consumePeeked(literal ? 9 : 16)
+                guard !localBits.overrun else { throw KaitoError.truncated }
+                if literal {
+                    output[outputPosition] = UInt8(truncatingIfNeeded: value >> 7)
+                    outputPosition += 1
+                    continue
+                }
+                position = Int(value >> 4)
+                length = Int(value & 15) + 2
+            case .lz5:
+                if flagCount == 0 {
+                    guard offset < byteCount else { throw KaitoError.truncated }
+                    flags = bytes[offset]
+                    offset += 1
+                    if flags == 0xFF, byteCount - offset >= 8, outputLimit - outputPosition >= 8 {
+                        output.advanced(by: outputPosition).update(from: bytes.advanced(by: offset), count: 8)
+                        outputPosition += 8
+                        offset += 8
+                        continue
+                    }
+                    flagCount = 8
+                }
+                let literal = flags & 1 != 0
+                flags >>= 1
+                flagCount -= 1
+                guard offset < byteCount else { throw KaitoError.truncated }
+                let low = bytes[offset]
+                offset += 1
+                if literal {
+                    output[outputPosition] = low
+                    outputPosition += 1
+                    continue
+                }
+                guard offset < byteCount else { throw KaitoError.truncated }
+                let high = Int(bytes[offset])
+                offset += 1
+                position = ((Int(low) | ((high & 0xF0) << 4)) + 18) & windowMask
+                length = (high & 15) + 3
             }
-        }
 
-        if produced == expectedSize {
-            guard pendingLength == 0 else {
+            guard UInt64(length) <= remainingOutput - UInt64(outputPosition) else {
                 throw KaitoError.malformed("LArc match exceeds the declared output size")
             }
-            finished = true
+            let backward = (start &+ outputPosition &- position) & windowMask
+            distance = backward == 0 ? windowSize : backward
+            remaining = length
         }
+
+        finished = UInt64(outputPosition) == remainingOutput
         return outputPosition
-    }
-
-    private func decodeLZSToken(
-        into output: UnsafeMutablePointer<UInt8>,
-        outputPosition: inout Int
-    ) throws {
-        let isLiteral = try readLZSBits(1) != 0
-        if isLiteral {
-            let byte = UInt8(truncatingIfNeeded: try readLZSBits(8))
-            try emit(byte, into: output, outputPosition: &outputPosition)
-            return
-        }
-
-        let sourcePosition = Int(try readLZSBits(11))
-        let length = Int(try readLZSBits(4)) + 2
-        try beginMatch(sourcePosition: sourcePosition, length: length)
-    }
-
-    private func decodeLZ5Token(
-        into output: UnsafeMutablePointer<UInt8>,
-        outputPosition: inout Int
-    ) throws {
-        if flagBitsRemaining == 0 {
-            flagByte = try readLZ5Byte()
-            flagBitsRemaining = 8
-        }
-        let isLiteral = (flagByte & 1) != 0
-        flagByte >>= 1
-        flagBitsRemaining -= 1
-
-        if isLiteral {
-            try emitLZ5(try readLZ5Byte(), into: output, outputPosition: &outputPosition)
-            return
-        }
-
-        let lowPosition = Int(try readLZ5Byte())
-        let packedHighAndLength = Int(try readLZ5Byte())
-        let encodedPosition = lowPosition | ((packedHighAndLength & 0xF0) << 4)
-        let sourcePosition = (encodedPosition + 18) & windowMask
-        // LZ5 uses the classic LZSS threshold of two: the encoded nibble is
-        // therefore length minus three. This differs from LZS, whose nibble
-        // is length minus two.
-        let length = (packedHighAndLength & 0x0F) + 3
-        try beginMatch(sourcePosition: sourcePosition, length: length)
-    }
-
-    private func beginMatch(sourcePosition: Int, length: Int) throws {
-        let validLengths = method == Method.lzs ? 2...17 : 3...18
-        guard sourcePosition >= 0, sourcePosition < windowSize,
-              validLengths.contains(length) else {
-            throw KaitoError.malformed("invalid LArc match")
-        }
-        let remaining = try Checked.sub(expectedSize, produced)
-        guard UInt64(length) <= remaining else {
-            throw KaitoError.malformed("LArc match exceeds the declared output size")
-        }
-
-        let backward = (windowPosition - sourcePosition) & windowMask
-        pendingDistance = backward == 0 ? windowSize : backward
-        pendingLength = length
-    }
-
-    @inline(__always)
-    private func emitLZ5(
-        _ byte: UInt8,
-        into output: UnsafeMutablePointer<UInt8>,
-        outputPosition: inout Int
-    ) throws {
-        guard produced < expectedSize else {
-            throw KaitoError.malformed("LArc output exceeds the declared size")
-        }
-        output[outputPosition] = byte
-        outputPosition += 1
-        window[windowPosition] = byte
-        windowPosition = (windowPosition + 1) & windowMask
-        produced &+= 1
-    }
-
-    private func emit(
-        _ byte: UInt8,
-        into output: UnsafeMutablePointer<UInt8>,
-        outputPosition: inout Int
-    ) throws {
-        guard produced < expectedSize else {
-            throw KaitoError.malformed("LArc output exceeds the declared size")
-        }
-        output[outputPosition] = byte
-        outputPosition += 1
-        window[windowPosition] = byte
-        windowPosition = (windowPosition + 1) & windowMask
-        produced = try Checked.add(produced, 1)
-    }
-
-    private func readLZSBits(_ count: Int) throws -> UInt32 {
-        let value = bits.read(count)
-        guard !bits.overrun else { throw KaitoError.truncated }
-        return value
-    }
-
-    private func readLZ5Byte() throws -> UInt8 {
-        guard inputOffset < input.logicalCount else { throw KaitoError.truncated }
-        let byte = input.bytes[inputOffset]
-        inputOffset += 1
-        return byte
     }
 }

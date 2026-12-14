@@ -70,13 +70,17 @@ final class StuffItMethod13: Decompressor {
         let destination = base.assumingMemoryBound(to: UInt8.self)
         let first = self.first.decoder, second = self.second.decoder, distance = self.distance.decoder
         var written = 0
+        defer {
+            appendLZHistory(window: history, windowMask: 65_535, windowPosition: &position,
+                            output: destination, count: written)
+        }
         while written < count {
             if pending == 0 {
                 let symbol = try (afterMatch ? second : first).decode(input, lsb: true)
                 if symbol < 256 {
                     let literal = UInt8(symbol)
-                    destination[written] = literal; history[position] = literal
-                    position = (position + 1) & 65_535; written += 1; remaining -= 1; afterMatch = false
+                    destination[written] = literal
+                    written += 1; remaining -= 1; afterMatch = false
                     continue
                 }
                 if symbol == 320 { throw KaitoError.truncated }
@@ -87,10 +91,8 @@ final class StuffItMethod13: Decompressor {
                 afterMatch = true
             }
             let n = min(pending, count - written)
-            for i in 0..<n {
-                let byte = history[(position - copyDistance) & 65_535]
-                destination[written + i] = byte; history[position] = byte; position = (position + 1) & 65_535
-            }
+            copyLZMatch(window: history, windowMask: 65_535, windowPosition: position,
+                        distance: copyDistance, output: destination, outputPosition: written, count: n)
             written += n; remaining -= UInt64(n); pending -= n
         }
         return written

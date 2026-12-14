@@ -1503,28 +1503,23 @@ private func decodeLZMALiteralRun(
             let sourcePosition = localDictionaryPosition >= byteDistance
                 ? localDictionaryPosition &- byteDistance
                 : dictionaryCount &- (byteDistance &- localDictionaryPosition)
-            var matchByte = dictionary[sourcePosition]
-            while symbol < 0x100 {
-                let matchBit = Int((matchByte >> 7) & 1)
+            var matchByte = Int(dictionary[sourcePosition]) << 1
+            var index = 0x101 &+ (matchByte & 0x100)
+            var probability = UInt32(literalModel[index])
+            for _ in 0..<7 {
                 matchByte <<= 1
-                let index = ((1 &+ matchBit) << 8)
-                    &+ symbol
-                let bit = Int(
-                    localDecoder.decodeBit(literalModel.advanced(by: index))
-                )
-                symbol = (symbol << 1) | bit
-                if matchBit != bit {
-                    while symbol < 0x100 {
-                        let plainBit = Int(
-                            localDecoder.decodeBit(
-                                literalModel.advanced(by: symbol)
-                            )
-                        )
-                        symbol = (symbol << 1) | plainBit
-                    }
-                    break
-                }
+                let offset = 0x100 &+ (matchByte & 0x100)
+                let left = (symbol << 1) | (index & 0x100 != 0 ? offset : 0)
+                let right = (symbol << 1) | (index & 0x200 != 0 ? offset : 0) | 1
+                let childZero = UInt32(literalModel[left])
+                let childOne = UInt32(literalModel[right])
+                let bit = localDecoder.decodeBit(probability: probability, store: literalModel.advanced(by: index))
+                index = bit == 0 ? left : right
+                probability = bit == 0 ? childZero : childOne
+                symbol = (symbol << 1) | Int(bit)
             }
+            let bit = localDecoder.decodeBit(probability: probability, store: literalModel.advanced(by: index))
+            symbol = (symbol << 1) | Int(bit)
         } else {
             symbol = decodeLZMAPlainLiteral(
                 node: literalModel,

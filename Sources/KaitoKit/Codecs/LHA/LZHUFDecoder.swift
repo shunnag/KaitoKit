@@ -29,6 +29,7 @@ final class LZHUFDecoder: Decompressor {
     private static let rootNode = nodeCount - 1
     private static let leafOffset = nodeCount
     private static let maximumFrequency = 0x8000
+    private static let hintCount = 257
     private static let windowSize = 4_096
     private static let windowMask = windowSize - 1
     private static let maximumMatchLength = 60
@@ -61,6 +62,7 @@ final class LZHUFDecoder: Decompressor {
         // also addresses the 314 synthetic leaf identifiers at 627...940.
         let frequencies: UnsafeMutablePointer<Int>
         let parents: UnsafeMutablePointer<Int>
+        let frequencyHints = UnsafeMutablePointer<Int>.allocate(capacity: LZHUFDecoder.hintCount)
         let children: UnsafeMutablePointer<Int>
 
         init() {
@@ -92,12 +94,12 @@ final class LZHUFDecoder: Decompressor {
                 frequencies[node] = frequencies[child] + frequencies[child + 1]
                 children[node] = child
                 parents[child] = node
-                parents[child + 1] = node
                 child += 2
                 node += 1
             }
             frequencies[LZHUFDecoder.nodeCount] = 0xFFFF
             parents[LZHUFDecoder.rootNode] = 0
+            frequencyHints.initialize(repeating: 0, count: LZHUFDecoder.hintCount)
         }
 
         deinit {
@@ -106,9 +108,11 @@ final class LZHUFDecoder: Decompressor {
                 count: LZHUFDecoder.nodeCount + LZHUFDecoder.symbolCount
             )
             children.deinitialize(count: LZHUFDecoder.nodeCount)
+            frequencyHints.deinitialize(count: LZHUFDecoder.hintCount)
             frequencies.deallocate()
             parents.deallocate()
             children.deallocate()
+            frequencyHints.deallocate()
         }
     }
 
@@ -116,7 +120,7 @@ final class LZHUFDecoder: Decompressor {
     private let inputStorage: LHAPackedInputStorage
     private let window: UnsafeMutablePointer<UInt8>
     private let tree: AdaptiveTree
-    private var bits: MSBFirstBitReader
+    private var bits: LHAStaticBitCursor
 
     private var windowPosition = LZHUFDecoder.windowSize
         - LZHUFDecoder.maximumMatchLength
@@ -140,10 +144,14 @@ final class LZHUFDecoder: Decompressor {
         guard end <= source.length else { throw KaitoError.truncated }
 
         let inputCount = try Checked.toInt(compressedSize)
+        guard inputCount <= Int.max / 8 else {
+            throw KaitoError.limitExceeded("LZHUF compressed input size")
+        }
         let inputStorage = try LHAPackedInputStorage(
             source: source,
             offset: offset,
-            count: inputCount
+            count: inputCount,
+            sentinelCount: 8
         )
         guard let allocation = malloc(Self.windowSize) else {
             throw KaitoError.limitExceeded("unable to allocate LZHUF dictionary")
@@ -157,9 +165,10 @@ final class LZHUFDecoder: Decompressor {
         self.inputStorage = inputStorage
         self.window = window
         self.tree = AdaptiveTree()
-        self.bits = MSBFirstBitReader(
-            borrowing: UnsafePointer(inputStorage.bytes),
-            count: inputStorage.logicalCount
+        self.bits = LHAStaticBitCursor(
+            bytes: UnsafePointer(inputStorage.bytes),
+            physicalByteCount: inputStorage.physicalCount,
+            logicalBitCount: inputCount * 8
         )
         self.finished = uncompressedSize == 0
     }
@@ -181,27 +190,40 @@ final class LZHUFDecoder: Decompressor {
         let outputLimit = try Checked.toInt(min(UInt64(buffer.count), remainingOutput))
         var outputPosition = 0
 
-        while outputPosition < outputLimit {
-            if pendingLength > 0 {
-                let before = outputPosition
-                copyLZMatchThroughWindow(
-                    window: window,
-                    windowMask: Self.windowMask,
-                    windowPosition: &windowPosition,
-                    distance: pendingDistance,
-                    remaining: &pendingLength,
-                    output: output,
-                    outputPosition: &outputPosition,
-                    outputLimit: outputLimit
+        var localBits = bits
+        var remaining = pendingLength
+        var copyDistance = pendingDistance
+        let start = windowPosition
+        defer {
+            bits = localBits
+            pendingLength = remaining
+            pendingDistance = copyDistance
+            produced += UInt64(outputPosition)
+            if !finished, outputPosition > 0 {
+                appendLZHistory(
+                    window: window, windowMask: Self.windowMask, windowPosition: &windowPosition,
+                    output: output, count: outputPosition
                 )
-                produced = try Checked.add(produced, UInt64(outputPosition - before))
-                if pendingLength == 0 { pendingDistance = 0 }
+            }
+        }
+
+        while outputPosition < outputLimit {
+            if remaining > 0 {
+                let count = min(remaining, outputLimit - outputPosition)
+                copyLZMatchFillingBuffer(
+                    window: window, windowMask: Self.windowMask, windowPosition: start,
+                    distance: copyDistance, output: output, outputPosition: outputPosition,
+                    count: count, outputLimit: outputLimit, block: SIMD16<UInt8>.self
+                )
+                outputPosition += count
+                remaining -= count
                 continue
             }
 
-            let symbol = try decodeSymbol()
+            let symbol = try decodeSymbol(&localBits)
             if symbol < 256 {
-                try emit(UInt8(symbol), into: output, outputPosition: &outputPosition)
+                output[outputPosition] = UInt8(symbol)
+                outputPosition += 1
                 continue
             }
 
@@ -209,120 +231,96 @@ final class LZHUFDecoder: Decompressor {
             guard (3...Self.maximumMatchLength).contains(length) else {
                 throw KaitoError.malformed("invalid LZHUF match length")
             }
-            let distance = try decodePosition() + 1
+            let distance = try decodePosition(&localBits) + 1
             guard (1...Self.windowSize).contains(distance) else {
                 throw KaitoError.malformed("invalid LZHUF match distance")
             }
-            let remaining = try Checked.sub(expectedSize, produced)
-            guard UInt64(length) <= remaining else {
+            guard UInt64(length) <= remainingOutput - UInt64(outputPosition) else {
                 throw KaitoError.malformed("LZHUF match exceeds the declared output size")
             }
-            pendingDistance = distance
-            pendingLength = length
+            remaining = length
+            copyDistance = distance
         }
 
-        if produced == expectedSize {
-            guard pendingLength == 0 else {
-                throw KaitoError.malformed("LZHUF match exceeds the declared output size")
-            }
-            finished = true
-        }
+        finished = UInt64(outputPosition) == remainingOutput
         return outputPosition
     }
 
-    private func emit(
-        _ byte: UInt8,
-        into output: UnsafeMutablePointer<UInt8>,
-        outputPosition: inout Int
-    ) throws {
-        guard produced < expectedSize else {
-            throw KaitoError.malformed("LZHUF output exceeds the declared size")
-        }
-        output[outputPosition] = byte
-        outputPosition += 1
-        window[windowPosition] = byte
-        windowPosition = (windowPosition + 1) & Self.windowMask
-        produced = try Checked.add(produced, 1)
-    }
-
-    private func decodeSymbol() throws -> Int {
+    @inline(__always)
+    private func decodeSymbol(_ bits: inout LHAStaticBitCursor) throws -> Int {
+        var selected = Self.rootNode
         var node = tree.children[Self.rootNode]
         while node < Self.nodeCount {
-            guard node >= 0, node + 1 < Self.nodeCount else {
+            guard node >= 0, node < Self.rootNode else {
                 throw KaitoError.malformed("invalid LZHUF adaptive tree")
             }
-            node += Int(try readBits(1))
-            node = tree.children[node]
+            selected = node + Int(bits.read(1))
+            node = tree.children[selected]
         }
+        guard !bits.overrun else { throw KaitoError.truncated }
         let symbol = node - Self.leafOffset
         guard (0..<Self.symbolCount).contains(symbol) else {
             throw KaitoError.malformed("invalid LZHUF adaptive symbol")
         }
-        try updateTree(for: symbol)
+        if tree.frequencies[Self.rootNode] >= Self.maximumFrequency {
+            try reconstructTree()
+            selected = tree.parents[node]
+        }
+        node = selected
+        while node != Self.rootNode {
+            guard node >= 0, node < Self.rootNode else {
+                throw KaitoError.malformed("invalid LZHUF adaptive parent")
+            }
+            let promoted = try promote(node)
+            node = tree.parents[promoted & ~1]
+        }
+        tree.frequencies[Self.rootNode] += 1
         return symbol
     }
 
-    private func decodePosition() throws -> Int {
-        let prefix = Int(try bits.peek(8))
-        guard !bits.overrun else { throw KaitoError.truncated }
+    @inline(__always)
+    private func decodePosition(_ bits: inout LHAStaticBitCursor) throws -> Int {
+        let value = bits.peek(14)
+        let prefix = Int(value >> 6)
         let entry = Self.positionTable[prefix]
         let length = Int(entry & 0x00FF)
         let upper = Int(entry >> 8)
         guard (3...8).contains(length), (0..<64).contains(upper) else {
             throw KaitoError.malformed("invalid LZHUF position prefix")
         }
-        try bits.consume(length)
+        bits.consumePeeked(length + 6)
         guard !bits.overrun else { throw KaitoError.truncated }
-        let lower = Int(try readBits(6))
+        let lower = Int(value >> (8 - length)) & 63
         return (upper << 6) | lower
     }
 
-    private func readBits(_ count: Int) throws -> UInt32 {
-        let value = try bits.read(count)
-        guard !bits.overrun else { throw KaitoError.truncated }
-        return value
-    }
-
-    private func updateTree(for symbol: Int) throws {
-        if tree.frequencies[Self.rootNode] >= Self.maximumFrequency {
-            try reconstructTree()
-        }
-
-        var node = tree.parents[symbol + Self.leafOffset]
-        while true {
-            // Node zero is a real (usually low-frequency) tree node. The
-            // zero stored as the root's parent is distinguished by checking
-            // it only after processing the current node.
-            guard node >= 0, node <= Self.rootNode else {
-                throw KaitoError.malformed("invalid LZHUF adaptive parent")
-            }
-            let newFrequency = tree.frequencies[node] + 1
-            tree.frequencies[node] = newFrequency
-
-            if newFrequency > tree.frequencies[node + 1] {
-                var target = node + 1
-                while newFrequency > tree.frequencies[target + 1] {
-                    target += 1
-                    guard target <= Self.rootNode else {
-                        throw KaitoError.malformed("invalid LZHUF frequency ordering")
-                    }
+    @inline(__always)
+    private func promote(_ node: Int) throws -> Int {
+        let frequency = tree.frequencies[node]
+        var target = node
+        if frequency == tree.frequencies[node + 1] {
+            target = node + 1
+            if frequency < Self.hintCount {
+                let hint = tree.frequencyHints[frequency]
+                if hint >= target, tree.frequencies[hint] == frequency {
+                    target = hint
                 }
-
-                tree.frequencies[node] = tree.frequencies[target]
-                tree.frequencies[target] = newFrequency
-
-                let firstChildren = tree.children[node]
-                try setParent(of: firstChildren, to: target)
-                let secondChildren = tree.children[target]
-                tree.children[target] = firstChildren
-                try setParent(of: secondChildren, to: node)
-                tree.children[node] = secondChildren
-                node = target
             }
-            let parent = tree.parents[node]
-            if parent == 0 { break }
-            node = parent
+            while frequency == tree.frequencies[target + 1] {
+                target += 1
+                guard target < Self.rootNode else {
+                    throw KaitoError.malformed("invalid LZHUF frequency ordering")
+                }
+            }
+            if frequency < Self.hintCount { tree.frequencyHints[frequency] = target - 1 }
+            let child = tree.children[node]
+            try setParent(of: child, to: target)
+            try setParent(of: tree.children[target], to: node)
+            tree.children[node] = tree.children[target]
+            tree.children[target] = child
         }
+        tree.frequencies[target] = frequency + 1
+        return target
     }
 
     private func reconstructTree() throws {
@@ -368,20 +366,11 @@ final class LZHUFDecoder: Decompressor {
         tree.parents[Self.rootNode] = 0
     }
 
+    @inline(__always)
     private func setParent(of children: Int, to parent: Int) throws {
-        if children >= Self.leafOffset {
-            let maximumLeaf = Self.leafOffset + Self.symbolCount
-            guard children < maximumLeaf else {
-                throw KaitoError.malformed("invalid LZHUF leaf identifier")
-            }
-            tree.parents[children] = parent
-            return
-        }
-
-        guard children >= 0, children + 1 < Self.nodeCount else {
-            throw KaitoError.malformed("invalid LZHUF child pair")
+        guard (0..<(Self.leafOffset + Self.symbolCount)).contains(children) else {
+            throw KaitoError.malformed("invalid LZHUF child identifier")
         }
         tree.parents[children] = parent
-        tree.parents[children + 1] = parent
     }
 }

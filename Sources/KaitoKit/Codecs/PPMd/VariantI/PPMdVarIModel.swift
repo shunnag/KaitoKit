@@ -99,10 +99,10 @@ final class PPMdVarIModel {
         self.maximumOrder = maximumOrder
         self.restoreMethod = restoreMethod
         arena = try PPMdVarISuballocator(memorySize: memorySize)
-        charMask = .allocate(capacity: 256)
+        charMask = .allocate(capacity: 512)
         binSumm = .allocate(capacity: Self.binarySummaryRows * Self.binarySummaryColumns)
         see = .allocate(capacity: Self.seeRows * Self.seeColumns)
-        charMask.initialize(repeating: 0, count: 256)
+        charMask.initialize(repeating: 0, count: 512)
         binSumm.initialize(repeating: 0, count: Self.binarySummaryRows * Self.binarySummaryColumns)
         see.initialize(repeating: SEE(0), count: Self.seeRows * Self.seeColumns)
         // 確保後の例外は全プロパティの初期化後に発生させ、失敗時も解放処理を通す。
@@ -110,7 +110,7 @@ final class PPMdVarIModel {
     }
 
     deinit {
-        charMask.deinitialize(count: 256)
+        charMask.deinitialize(count: 512)
         charMask.deallocate()
         binSumm.deinitialize(count: Self.binarySummaryRows * Self.binarySummaryColumns)
         binSumm.deallocate()
@@ -340,30 +340,24 @@ final class PPMdVarIModel {
         // H/I scan counts unmasked states without a branch or scratch offsets.
         // No range/SEE operation allocates; update2 ends pointer use.
         let states = try arena.checkedBytes(base, count: (n + 1) * Self.stateSize)
-        let scan = PPMdStateScan.unmaskedForVariantI(in: states, count: n + 1,
-                                                    mask: charMask, escapeCount: escapeCount)
+        let weights = charMask + 256
+        let scan = PPMdStateScan.measure(in: states, count: n + 1, mask: charMask,
+                                         escapeCount: escapeCount, weights: weights)
         guard scan.count == expected else { throw malformed("inconsistent symbol mask") }
         let high = scan.frequency
         let total = high + estimator.scale
         let threshold = try decoder.threshold(total: total)
         if threshold < high {
-            var low = 0
-            var stateBytes = states
-            for i in 0...n {
-                let available = charMask[Int(stateBytes.pointee)] != escapeCount ? 1 : 0
-                let f = Int(stateBytes[1]) &* available
-                let next = low &+ f
-                if threshold < next {
-                    try decoder.remove(low: low, high: next)
-                    if let index = estimator.index { see[index].update() }
-                    else { dummySEE.update() }
-                    try update2(c, base + Offset(i * Self.stateSize))
-                    return
-                }
-                low = next
-                stateBytes += Self.stateSize
+            guard let selection = PPMdStateScan.select(in: states, count: n + 1, mask: charMask,
+                                                      escapeCount: escapeCount, weights: weights,
+                                                      threshold: threshold) else {
+                throw malformed("unmasked symbol is missing")
             }
-            throw malformed("unmasked symbol is missing")
+            try decoder.remove(low: selection.low, high: selection.low + selection.frequency)
+            if let index = estimator.index { see[index].update() }
+            else { dummySEE.update() }
+            try update2(c, base + Offset(selection.index * Self.stateSize))
+            return
         }
         try decoder.remove(low: high, high: total)
         numberMasked = n

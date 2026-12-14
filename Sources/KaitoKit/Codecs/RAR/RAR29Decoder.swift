@@ -595,9 +595,15 @@ final class RAR29Decoder: Decompressor {
                         }
                         let byte = UInt8(truncatingIfNeeded: symbol)
                         window[windowPosition] = byte
-                        windowPosition += 1
-                        historySize = min(windowSize, historySize + 1)
-                        outputPosition += 1
+                        let limit = min(runEnd &- windowPosition, Int(clamping: expectedSize &- outputPosition))
+                        let amount = 1 &+ RARLiteralRun.decode(
+                            primary: mainCodes.primary, symbolBias: 1, input: bits.bytes,
+                            bitLimit: bits.byteCount * 8, bitPosition: &bits.bitOffset,
+                            into: window.advanced(by: windowPosition &+ 1), capacity: limit &- 1
+                        )
+                        windowPosition &+= amount
+                        historySize = min(windowSize, historySize &+ amount)
+                        outputPosition &+= UInt64(amount)
                         continue
                     }
 
@@ -1333,42 +1339,11 @@ final class RAR29Decoder: Decompressor {
     ) {
         if distance == 1 {
             memset(window + position, Int32(window[(position - 1) & mask]), count)
-        } else {
-            if count <= 8 {
-                for index in 0..<count {
-                    window[position + index] = window[(position + index - distance) & mask]
-                }
-                return
-            }
-            // The destination is contiguous by the run boundary in read().
-            // A source wholly inside the ring needs no wrap checks per word.
-            let source = (position - distance) & mask
-            if count >= 16, distance >= 16, count <= mask + 1 - source {
-                let destination = window + position
-                let history = window + source
-                if distance >= count || source >= position {
-                    destination.update(from: history, count: count)
-                } else {
-                    let target = UnsafeMutableRawPointer(destination)
-                    let origin = UnsafeRawPointer(history)
-                    let last = count - 16
-                    var index = 0
-                    while index < last {
-                        let word = origin.loadUnaligned(fromByteOffset: index, as: SIMD16<UInt8>.self)
-                        target.storeBytes(of: word, toByteOffset: index, as: SIMD16<UInt8>.self)
-                        index += 16
-                    }
-                    // The final word may re-write a suffix of the previous one.
-                    // Its source ends before the destination word begins.
-                    let word = origin.loadUnaligned(fromByteOffset: last, as: SIMD16<UInt8>.self)
-                    target.storeBytes(of: word, toByteOffset: last, as: SIMD16<UInt8>.self)
-                }
-                return
-            }
-            var cursor = position
-            copyMatchWithinWindow(window: window, windowMask: mask, position: &cursor,
-                                  distance: distance, count: count)
+            return
         }
+        var cursor = position
+        copyMatchWithinWindow(window: window, windowMask: mask, position: &cursor,
+                              distance: distance, count: count)
     }
 
     private func decodeFailure(from error: KaitoError) -> DecodeFailure {
@@ -1458,7 +1433,7 @@ private struct RAR29RawBitCursor {
 /// `(bitCount, symbol + 1)`;
 /// zero therefore remains an invalid-prefix sentinel for incomplete trees.
 final class RAR29HuffmanTable {
-    private static let primaryBits = 10
+    private static let primaryBits = RARLiteralRun.primaryBits
     private static let primaryCount = 1 << primaryBits
     private static let maximumBits = 15
     private static let lookupCount = 1 << maximumBits
@@ -1592,8 +1567,8 @@ private struct RAR29HuffmanCursor {
     @inline(__always)
     func decode(bits: inout RAR29RawBitCursor) -> Int {
         let prefix = Int(bits.peek(15))
-        var record = primary[prefix >> 5]
-        if record == 0, lookupBits > 10 {
+        var record = primary[prefix >> (15 - RARLiteralRun.primaryBits)]
+        if record == 0, lookupBits > RARLiteralRun.primaryBits {
             record = lookup[prefix >> (15 - lookupBits)]
         }
         guard record != 0 else { return -1 }

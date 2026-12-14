@@ -74,6 +74,38 @@ final class LHLegacyDecoderTests: XCTestCase {
         )
     }
 
+    func testLZHUFFrequencyRebuildsMatchLhasaAcrossReadSizes() throws {
+        var state: UInt32 = 0x1234_5678
+        var packed = Data(capacity: 262_144)
+        for _ in 0..<262_144 {
+            state = state &* 1_664_525 &+ 1_013_904_223
+            packed.append(UInt8(truncatingIfNeeded: state >> 24))
+        }
+        for size in [13, 4_097, 131_072] {
+            let decoder = try makeLZHUF(packed, size: 1_048_576)
+            let prefix = try readPrefix(decoder, count: 524_288, bufferSize: size)
+            XCTAssertEqual(
+                prefix.sha256Hex,
+                "c7b827249f678f79eef4466df2a16576d3acf8481d691dcbbcea8dcae4c826d2"
+            )
+        }
+    }
+
+    func testLZHUFRejectsMissingBitsAndOverlongMatch() throws {
+        for count in 0...3 {
+            let decoder = try makeLZHUF(Data(repeating: 0, count: count), size: 61)
+            XCTAssertThrowsError(try drain(decoder, bufferSize: 37)) {
+                XCTAssertEqual($0 as? KaitoError, KaitoError.truncated)
+            }
+        }
+        let decoder = try makeLZHUF(Data(repeating: 0, count: 4), size: 60)
+        XCTAssertThrowsError(try drain(decoder, bufferSize: 1)) { error in
+            guard case .malformed = error as? KaitoError else {
+                return XCTFail("unexpected error: \(error)")
+            }
+        }
+    }
+
     func testHandcraftedLegacyArchiveAgainstLhasa() throws {
         guard let lhasaURL = LHATestSupport.lhasaExecutableURL else {
             throw XCTSkip("set KAITOKIT_LHA_EXECUTABLE or install lhasa")
@@ -202,6 +234,63 @@ final class LHLegacyDecoderTests: XCTestCase {
             XCTAssertThrowsError(try drain(decoder, bufferSize: 31), "prefix \(length)") {
                 XCTAssertEqual($0 as? KaitoError, KaitoError.truncated)
             }
+        }
+    }
+
+    func testLZ5LiteralGroupsAndMatchesAcrossWindowAndReadBoundaries() throws {
+        var packed = Data()
+        var expected = Data()
+        for group in 0..<513 {
+            packed.append(0xFF)
+            for index in 0..<8 {
+                let byte = UInt8(truncatingIfNeeded: group * 29 + index * 5)
+                packed.append(byte)
+                expected.append(byte)
+            }
+        }
+        for pass in 0..<64 {
+            packed.append(0)
+            for (index, distance) in [4_096, 1, 2, 17, 18, 19, 2_047, 4_095].enumerated() {
+                let length = 3 + (pass + index) % 16
+                let position = (expected.count - distance - 18) & 4_095
+                packed.append(UInt8(truncatingIfNeeded: position))
+                packed.append(UInt8(((position >> 4) & 0xF0) | (length - 3)))
+                for _ in 0..<length { expected.append(expected[expected.count - distance]) }
+            }
+        }
+        for chunk in [1, 7, 8, 17, 18, 19, 127, 4_095, 4_096, 4_097, 131_072] {
+            let decoder = try makeLArc(packed, size: UInt64(expected.count), method: "-lz5-")
+            XCTAssertEqual(try drain(decoder, bufferSize: chunk), expected, "chunk \(chunk)")
+        }
+        for suffix in [1, 2, 3, 16, 17, 18] {
+            let decoder = try makeLArc(packed.dropLast(suffix), size: UInt64(expected.count), method: "-lz5-")
+            XCTAssertThrowsError(try drain(decoder, bufferSize: 131_072)) {
+                XCTAssertEqual($0 as? KaitoError, .truncated)
+            }
+        }
+    }
+
+    func testLArcBulkPathsRespectLogicalEndAndLeaveOutputTailAlone() throws {
+        let group = Data([0xFF, 1, 2, 3, 4, 5, 6, 7, 8])
+        for size in 1...8 {
+            let decoder = try makeLArc(group, size: UInt64(size), method: "-lz5-")
+            var result = Data(repeating: 0xCC, count: 32)
+            XCTAssertEqual(try result.withUnsafeMutableBytes { try decoder.read(into: $0) }, size)
+            XCTAssertEqual(result.prefix(size), group.dropFirst().prefix(size))
+            XCTAssertEqual(result.dropFirst(size), Data(repeating: 0xCC, count: 32 - size))
+            XCTAssertTrue(decoder.isFinished)
+            let short = try makeLArc(group.prefix(size), size: UInt64(size), method: "-lz5-")
+            XCTAssertThrowsError(try drain(short, bufferSize: 32)) {
+                XCTAssertEqual($0 as? KaitoError, .truncated)
+            }
+        }
+
+        let triples = Data(repeating: 0xFF, count: 4)
+        let complete = try makeLArc(triples, size: 3, method: "-lzs-")
+        XCTAssertEqual(try drain(complete, bufferSize: 32), Data(repeating: 0xFF, count: 3))
+        let short = try makeLArc(triples.dropLast(), size: 3, method: "-lzs-")
+        XCTAssertThrowsError(try drain(short, bufferSize: 32)) {
+            XCTAssertEqual($0 as? KaitoError, .truncated)
         }
     }
 

@@ -21,6 +21,23 @@ final class SevenZipFilterTests: XCTestCase {
         XCTAssertEqual(try drain(decoder, bufferSize: 1), expected)
     }
 
+    func testDeltaAllDistancesAcrossUnevenReads() throws {
+        let expected = (0..<1_027).map { UInt8(truncatingIfNeeded: $0 &* 137 &+ $0 / 11) }
+        for distance in 1...256 {
+            let encoded = expected.indices.map { index in
+                index < distance ? expected[index] : expected[index] &- expected[index - distance]
+            }
+            for chunk in [17, 257, 509] {
+                let decoder = try DeltaFilterDecompressor(
+                    input: TestChunkDecompressor(encoded, maximumRead: chunk),
+                    distance: distance,
+                    expectedSize: UInt64(expected.count)
+                )
+                XCTAssertEqual(try drain(decoder, bufferSize: 395), expected, "distance=\(distance), chunk=\(chunk)")
+            }
+        }
+    }
+
     func testX86BCJMatches7ZipEncodedBytesAcrossEveryBoundary() throws {
         let original = try Hex.bytes(
             "58e80000000059e9fbffffff5a0f853412000057e800000000"
@@ -84,6 +101,20 @@ final class SevenZipFilterTests: XCTestCase {
             putUInt32LE(filtered, into: &encoded, at: offset)
         }
         try assertBranchDecode(encoded: encoded, expected: original, filter: .arm64)
+    }
+
+    func testARM64IsolatedBLPrefixesInEachLane() throws {
+        for prefix: UInt32 in 0x94...0x97 {
+            for lane in 0..<4 {
+                let offset = 32 + 4 * lane
+                let instruction = (prefix << 24) | 0x1234
+                var encoded = [UInt8](repeating: 0, count: 83)
+                var expected = encoded
+                putUInt32LE(instruction, into: &encoded, at: offset)
+                putUInt32LE(instruction - UInt32(offset / 4), into: &expected, at: offset)
+                try assertBranchDecode(encoded: encoded, expected: expected, filter: .arm64)
+            }
+        }
     }
 
     func testPowerPCFilterMatches7ZipEncodedBytes() throws {
@@ -169,6 +200,24 @@ final class SevenZipFilterTests: XCTestCase {
             jump: [0, 0, 0, 6],
             expected: [0x0F, 0x85, 0, 0, 0, 0]
         )
+    }
+
+    func testBCJ2ConditionalJumpAcrossVectorAndOutputBoundaries() throws {
+        let prefix = [UInt8](repeating: 0x90, count: 31) + [0x0F, 0x81]
+        let suffix = [UInt8](repeating: 0x90, count: 40)
+        let expected = prefix + [0, 0, 0, 0] + suffix
+        for chunk in [16, 32, 33, 64] {
+            for capacity in [16, 32, 33, 34, 35, 36, 37, 64, 80] {
+                let decoder = try BCJ2Decompressor(
+                    main: TestChunkDecompressor(prefix + suffix, maximumRead: chunk),
+                    call: TestChunkDecompressor([], maximumRead: 1),
+                    jump: TestChunkDecompressor([0, 0, 0, 37], maximumRead: 1),
+                    range: TestChunkDecompressor([0, 0x80, 0, 0, 0], maximumRead: 1),
+                    expectedSize: UInt64(expected.count)
+                )
+                XCTAssertEqual(try drain(decoder, bufferSize: capacity), expected, "chunk \(chunk), capacity \(capacity)")
+            }
+        }
     }
 
     func testBCJ2ZeroDecisionLeavesMainBytesInPlace() throws {
@@ -401,7 +450,7 @@ final class SevenZipFilterTests: XCTestCase {
         expected: [UInt8],
         filter: SevenZipBranchFilter
     ) throws {
-        for chunk in [1, 2, 3, 4, 5, 7, 31] {
+        for chunk in [1, 2, 3, 4, 5, 7, 16, 31, 64] {
             let decoder = try BCJFilterDecompressor(
                 input: TestChunkDecompressor(encoded, maximumRead: chunk),
                 filter: filter,

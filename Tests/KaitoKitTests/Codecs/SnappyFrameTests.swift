@@ -1,3 +1,4 @@
+import CBzip2
 import Foundation
 @testable import KaitoKit
 import XCTest
@@ -115,6 +116,30 @@ final class SnappyFrameTests: XCTestCase {
     // MARK: - Independent oracles
 
     /// 仕様書の値と RFC 3720 B.4 の CRC-32C、そこから手で求めた masked 値を固定する。
+    func testCRC32CMatchesBitRecurrenceAtWordLaneAndChunkBoundaries() {
+        var crc = UInt32.max
+        var bytes: [UInt8] = [0xA5, 0x42, 0xEF]
+        let lengths = Set(Array(0...208) + [255, 256, 257, 16383, 16384, 32767, 32768, 49152, 65535, 65536, 65537])
+        for count in 0...65537 {
+            if lengths.contains(count) {
+                XCTAssertEqual(SnappyFrameDecompressor.crc32c(Array(bytes.dropFirst(3))), ~crc, "size \(count)")
+                #if arch(arm64) || arch(x86_64)
+                if kk_crc32c_supported() != 0 {
+                    bytes.withUnsafeBufferPointer { buffer in
+                        let start = buffer.baseAddress!.advanced(by: 3)
+                        XCTAssertEqual(kk_crc32c(start, count, 0), ~crc, "scalar \(count)")
+                        XCTAssertEqual(kk_crc32c(start, count, kk_crc16_has_folding()), ~crc, "folded \(count)")
+                    }
+                }
+                #endif
+            }
+            let next = UInt8(truncatingIfNeeded: count * 73 + (count >> 5) + (count >> 13))
+            bytes.append(next)
+            crc ^= UInt32(next)
+            for _ in 0..<8 { crc = (crc >> 1) ^ (crc & 1 == 0 ? 0 : 0x82F6_3B78) }
+        }
+    }
+
     func testCRC32CAndStreamIdentifierKnownAnswers() {
         XCTAssertEqual(SnappyFrameDecompressor.crc32c(Array("123456789".utf8)), 0xE306_9283)
         XCTAssertEqual(SnappyFrameDecompressor.crc32c([UInt8](repeating: 0, count: 32)), 0x8A91_36AA)
@@ -268,8 +293,29 @@ final class SnappyFrameTests: XCTestCase {
 
     // MARK: - Raw Snappy block
 
+    func testCopyLengthsAtExactAndPaddedBoundaries() throws {
+        for distance in [1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64] {
+            let seed = (0..<distance).map { UInt8(truncatingIfNeeded: $0 * 31 + 7) }
+            let literal: [UInt8] = distance <= 60 ? [UInt8((distance - 1) << 2)] : [0xF0, 63]
+            for length in 1...64 {
+                for padding in [0, 63, 64] {
+                    var expected = seed
+                    for index in 0..<length { expected.append(seed[index % distance]) }
+                    var block = encodeVarint(expected.count + padding) + literal + seed
+                    block += [UInt8(((length - 1) << 2) | 2), UInt8(distance), 0]
+                    if padding > 0 {
+                        let suffix = [UInt8](repeating: 0xB6, count: padding)
+                        block += [0xF0, UInt8(padding - 1)] + suffix
+                        expected += suffix
+                    }
+                    XCTAssertEqual(try SnappyBlockDecoder.decode(block, maximumLength: expected.count), expected,
+                                   "distance \(distance), length \(length), padding \(padding)")
+                }
+            }
+        }
+    }
+
     func testBlockCopiesIncludingOverlap() throws {
-        // literal "ab" + 1-byte-offset copy (offset 2, length 10): 重なりのある copy は 1 byte ずつ進む。
         let overlap: [UInt8] = encodeVarint(12) + [0x04] + Array("ab".utf8) + [UInt8((10 - 4) << 2 | 1), 2]
         XCTAssertEqual(try SnappyBlockDecoder.decode(overlap, maximumLength: 65_536), Array("abababababab".utf8))
 

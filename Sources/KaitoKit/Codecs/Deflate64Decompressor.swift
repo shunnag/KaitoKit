@@ -102,7 +102,13 @@ public final class Deflate64Decompressor: Decompressor {
         // State is local for the entire call, including throwing reads. Commit the
         // consumed input and partially written history on both success and failure.
         var state = self.state
-        defer { self.state = state }
+        defer {
+            if outputOffset > 0 {
+                appendLZHistory(window: window, windowMask: Self.windowSize - 1,
+                                windowPosition: &state.windowOffset, output: output, count: outputOffset)
+            }
+            self.state = state
+        }
         // totalOutput <= expectedSize and UInt64.max is maintained at every write.
         // Each literal's outputOffset < literalLimit proves both additions safe;
         // no checked arithmetic or optional expected-size lookup is needed per byte.
@@ -138,15 +144,9 @@ public final class Deflate64Decompressor: Decompressor {
                 guard state.inputOffset < state.inputCount else { throw KaitoError.truncated }
                 let count = min(storedRemaining, min(literalLimit - outputOffset,
                                                      state.inputCount - state.inputOffset))
-                // count fits the caller, initialized input prefix, and remaining
-                // output budget. Split history at its ring edge; count <= 65535.
                 let source = input.advanced(by: state.inputOffset)
                 output.advanced(by: outputOffset).update(from: source, count: count)
-                let first = min(count, Self.windowSize - state.windowOffset)
-                window.advanced(by: state.windowOffset).update(from: source, count: first)
-                if first < count { window.update(from: source.advanced(by: first), count: count - first) }
                 state.inputOffset += count
-                state.windowOffset = (state.windowOffset + count) & (Self.windowSize - 1)
                 state.totalOutput &+= UInt64(count)
                 outputOffset += count
                 storedRemaining -= count
@@ -155,34 +155,54 @@ public final class Deflate64Decompressor: Decompressor {
                 guard let literalDecoder else {
                     throw KaitoError.malformed("Deflate64 block has no literal decoder")
                 }
-                // Keep the table and state borrowed across literal runs.
-                try literalDecoder.table.withUnsafeBufferPointer { table in
-                    while outputOffset < outputCapacity, blockMode == .compressed {
-                        let symbol = try decode(using: literalDecoder, table: table, state: &state)
-                        switch symbol {
-                        case 0...255:
-                            try emit(UInt8(symbol), into: output, at: &outputOffset,
-                                     limit: literalLimit, state: &state)
-                        case 256:
-                            try finishBlock(state: &state)
-                            return
-                        case 257...285:
-                            let length = try decodeLength(symbol: symbol, state: &state)
-                            guard let distanceDecoder else {
-                                throw KaitoError.malformed("Deflate64 length appears without a distance alphabet")
+                let distanceDecoder = self.distanceDecoder
+                try (distanceDecoder?.table ?? []).withUnsafeBufferPointer { distanceTable in
+                    try literalDecoder.table.withUnsafeBufferPointer { table in
+                        while outputOffset < outputCapacity {
+                            let symbol = try decode(using: literalDecoder, table: table, state: &state)
+                            switch symbol {
+                            case 0...255:
+                                try emit(UInt8(symbol), into: output, at: &outputOffset,
+                                         limit: literalLimit, state: &state)
+                                while state.availableBits >= literalDecoder.primaryBits, outputOffset < literalLimit {
+                                    let entry = table[Int(state.bitReservoir & literalDecoder.primaryMask)]
+                                    guard UInt32(bitPattern: entry.value) < 256 else { break }
+                                    state.bitReservoir &>>= entry.bitCount
+                                    state.availableBits &-= Int(entry.bitCount)
+                                    output[outputOffset] = UInt8(truncatingIfNeeded: entry.value)
+                                    outputOffset &+= 1
+                                    state.totalOutput &+= 1
+                                }
+                            case 256:
+                                try finishBlock(state: &state)
+                                return
+                            case 257...285:
+                                let length = try decodeLength(symbol: symbol, state: &state)
+                                guard let distanceDecoder else {
+                                    throw KaitoError.malformed("Deflate64 length appears without a distance alphabet")
+                                }
+                                let distanceSymbol = try decode(using: distanceDecoder, table: distanceTable, state: &state)
+                                let distance = try decodeDistance(symbol: distanceSymbol, state: &state)
+                                guard UInt64(distance) <= min(state.totalOutput, UInt64(Self.windowSize)) else {
+                                    throw KaitoError.malformed("Deflate64 match refers beyond available history")
+                                }
+                                if length <= literalLimit &- outputOffset {
+                                    copyLZMatch(window: window, windowMask: Self.windowSize - 1,
+                                                windowPosition: state.windowOffset, distance: distance,
+                                                output: output, outputPosition: outputOffset, count: length)
+                                    outputOffset &+= length
+                                    state.totalOutput &+= UInt64(length)
+                                } else {
+                                    state.matchDistance = distance
+                                    state.matchRemaining = length
+                                    try copyMatch(into: output, outputOffset: &outputOffset,
+                                                  limit: outputCapacity, state: &state)
+                                }
+                            case 286, 287:
+                                throw KaitoError.malformed("reserved Deflate64 literal/length symbol \(symbol)")
+                            default:
+                                throw KaitoError.malformed("invalid Deflate64 literal/length symbol \(symbol)")
                             }
-                            let distanceSymbol = try decode(using: distanceDecoder, state: &state)
-                            let distance = try decodeDistance(symbol: distanceSymbol, state: &state)
-                            guard UInt64(distance) <= min(state.totalOutput, UInt64(Self.windowSize)) else {
-                                throw KaitoError.malformed("Deflate64 match refers beyond available history")
-                            }
-                            state.matchDistance = distance
-                            state.matchRemaining = length
-                            return
-                        case 286, 287:
-                            throw KaitoError.malformed("reserved Deflate64 literal/length symbol \(symbol)")
-                        default:
-                            throw KaitoError.malformed("invalid Deflate64 literal/length symbol \(symbol)")
                         }
                     }
                 }
@@ -260,12 +280,9 @@ public final class Deflate64Decompressor: Decompressor {
             }
             throw KaitoError.malformed("Deflate64 output exceeds the expected size")
         }
-        // outputOffset < limit <= outputCapacity; ring index is always masked.
         output[outputOffset] = byte
-        window[state.windowOffset] = byte
         outputOffset &+= 1
         state.totalOutput &+= 1
-        state.windowOffset = (state.windowOffset &+ 1) & (Self.windowSize - 1)
     }
 
     @inline(__always)
@@ -276,14 +293,11 @@ public final class Deflate64Decompressor: Decompressor {
         var count = min(state.matchRemaining, limit - outputOffset)
         if let expectedSize { count = Int(min(UInt64(count), expectedSize - state.totalOutput)) }
         let nextOutput = try Checked.add(state.totalOutput, UInt64(count))
-        let copyLimit = outputOffset + count
-        // Deflate64's maximum match is 65538. The shared primitive copies at
-        // most one ring turn; a second call handles the remaining two bytes.
-        while outputOffset < copyLimit {
-            copyLZMatchThroughWindow(window: window, windowMask: Self.windowSize - 1,
-                                     windowPosition: &state.windowOffset, distance: state.matchDistance,
-                                     remaining: &state.matchRemaining, output: output,
-                                     outputPosition: &outputOffset, outputLimit: copyLimit)
+        if count > 0 {
+            copyLZMatch(window: window, windowMask: Self.windowSize - 1, windowPosition: state.windowOffset,
+                        distance: state.matchDistance, output: output, outputPosition: outputOffset, count: count)
+            outputOffset += count
+            state.matchRemaining -= count
         }
         state.totalOutput = nextOutput
         if state.matchRemaining > 0, outputOffset < limit {
@@ -441,19 +455,18 @@ public final class Deflate64Decompressor: Decompressor {
         // Speculative refill uses only bytes already fetched by readBits/refillInput.
         // Never read the source just for lookahead: a short terminal code or an
         // invalid prefix must win over a later truncation or source error.
-        if state.availableBits < decoder.maximumLength {
-            while state.availableBits <= 56, state.inputOffset < state.inputCount {
-                state.bitReservoir |= UInt64(input[state.inputOffset]) << state.availableBits
-                state.inputOffset += 1
-                state.availableBits += 8
-            }
+        if state.availableBits < decoder.maximumLength, state.inputCount - state.inputOffset >= 8 {
+            let word = UnsafeRawPointer(input).loadUnaligned(fromByteOffset: state.inputOffset, as: UInt64.self)
+            state.bitReservoir |= (UInt64(littleEndian: word) & 0xffff_ffff_ffff) &<< state.availableBits
+            state.inputOffset &+= 6
+            state.availableBits &+= 48
         }
         // The constructor fills 1 << primaryBits root slots and appends every
         // secondary suffix range in full. Masks therefore stay inside this table;
         // no input bits can manufacture a table offset or an out-of-range symbol.
         while true {
             var entry = table[Int(state.bitReservoir & decoder.primaryMask)]
-            if state.availableBits >= Int(entry.bitCount), entry.value <= -2 {
+            if entry.value <= -2 {
                 let offset = Int(-entry.value - 2)
                 let mask = (UInt64(1) << entry.lookupBits) - 1
                 entry = table[offset + Int((state.bitReservoir >> decoder.primaryBits) & mask)]
@@ -468,8 +481,8 @@ public final class Deflate64Decompressor: Decompressor {
                 state.availableBits += 8
                 continue
             }
-            state.bitReservoir >>= count
-            state.availableBits -= count
+            state.bitReservoir &>>= count
+            state.availableBits &-= count
             guard entry.value >= 0 else {
                 throw KaitoError.malformed("invalid Deflate64 \(decoder.alphabet) Huffman code")
             }
@@ -500,15 +513,10 @@ public final class Deflate64Decompressor: Decompressor {
             state.availableBits += 8
         }
 
-        let mask: UInt64
-        if count == 32 {
-            mask = UInt64(UInt32.max)
-        } else {
-            mask = (UInt64(1) << count) - 1
-        }
+        let mask = (UInt64(1) &<< count) &- 1
         let value = UInt32(truncatingIfNeeded: state.bitReservoir & mask)
-        state.bitReservoir >>= count
-        state.availableBits -= count
+        state.bitReservoir &>>= count
+        state.availableBits &-= count
         return value
     }
 

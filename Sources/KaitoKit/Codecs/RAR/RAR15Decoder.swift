@@ -56,7 +56,7 @@ final class RAR15Decoder: Decompressor {
         var lCount = 0
         var flagBuf = 0
         var flagsCnt = 0
-        var oldDistances = [-1, -1, -1, -1]
+        var oldDistances = SIMD4<Int>(repeating: -1)
         var oldDistancePointer = 0
         var lastDistance = -1
         var lastLength = 0
@@ -89,9 +89,7 @@ final class RAR15Decoder: Decompressor {
 
     private let state: SolidState
     private let expectedSize: UInt64
-    private let packedBitCount: UInt64
     private var bits: MSBFirstBitReader
-    private var consumedBits: UInt64 = 0
     private var produced: UInt64 = 0
     private var pendingDistance = 0
     private var pendingLength = 0
@@ -129,17 +127,8 @@ final class RAR15Decoder: Decompressor {
         try Checked.size(UInt64(Self.windowSize), limit: limits.maxDictionarySize)
         _ = dictionarySize
         let count = try Checked.toInt(compressedSize)
-        var input = [UInt8](repeating: 0, count: count)
-        var filled = 0
-        while filled < count {
-            let read = try input.withUnsafeMutableBytes { destination in
-                try source.read(into: destination, at: try Checked.add(offset, UInt64(filled)))
-            }
-            guard read > 0, read <= count - filled else { throw KaitoError.truncated }
-            filled += read
-        }
+        let input = try readByteRange(source: source, offset: offset, count: count)
         bits = MSBFirstBitReader(bytes: input)
-        packedBitCount = try Checked.mul(compressedSize, 8)
         state = try suppliedSolidState ?? SolidState(dictionarySize: dictionarySize)
         self.expectedSize = expectedSize
         state.flagBuf = 0
@@ -157,10 +146,12 @@ final class RAR15Decoder: Decompressor {
         if let terminalError { throw terminalError }
         guard !finished, !buffer.isEmpty else { return 0 }
         do {
+            let limit = Int(min(UInt64(buffer.count), expectedSize - produced))
+            let buffer = UnsafeMutableRawBufferPointer(rebasing: buffer.prefix(limit))
             var count = 0
-            while count < buffer.count, produced < expectedSize {
+            while count < limit {
                 if pendingLength > 0 {
-                    count += try copyMatch(into: buffer, offset: count)
+                    count += copyMatch(into: buffer, offset: count)
                     continue
                 }
                 if state.stMode != 0 {
@@ -175,7 +166,7 @@ final class RAR15Decoder: Decompressor {
                 if state.flagBuf & 0x80 != 0 {
                     state.flagBuf <<= 1
                     if state.nlzb > state.nhfb {
-                        try longLZ(into: buffer, offset: &count)
+                        try longLZ(offset: count)
                     } else {
                         try huffDecode(into: buffer, offset: &count)
                     }
@@ -191,15 +182,20 @@ final class RAR15Decoder: Decompressor {
                         if state.nlzb > state.nhfb {
                             try huffDecode(into: buffer, offset: &count)
                         } else {
-                            try longLZ(into: buffer, offset: &count)
+                            try longLZ(offset: count)
                         }
                     } else {
                         state.flagBuf <<= 1
-                        try shortLZ(into: buffer, offset: &count)
+                        try shortLZ(offset: count)
                     }
                 }
             }
-            if produced == expectedSize { finished = true }
+            if count >= Self.windowSize - state.unpPtr { state.firstWinDone = true }
+            appendLZHistory(window: state.window.baseAddress!, windowMask: Self.windowMask,
+                            windowPosition: &state.unpPtr, output: buffer.baseAddress!.assumingMemoryBound(to: UInt8.self),
+                            count: count)
+            produced += UInt64(count)
+            finished = produced == expectedSize
             return count
         } catch {
             terminalError = error
@@ -207,36 +203,52 @@ final class RAR15Decoder: Decompressor {
         }
     }
 
+    @inline(__always)
     private func getBits() throws -> Int {
-        Int(try bits.peek(16))
+        Int(try bits.peekPadded(16))
     }
 
     @inline(__always)
     private func addBits(_ count: Int) throws {
         guard (0...32).contains(count) else { throw KaitoError.malformed("RAR4 invalid bit count") }
-        consumedBits = try Checked.add(consumedBits, UInt64(count))
-        guard consumedBits <= packedBitCount else { throw KaitoError.truncated }
         try bits.consume(count)
+        guard !bits.overrun else { throw KaitoError.truncated }
+    }
+
+    private static let tableL1 = makeTable(2, decL1, posL1)
+    private static let tableL2 = makeTable(3, decL2, posL2)
+    private static let tableHf0 = makeTable(4, decHf0, posHf0)
+    private static let tableHf1 = makeTable(5, decHf1, posHf1)
+    private static let tableHf2 = makeTable(5, decHf2, posHf2)
+    private static let tableHf3 = makeTable(6, decHf3, posHf3)
+    private static let tableHf4 = makeTable(8, decHf4, posHf4)
+
+    private static func makeTable(_ start: Int, _ dec: [Int], _ pos: [Int]) -> [UInt16] {
+        var index = 0
+        return (0..<4096).map { prefix in
+            let num = prefix << 4
+            while dec[index] <= num { index += 1 }
+            let width = start + index
+            let base = index > 0 ? dec[index - 1] : 0
+            let symbol = ((num - base) >> (16 - width)) + pos[width]
+            return UInt16((symbol << 4) | width)
+        }
     }
 
     @inline(__always)
-    private func decodeNum(_ start: Int, _ dec: [Int], _ pos: [Int]) throws -> Int {
-        let num = try getBits() & 0xfff0
-        var start = start, index = 0
-        while dec[index] <= num {
-            start += 1
-            index += 1
-            guard index < dec.count else { throw KaitoError.malformed("RAR4 decode table overrun") }
-        }
-        guard start <= 16 else { throw KaitoError.malformed("RAR4 decode bit count") }
-        try addBits(start)
-        let base = index > 0 ? dec[index - 1] : 0
-        guard start < pos.count else { throw KaitoError.malformed("RAR4 decode position overrun") }
-        return ((num - base) >> (16 - start)) + pos[start]
+    private func decodeNum(_ table: [UInt16]) throws -> Int {
+        try decodeNum(table, field: getBits())
+    }
+
+    @inline(__always)
+    private func decodeNum(_ table: [UInt16], field: Int) throws -> Int {
+        let record = Int(table[field >> 4])
+        try addBits(record & 15)
+        return record >> 4
     }
 
     private func getFlagsBuf() throws {
-        let place = try decodeNum(5, Self.decHf2, Self.posHf2)
+        let place = try decodeNum(Self.tableHf2)
         guard state.chSetC.indices.contains(place) else {
             throw KaitoError.malformed("RAR4 flag position place=\(place)")
         }
@@ -265,15 +277,15 @@ final class RAR15Decoder: Decompressor {
         let field = try getBits()
         var place: Int
         if state.avrPlc > 0x75ff {
-            place = try decodeNum(8, Self.decHf4, Self.posHf4)
+            place = try decodeNum(Self.tableHf4, field: field)
         } else if state.avrPlc > 0x5dff {
-            place = try decodeNum(6, Self.decHf3, Self.posHf3)
+            place = try decodeNum(Self.tableHf3, field: field)
         } else if state.avrPlc > 0x35ff {
-            place = try decodeNum(5, Self.decHf2, Self.posHf2)
+            place = try decodeNum(Self.tableHf2, field: field)
         } else if state.avrPlc > 0x0dff {
-            place = try decodeNum(5, Self.decHf1, Self.posHf1)
+            place = try decodeNum(Self.tableHf1, field: field)
         } else {
-            place = try decodeNum(4, Self.decHf0, Self.posHf0)
+            place = try decodeNum(Self.tableHf0, field: field)
         }
         place &= 0xff
         if state.stMode != 0 {
@@ -289,11 +301,10 @@ final class RAR15Decoder: Decompressor {
                 }
                 let length = control & 0x4000 != 0 ? 4 : 3
                 try addBits(1)
-                var distance = try decodeNum(5, Self.decHf2, Self.posHf2)
+                var distance = try decodeNum(Self.tableHf2)
                 distance = (distance << 5) | (try getBits() >> 11)
                 try addBits(5)
-                try appendMatch(distance: distance, length: length, record: false)
-                offset += try copyMatch(into: buffer, offset: offset)
+                appendMatch(distance: distance, length: length, record: false, offset: offset)
                 return
             }
         } else if state.numHuf >= 16, state.flagsCnt == 0 {
@@ -314,7 +325,6 @@ final class RAR15Decoder: Decompressor {
             throw KaitoError.malformed("RAR4 literal state place=\(place) entry=\(state.chSet[place])")
         }
         buffer[offset] = UInt8(literal)
-        try writeByte(UInt8(literal))
         offset += 1
         state.numHuf += 1
         var current = 0
@@ -336,87 +346,80 @@ final class RAR15Decoder: Decompressor {
         state.chSet[newPlace] = current
     }
 
-    private func shortLZ(into buffer: UnsafeMutableRawBufferPointer, offset: inout Int) throws {
+    private static let shortTable: [UInt8] = (0..<1024).map { entry in
+        let first = entry < 512
+        let lengths = first ? shortLen1 : shortLen2
+        let codes = first ? shortXor1 : shortXor2
+        let prefix = entry & 255
+        for length in codes.indices {
+            let width = length == (first ? 1 : 3) ? 3 + ((entry >> 8) & 1) : lengths[length]
+            if (prefix ^ codes[length]) & ~(0xff >> width) == 0 {
+                return UInt8((length << 4) | width)
+            }
+        }
+        return 0
+    }
+
+    private func shortLZ(offset: Int) throws {
         state.numHuf = 0
         var field = try getBits()
         if state.lCount == 2 {
             try addBits(1)
             if field >= 0x8000 {
-                try appendMatch(distance: state.lastDistance, length: state.lastLength, record: false)
-                offset += try copyMatch(into: buffer, offset: offset)
+                appendMatch(distance: state.lastDistance, length: state.lastLength, record: false, offset: offset)
                 return
             }
             field <<= 1
             state.lCount = 0
         }
-        field >>= 8
-        var length = 0
-        if state.avrLn1 < 37 {
-            while length < Self.shortXor1.count {
-                let bits = length == 1 ? state.buf60 + 3 : Self.shortLen1[length]
-                let mask = ~(0xff >> bits)
-                if (field ^ Self.shortXor1[length]) & mask == 0 { break }
-                length += 1
-            }
-            guard length < Self.shortXor1.count else { throw KaitoError.malformed("RAR4 short match code") }
-            try addBits(length == 1 ? state.buf60 + 3 : Self.shortLen1[length])
-        } else {
-            while length < Self.shortXor2.count {
-                let bits = length == 3 ? state.buf60 + 3 : Self.shortLen2[length]
-                let mask = ~(0xff >> bits)
-                if (field ^ Self.shortXor2[length]) & mask == 0 { break }
-                length += 1
-            }
-            guard length < Self.shortXor2.count else { throw KaitoError.malformed("RAR4 short match code") }
-            try addBits(length == 3 ? state.buf60 + 3 : Self.shortLen2[length])
-        }
+        let tableOffset = (state.avrLn1 < 37 ? 0 : 512) | (state.buf60 << 8)
+        let record = Int(Self.shortTable[tableOffset | (field >> 8)])
+        guard record != 0 else { throw KaitoError.malformed("RAR4 short match code") }
+        try addBits(record & 15)
+        let length = record >> 4
         if length == 9 {
             state.lCount += 1
-            try appendMatch(distance: state.lastDistance, length: state.lastLength, record: false)
-            offset += try copyMatch(into: buffer, offset: offset)
+            appendMatch(distance: state.lastDistance, length: state.lastLength, record: false, offset: offset)
             return
         }
         if length == 14 {
             state.lCount = 0
-            let matchLength = try decodeNum(3, Self.decL2, Self.posL2) + 5
+            let matchLength = try decodeNum(Self.tableL2) + 5
             let distance = (try getBits() >> 1) | 0x8000
             try addBits(15)
             state.lastDistance = distance
             state.lastLength = matchLength
-            try appendMatch(distance: distance, length: matchLength, record: false)
-            offset += try copyMatch(into: buffer, offset: offset)
+            appendMatch(distance: distance, length: matchLength, record: false, offset: offset)
             return
         }
         if length >= 10 {
             state.lCount = 0
             let savedLength = length
             let distance = state.oldDistances[(state.oldDistancePointer - (length - 9)) & 3]
-            var matchLength = try decodeNum(2, Self.decL1, Self.posL1) + 2
+            var matchLength = try decodeNum(Self.tableL1) + 2
             if matchLength == 0x101, savedLength == 10 {
                 state.buf60 ^= 1
                 return
             }
             if distance > 256 { matchLength += 1 }
             if distance >= state.maxDist3 { matchLength += 1 }
-            try appendMatch(distance: distance, length: matchLength, record: true)
-            offset += try copyMatch(into: buffer, offset: offset)
+            appendMatch(distance: distance, length: matchLength, record: true, offset: offset)
             return
         }
         state.lCount = 0
         state.avrLn1 += length
         state.avrLn1 -= state.avrLn1 >> 4
-        let place = try decodeNum(5, Self.decHf2, Self.posHf2) & 0xff
+        let place = try decodeNum(Self.tableHf2) & 0xff
         let distance = state.chSetA[place]
         if place > 0 {
             let previous = state.chSetA[place - 1]
             state.chSetA[place] = previous
             state.chSetA[place - 1] = distance
         }
-        try appendMatch(distance: distance + 1, length: length + 2, record: true)
-        offset += try copyMatch(into: buffer, offset: offset)
+        appendMatch(distance: distance + 1, length: length + 2, record: true, offset: offset)
     }
 
-    private func longLZ(into buffer: UnsafeMutableRawBufferPointer, offset: inout Int) throws {
+    private func longLZ(offset: Int) throws {
         state.numHuf = 0
         state.nlzb += 16
         if state.nlzb > 0xff {
@@ -427,9 +430,9 @@ final class RAR15Decoder: Decompressor {
         var length: Int
         let field = try getBits()
         if state.avrLn2 >= 122 {
-            length = try decodeNum(3, Self.decL2, Self.posL2)
+            length = try decodeNum(Self.tableL2, field: field)
         } else if state.avrLn2 >= 64 {
-            length = try decodeNum(2, Self.decL1, Self.posL1)
+            length = try decodeNum(Self.tableL1, field: field)
         } else if field < 0x100 {
             length = field
             try addBits(16)
@@ -445,11 +448,11 @@ final class RAR15Decoder: Decompressor {
         state.avrLn2 -= state.avrLn2 >> 5
         let distancePlace: Int
         if state.avrPlcB > 0x28ff {
-            distancePlace = try decodeNum(5, Self.decHf2, Self.posHf2)
+            distancePlace = try decodeNum(Self.tableHf2)
         } else if state.avrPlcB > 0x6ff {
-            distancePlace = try decodeNum(5, Self.decHf1, Self.posHf1)
+            distancePlace = try decodeNum(Self.tableHf1)
         } else {
-            distancePlace = try decodeNum(4, Self.decHf0, Self.posHf0)
+            distancePlace = try decodeNum(Self.tableHf0)
         }
         state.avrPlcB += distancePlace
         state.avrPlcB -= state.avrPlcB >> 8
@@ -490,11 +493,10 @@ final class RAR15Decoder: Decompressor {
         } else {
             state.maxDist3 = 0x2001
         }
-        try appendMatch(distance: distance, length: length, record: true)
-        offset += try copyMatch(into: buffer, offset: offset)
+        appendMatch(distance: distance, length: length, record: true, offset: offset)
     }
 
-    private func appendMatch(distance: Int, length: Int, record: Bool) throws {
+    private func appendMatch(distance: Int, length: Int, record: Bool, offset: Int) {
         if record {
             state.oldDistances[state.oldDistancePointer] = distance
             state.oldDistancePointer = (state.oldDistancePointer + 1) & 3
@@ -503,34 +505,24 @@ final class RAR15Decoder: Decompressor {
         }
         pendingDistance = distance
         pendingLength = length
-        pendingZeroFill = distance < 0 || distance == 0 || distance > Self.windowSize ||
-            (!state.firstWinDone && distance > state.unpPtr)
+        pendingZeroFill = distance <= 0 || distance > Self.windowSize ||
+            (!state.firstWinDone && distance - offset > state.unpPtr)
     }
 
-    private func copyMatch(into buffer: UnsafeMutableRawBufferPointer, offset: Int) throws -> Int {
-        let available = min(pendingLength, min(buffer.count - offset, Int(expectedSize - produced)))
-        for index in 0..<available {
-            let byte: UInt8
-            if pendingZeroFill {
-                byte = 0
-            } else {
-                let sourceIndex = (state.unpPtr - pendingDistance) & Self.windowMask
-                byte = state.window[sourceIndex]
-            }
-            buffer[offset + index] = byte
-            try writeByte(byte)
+    private func copyMatch(into buffer: UnsafeMutableRawBufferPointer, offset: Int) -> Int {
+        let available = min(pendingLength, buffer.count - offset)
+        let output = buffer.baseAddress!.assumingMemoryBound(to: UInt8.self)
+        if pendingZeroFill {
+            output.advanced(by: offset).update(repeating: 0, count: available)
+        } else {
+            copyLZMatchFillingBuffer(window: state.window.baseAddress!, windowMask: Self.windowMask,
+                                     windowPosition: state.unpPtr, distance: pendingDistance, output: output,
+                                     outputPosition: offset, count: available, outputLimit: buffer.count,
+                                     block: SIMD16<UInt8>.self)
         }
         pendingLength -= available
         if pendingLength == 0 { pendingDistance = 0 }
         return available
-    }
-
-    private func writeByte(_ byte: UInt8) throws {
-        guard produced < expectedSize else { throw KaitoError.malformed("RAR4 output exceeds declared size") }
-        state.window[state.unpPtr] = byte
-        state.unpPtr = (state.unpPtr + 1) & Self.windowMask
-        if state.unpPtr == 0 { state.firstWinDone = true }
-        produced += 1
     }
 
     private static func corrHuff(_ chars: inout UnsafeMutableBufferPointer<Int>,

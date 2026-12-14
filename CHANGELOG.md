@@ -4,6 +4,12 @@
 [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に、
 バージョニングは [Semantic Versioning](https://semver.org/lang/ja/) に従う。
 
+## [0.26.0] - 2026-12-15
+
+- UNIX compress（`.Z`）の LZW 展開、bzip2 のブロック探索、7z の Delta・BCJ 系フィルター、LZMA・PPMd の復号を高速化した。
+- RAR、LHA、ARJ、旧式の ZIP、Deflate64 でビット列の読み取りや辞書の更新にかかる処理を削減した。分割読み、履歴の折り返し、モード切り替えなどの回帰試験を追加した。
+- LZX・XPRESS・Quantum、StuffIt、BinHex、Snappy などの復号やチェックサム計算を改善した。効果は方式と入力に依存する。公開 API の変更はない。
+
 ## [0.25.0] - 2026-12-08
 
 - 古い Amiga の LHA 書庫で圧縮されたガイドがフォルダとして表示される問題と、最後のファイル直後で終わる書庫を開けない問題を修正した。[公開書庫118ファイルの検証](Documentation/verification/2026-12-08-amiga-lha.md)

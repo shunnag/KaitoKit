@@ -6,73 +6,47 @@ import Foundation
 // Failures are not latched: after `read(into:)` throws, the state is unspecified
 // and the instance must be discarded.
 final class SwapFilterDecompressor: Decompressor {
-    private static let chunkSize = 256 * 1_024
-    private let input: any Decompressor
+    private var stream: SevenZipFilterBuffer
     private let width: Int
-    private let expectedSize: UInt64
-    private var received: UInt64 = 0
-    private var delivered: UInt64 = 0
-    private var inputBuffer = [UInt8](repeating: 0, count: chunkSize)
-    private var pending: [UInt8] = []
-    private var ready: [UInt8] = []
-    private var readyOffset = 0
-    private var completionVerified = false
 
     init(input: any Decompressor, width: Int, expectedSize: UInt64) throws {
         guard width == 2 || width == 4 else { throw KaitoError.malformed("invalid Swap unit size") }
-        self.input = input
         self.width = width
-        self.expectedSize = expectedSize
+        stream = SevenZipFilterBuffer(input: input, expectedSize: expectedSize, label: "Swap")
     }
 
-    var isFinished: Bool { delivered == expectedSize && completionVerified }
+    var isFinished: Bool { stream.isFinished }
 
     func read(into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
-        guard !buffer.isEmpty else { return 0 }
-        if delivered == expectedSize {
-            try verifyInputCompletion()
-            return 0
-        }
-        while readyOffset == ready.count {
-            let requested = try Checked.toInt(min(UInt64(Self.chunkSize), try Checked.sub(expectedSize, received)))
-            guard requested > 0 else { throw KaitoError.truncated }
-            let count = try inputBuffer.withUnsafeMutableBytes {
-                try input.read(into: UnsafeMutableRawBufferPointer(rebasing: $0[..<requested]))
+        try stream.read(into: buffer) { bytes, _ in
+            let complete = bytes.count & ~(width - 1)
+            var index = 0
+            while index <= complete - 8 {
+                let group = bytes.loadUnaligned(fromByteOffset: index, as: UInt64.self)
+                let swapped: UInt64
+                if width == 2 {
+                    let mask: UInt64 = 0x00FF_00FF_00FF_00FF
+                    swapped = ((group & mask) << 8) | ((group >> 8) & mask)
+                } else {
+                    swapped = (group.byteSwapped << 32) | (group.byteSwapped >> 32)
+                }
+                bytes.storeBytes(of: swapped, toByteOffset: index, as: UInt64.self)
+                index &+= 8
             }
-            guard count > 0 else { throw KaitoError.truncated }
-            guard count <= requested else { throw KaitoError.malformed("Swap input returned too many bytes") }
-            received = try Checked.add(received, UInt64(count))
-            ready = pending + inputBuffer.prefix(count)
-            readyOffset = 0
-            let complete = ready.count / width * width
-            for start in stride(from: 0, to: complete, by: width) {
-                for index in 0..<(width / 2) { ready.swapAt(start + index, start + width - index - 1) }
-            }
-            if received == expectedSize {
-                pending.removeAll(keepingCapacity: true)
+            if width == 2 {
+                while index < complete {
+                    let value = bytes.loadUnaligned(fromByteOffset: index, as: UInt16.self)
+                    bytes.storeBytes(of: value.byteSwapped, toByteOffset: index, as: UInt16.self)
+                    index &+= 2
+                }
             } else {
-                pending = Array(ready[complete...])
-                ready.removeLast(ready.count - complete)
+                while index < complete {
+                    let value = bytes.loadUnaligned(fromByteOffset: index, as: UInt32.self)
+                    bytes.storeBytes(of: value.byteSwapped, toByteOffset: index, as: UInt32.self)
+                    index &+= 4
+                }
             }
+            return complete
         }
-        let count = min(buffer.count, ready.count - readyOffset)
-        buffer.copyBytes(from: ready[readyOffset..<(readyOffset + count)])
-        readyOffset += count
-        delivered = try Checked.add(delivered, UInt64(count))
-        if delivered == expectedSize { try verifyInputCompletion() }
-        return count
-    }
-
-    private func verifyInputCompletion() throws {
-        guard !completionVerified else { return }
-        guard received == expectedSize, pending.isEmpty else { throw KaitoError.truncated }
-        if !input.isFinished {
-            var extra: UInt8 = 0
-            let count = try withUnsafeMutableBytes(of: &extra) { try input.read(into: $0) }
-            guard count == 0, input.isFinished else {
-                throw KaitoError.malformed("Swap input exceeds its declared size")
-            }
-        }
-        completionVerified = true
     }
 }

@@ -334,6 +334,23 @@ final class CabReaderTests: XCTestCase {
         XCTAssertEqual(try reader.read(reader.entries[1]), Data("AAAB".utf8))
     }
 
+    func testQuantumFullWindowDistanceAfterMultipleWraps() throws {
+        let first = try Hex.bytes(
+            "c853edb5a151026eb7037d572204a646e734f94d9e012a5ae15c6e57b2833dea" +
+            "a468f97c4cf62bcd106abd3864df595bfed6a00000"
+        )
+        let last = try Hex.bytes("000e7a9ffdc7100000")
+        let decoder = try QuantumDecoder(windowBits: 10)
+        var output = [UInt8](repeating: 0, count: 32768)
+        try decoder.decode(first, size: 32768, into: &output)
+        let prefix = String(repeating: "abcd", count: 8159) + "ab" + String(repeating: "e", count: 130)
+        XCTAssertEqual(output, Array(prefix.utf8))
+        let expected = String(repeating: "abcd", count: 64) + String(repeating: "abc", count: 5) + "z"
+        let suffix = output.dropFirst(expected.utf8.count)
+        try decoder.decode(last, size: expected.utf8.count, into: &output)
+        XCTAssertEqual(output, Array(expected.utf8) + suffix)
+    }
+
     func testQuantumRespectsDictionaryLimitBeforeReading() throws {
         let data = try fixture("quantum")
         let limits = ReadLimits(maxDictionarySize: (1 << 18) - 1)

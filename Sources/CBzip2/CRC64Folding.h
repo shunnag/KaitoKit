@@ -28,32 +28,11 @@ uint64_t kk_crc64_fold_blocks(const uint8_t *bytes, size_t count,
     // identities are independently derived in wave2/CRC64Constants.py.
     const kk_crc_vec k512 = kk_crc_pair(0x6ae3efbb9dd441f3, 0x081f6054a7842df4);
     const kk_crc_vec k128 = kk_crc_pair(0xe05dd497ca393ae4, 0xdabe95afc7875f40);
-    kk_crc_vec a = kk_crc_xor(kk_crc_load(bytes), kk_crc_pair(crc, 0));
-    kk_crc_vec b = kk_crc_load(bytes + 16);
-    kk_crc_vec c = kk_crc_load(bytes + 32);
-    kk_crc_vec d = kk_crc_load(bytes + 48);
-    bytes += 64;
-    count -= 64;
-    while (count >= 64) {
-        a = kk_crc_xor(kk_crc_fold(a, k512), kk_crc_load(bytes));
-        b = kk_crc_xor(kk_crc_fold(b, k512), kk_crc_load(bytes + 16));
-        c = kk_crc_xor(kk_crc_fold(c, k512), kk_crc_load(bytes + 32));
-        d = kk_crc_xor(kk_crc_fold(d, k512), kk_crc_load(bytes + 48));
-        bytes += 64;
-        count -= 64;
-    }
-    a = kk_crc_xor(kk_crc_fold(a, k128), b);
-    a = kk_crc_xor(kk_crc_fold(a, k128), c);
-    a = kk_crc_xor(kk_crc_fold(a, k128), d);
-    while (count >= 16) {
-        a = kk_crc_xor(kk_crc_fold(a, k128), kk_crc_load(bytes));
-        bytes += 16;
-        count -= 16;
-    }
+    const kk_crc_vec folded = kk_crc_fold_lanes(bytes, count, crc, k512, k128);
     // Reduce the final 128-bit representative with the existing tables. This
     // is exactly two eight-byte steps, with no extra input reads or allocation.
     uint64_t words[2];
-    memcpy(words, &a, 16);
+    memcpy(words, &folded, 16);
     crc = 0;
     for (unsigned i = 0; i < 2; ++i) {
         uint64_t w = words[i] ^ crc;

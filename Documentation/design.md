@@ -623,6 +623,7 @@ folder 内の CFDATA をまたいで引き継がれる**。zlib では block ご
 多分割キャビネットは、フラグが立っていても手元のキャビネットのファイルは通常どおり読み、
 実際にまたぐファイルだけを個別に拒否する(XADMaster の挙動を実測して合わせた)。
 Quantum は CFDATA ごとに算術復号器を初期化し、適応モデルと 10〜21 bit の辞書を folder ごとに保持する。LZX は 2026-09-12 の追補で展開に対応した。
+Quantum の辞書はフレーム先頭の位置を基準に `copyLZMatch` で既存履歴と当該出力を参照し、更新はフレーム末にまとめる。算術復号では `low ^ high` の先頭一致数 (E1/E2) と `~low | high` の bit 14 以下の連続ゼロ数 (E3) を別々に数え、後者では code の最上位ビットを保持する。最大 19 bit の入力は 4 バイトが残る場合に限り非整列 big-endian 読み出しとし、末尾では従来の最大 64 bit のゼロ補充制限を守る。モデル群はフレーム単位で `inout` に渡し、シンボル探索と累積頻度の加算を一度の走査で行う。
 ZIP の DOS 日時変換は `Core/DOSTimestamp.swift` へ移して両 reader で共有する。
 CAB では不正な日時を nil とし、書庫を失敗させない。
 検証値・再実行手順は [CAB 検証記録](verification/2026-09-09-cab.md)。
@@ -1372,6 +1373,14 @@ Apple Archive の CKS・DAT の共有・上限・検出）は書き直した。�
 > Standalone and tar streams, RPM and ZIP 93 share the decoder. Known frame sizes are summed; any unknown size makes the entry size unknown.
 > The corpus has 46 fixed fixtures plus a 80-case runtime matrix and a 7zz oracle.
 > External dictionaries remain unsupported (the 7z zstd method was added on 2026-09-20); see the verification record for results.
+
+- LZMA / LZMA2 matched literal の子確率先読み（2026-12-15）:
+  literal-run の予測付き木では、確率 index の `0x100` / `0x200` がそれぞれ予測 0 / 1 を表す。
+  予測と一致する子だけに次の予測 offset を付け、両 bit が 0 なら通常木を辿る。
+  先読みは最初の 7 段に限定し、子の symbol ≤ 255、offset ≤ 512、合計 ≤ 767。
+  最終段は現在値だけを更新する。plain の手展開・常時正規化・左右の一括 32 bit load は採用しない。
+  M4 Max の 4 MiB 混合データで .lzma / XZ / 7z / ZIP の展開が約 4〜5% 改善。
+  `LZMADecoderTests.testMatchedLiteralsWithSingleBitDifferencesAtEveryDepth` で外部生成列と照合する。
 
 - LZMA / LZMA2 bit tree 先読み（2026-09-12、bd `cooViewer-r897`）:
   `decodeBit(probability:store:)` と旧 signature の薄い wrapper を分け、通常木・逆順木・
@@ -2329,12 +2338,14 @@ Data の葉は slice の長さではなく保持する Data 全体の長さを�
 encoded と写しは既存 materializer の read ごとに検査する。取消し・I/O・資源・tar 解析のエラーはそのまま、
 その他の検証失敗は reason・segmentIndex・underlying を持つ TarSpliceVerificationError として返す。
 
-圧縮 tar / cpio の bzip2 staging は option に依らず並列化する。単独 bz2 の stream は従来の直列のまま。
-消費側（`Bzip2BlockScanner`）は 1 MiB の読み取り窓と 9 byte の重なりで BZh[1-9] の stream 始点を探し、さらに stream の中では
-bit 単位の block magic 0x314159265359 と EOS magic 0x177245385090 を 8 通りの bit 位置で探す（2026-09-29 まで stream 単位だけだったので、
-bsdtar / bzip2 CLI の単一 stream は直列だった）。連続する block は最大 9 個（出力 ≤ 8.1 MB）の run にまとめ、run を
-「stream header（同じ level 桁）+ byte 境界へ寄せた block の bit 列 + EOS magic + run の結合 CRC（header の block CRC を
-rotl 1 で畳む）+ 0 詰め」の独立した stream に組み直して worker（libbz2）へ渡す。worker は END と区間全体の消費が一致したときだけ成功し、
+圧縮 tar / cpio の bzip2 staging、単独 bz2、条件を満たす ZIP / 7z の並列経路では、単一 stream 内でも block ごとに並列化する。
+消費側（`Bzip2BlockScanner`）は 1 MiB の読み取り窓と 9 byte の重なりで BZh[1-9] の stream 始点、
+bit 単位の block magic 0x314159265359 と EOS magic 0x177245385090（各 8 通りの bit 位置）を一度に探す。
+4 byte ごとに、開始位置 4 候補に共通する 2 byte を 64 KiB の表で引き、該当時だけ全桁を照合する。
+表の作成時に同じキーから異なる候補が出ないことを検査する。開始位置の 4 byte ごとに高々 1 個なので走査順は bit 順となる。
+1 block を 1 run とし、「stream header（同じ level 桁）+ byte 境界へ寄せた block の bit 列 + EOS magic + block CRC
+（空 stream は 0）+ 0 詰め」の独立した stream に組み直して worker（libbz2）へ渡す。元の stream の結合 CRC は
+block CRC を rotl 1 で畳み EOS で確認する。worker は END と区間全体の消費が一致したときだけ成功し、
 順番に出力する。地図の記録は stream 単位のまま: stream の最後の run を出し終えたときに stream 全体の圧縮範囲・出力合計・level・
 圧縮 byte の CRC32 を `appendBzip2` で記録するので、単一 stream の地図は直列経路と同一。
 偽の magic、失敗した run、結合 CRC の不一致、途中の END、切断、8 MiB の圧縮 / 16 MiB の出力上限は直列経路へ戻る。
@@ -2342,10 +2353,12 @@ libbz2 は bit 位置から再開できないので、復帰は失敗した run 
 その stream から既に返した byte 数（CRC で検証済みの block 出力なので同じ prefix）を読み捨てる。
 エラー前に返せる byte 数は入力の分け方で変わりうるが、両方とも同じ復号列の prefix となり、staging は失敗時に全体を捨てる。
 
-W = min(8, activeProcessorCount)、投入は W 区間までとし、走査と完了通知の受け渡しに二つの余裕を持つ。
-保持する圧縮・出力領域は (W + 2) × 24 MiB 以下。内部の Diagnostics で worker 数と領域予約を計数する。
+投入数 W は要求並列数と、予約予算から走査分（圧縮上限 × 4 + 1 MiB + 10 byte）を引いて
+1 job の圧縮・出力上限の和（最大 24 MiB）で割った値の小さい方。W < 2 では直列で処理する。
+RLE により 1 block の出力は level × 100,000 byte を超え得る。予約上限を変えず、出力は 256 KiB ずつ必要な分だけ確保する。
+内部の Diagnostics で worker 数と領域予約を計数する。
 待機は 50 ms ごとに既存と同じ CancellationError を検査する。deinit / 取消しは放棄を通知し、worker は
-1 MiB の出力ごとに観測する。deinit は worker を待たない。共有状態は reader ごとの lock で守り、global の可変状態は置かない。
+256 KiB の出力ごとに観測する。deinit は worker を待たない。共有状態は reader ごとの lock で守り、global の可変状態は置かない。
 
 圧縮 tar / cpio の xz staging も並列化する（2026-09-29、`ParallelXZDecompressor`）。仕事の表は走査ではなく `XZResourceValidator` が
 検証した block の表（`XZStreamLayout`）から作るので、偽の境界も直列への「復帰」もない。job は連続した block の run で、出力の合計が
@@ -2379,6 +2392,49 @@ LZS だけ owner が保証する入力の raw pointer と UInt64 reservoir を�
 short-code 表を持ち、長い符号は canonical tree に戻す。RAR15 の bit 消費と RAR3 global data の skip は、
 返り値が不要な peek / read を重ねない。PPMd H / I は、arena 割当や state 移動が起きない範囲だけ検証済みの
 context / state を再利用し、suffix・successor・拡大後の配列は検査する。CAB LZX の高速表は 12 bit。
+
+2026-12-14: PPMd H / I のモデルごとに mask 256 byte の直後に頻度用の 256 byte を確保する。
+epoch の周回時に消去するのは先頭の mask のみ。arm64 で検査済みの 64…256 state を集計する場合、
+16 state ごとに 4 × 64 byte の独立した表引きの OR で mask を求め、除外後の頻度を末尾の端数まで
+全件上書きする。同じ state 列の記号選択時のみこれを読み、16 個の和で範囲外の組を飛ばす。
+単純な記号探索も同じ閾値で 16 state ずつ先頭一致を探す。小さな context と他の CPU はスカラーのまま。
+外部ライブラリの追加、arena の縮小、範囲検査の省略はない。
+
+2026-12-14: LHA 静的 Huffman と ARJ 1…3 の復号では、同一 `read` 中の出力済み部分を辞書として使う。
+`copyLZMatch` の呼出側は距離 1…辞書長、長さ 1…出力残量・宣言残量を保証する。辞書長は 2 の冪。
+先頭の 1 周期だけを、呼出開始時のリングと出力済み部分から順に読む。残りは生成済みの周期を倍々に複製する。
+既に出力済みで重なりのない 2…16 byte は先頭と末尾だけを 2/4/8 byte 幅で転送する。終了・エラー以外は
+`appendLZHistory` で末尾の最大 1 周分を 1 回の read ごとに保存し、出力先への参照を持ち越さない。
+従来の `copyLZMatchThroughWindow` を使う方式ではその都度リングを更新する。
+`consumePeeked` は `peek` 済みの幅以下でのみ使い、実ビット数の検査は消費時に行う。
+通常位置の下位ビット数は LHX でも 19 以下。上位 1 bit と重ならないため OR で合成する。
+
+2026-12-14: LArc の LZS は静的 LH 系の先読みを共用し、実際に消費した 9 / 16 / 27 bit のみで切断を判定する。
+LZ5 は 0xFF のフラグ群に限り入出力の残りを確認して 8 リテラルをまとめる。辞書は read 境界で更新する。
+距離 1 の繰り返し、または同じ出力内の距離 18 以上では、呼び出し側と宣言残量の双方に 18 byte 以上ある時だけ
+最大長の 18 byte を先に書く。進行と次回の参照は実長のみで、成功時は余分な部分も必ず正しい出力で上書きされる。
+1 MiB の 5 種 × 2 方式で書庫を開いてからの展開を比較し、5.3〜16.6 倍。詳細は KaitoFinder の codec-speed-20261214。
+
+2026-12-15: LH1 も 8 byte sentinel のカーソルと `read` 単位の辞書反映を使う。木の交換は葉から根へ。実ノードは兄弟の偶数スロットだけに親を保存し、合成葉は個別に保持。再構築を挟んだときだけ葉の位置を引き直す。頻度 1〜256 の右端ヒントは古くてもよいが、現在の位置と重みを検証し、そこから同じ重みの最後まで必ず走査する。ヒントを右端と決めつける案は誤復号した。`copyLZMatchFillingBuffer` は LH1 で 16、静的 LH で 32 byte、参照元全体が確定済みの今回出力で、書込先が実バッファと宣言サイズの双方に収まる場合だけ使用。正常復帰では `outputLimit` まで埋めることが前提。出力位置は実際の一致長だけ進める。比較条件・不採用案は隣の KaitoFinder の `Documentation/verification/codec-speed-20261214` 参照。
+
+2026-12-15: ZIP method 1〜6 は 64 KiB 入力の範囲内で 32 bit ずつ補充する。先読みは不足 bit を 0 としても実消費で切断を検出する。Shrink は部分クリア時だけ全親をマークし、空きを昇順で再利用する。直前 code が解放されても prefix の参照は登録するため、文字列が確定した 8 byte 以下の親子だけをキャッシュし、解放時に消す。Reduce は文脈ごとの 32 byte 平坦表、Implode は最長から同長なら symbol 降順で割り当て、反転して 10 bit 表と必要な prefix の二次表を生成する。同じ長さでは間隔が `1 << (16 - length)` で、16 bit を超えない限り重複しない。二次表の位置は `1024 + 256 * 64` 以下なので UInt16 上位 bit をタグに使う。Reduce / Implode の辞書反映と 32 byte 転送の条件は静的 LH と同じだが、開始前の参照はゼロ。実験と不採用案は KaitoFinder の `Documentation/verification/codec-speed-20261214` 参照。
+
+2026-12-15: RAR 1.3 / 1.5 と 2.0 / 2.6 は MSB の非整列 32 bit 先読みと末尾のゼロ補完、read 単位の辞書反映、16 byte の履歴転送を共用する。先読みではなく消費時に切断を検出。RAR15 の長い符号は上位 12 bit、短い符号は状態別の 8 bit で振り分ける。RAR20 は 10 bit の一次表と長い符号用の補助表を使用。音声予測は Int16（絶対値上限 19,397）、誤差累積は UInt16（32 回で最大 40,928）。係数の更新は無補正の dif[5] から始め、補正候補を元の順に厳密な小なりで比較する。実書庫、モード切替、分割読み、末尾、見送った試作は KaitoFinder の codec-speed-20261214 に記録。
+
+2026-12-15: Deflate64 はブロック内で両方の Huffman 表を保持。入力済みの範囲に8 byte残り、符号長（最大15）より残量が少ないときだけ48 bit 補充する。副表の各項目には主表の幅より長い消費長があるため、入力不足は副表の参照後に検出できる。読み出しの開始時点の窓と出力済みの領域を履歴とし、例外時も最後の最大65536 byteを一括反映。長さ65538の一致でも履歴から取る初周期は距離以下で、残りは出力済みの領域から繰り返す。試行別の記録は KaitoFinder の `Documentation/verification/codec-speed-20261214/` を参照。
+
+2026-12-15: RAR4 v29 / RAR5 v0 の LZ では、符号長と literal 域を確認して複数バイトを一括復元する。短い一致は窓・出力端と距離を確認して転送し、距離2・4・8の繰り返しは初周期から展開。Snappy Framing は非圧縮チャンクにも必要な CRC32C を arm64 / x86_64 の CRC 命令と多項式の合成で高速化し、raw の短い一致は履歴と出力余白の両方を検査して転送する。
+
+2026-12-15: WIM の XPRESS Huffman と LZX（CAB、CHM でも使用）は共通の完全木検査と UInt16 符号表を使用。最大10 bitの短表とそれより長い符号の連続領域だけを展開する。7/8 bitの literal が多い木は4符号すべてが対象のときだけ一括消費。XPRESS の生の長さ、LZX の非圧縮ブロックの先頭で先読みが入力境界を変えないようにする。LZX の窓への書き戻しは E8 変換前。試作ごとの採否、差分・破損入力・公開 API の記録は KaitoFinder の `Documentation/verification/codec-speed-20261214/` に収録。
+
+2026-12-15: CAB の Quantum は区間の選択時に累積頻度を同時更新する。区間の上下端には更新前の値を使い、
+再スケーリングの時点と2段の正規化は維持する。32 bit が残っていない末尾では短い読み取りに戻す。
+
+StuffIt method 13 は現在の出力を先に参照して重なりを展開し、呼び出しの終わりに 64 KiB 窓へ戻す。
+StuffIt X の Cyanide は逆 BWT の要素数が 2²⁴ 以下のときだけ、次の添字と byte を UInt32 にまとめる。
+Arsenic には同じ変更を適用しない。BinHex は展開量を run ごとに検査し、最大 16 KiB 単位で転送する。
+BinHex・MacBinary・UDF の CRC-16/XMODEM は非反転の専用8表を使い、LHA の反転 CRC とは分ける。
+計測方法・棄却案・回帰検査は KaitoFinder の `Documentation/verification/codec-speed-20261214/README.md` を参照。
 
 いずれも CPU と OS の既存 framework だけを使い、Metal / Core ML の本番依存は追加しない。両機の速度、出力・error の
 照合、ASan、0.22.0 の全 2,100 tests と 0.22.1 の全 2,102 tests、Compat 34 tests、却下した候補は

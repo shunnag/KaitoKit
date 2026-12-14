@@ -68,10 +68,6 @@ public final class DeflateDecompressor: Decompressor {
             }
 
             let availableInput = input.availableCount
-            guard availableInput > 0 else {
-                throw KaitoError.truncated
-            }
-
             let availableOutput = outputCapacity - totalProduced
             let status: Int32 = try input.withUnsafeBytes { inputBytes in
                 guard let inputBase = inputBytes.baseAddress,
@@ -120,6 +116,9 @@ public final class DeflateDecompressor: Decompressor {
                 return totalProduced
             }
             if consumed == 0 {
+                guard availableInput > 0 else {
+                    throw KaitoError.truncated
+                }
                 throw KaitoError.malformed("\(streamDescription) stream made no progress")
             }
         }

@@ -32,27 +32,53 @@ private struct ZipLegacyBitReader {
         let read = try buffer.withUnsafeMutableBytes { raw in
             try source.read(into: UnsafeMutableRawBufferPointer(rebasing: raw[..<count]), at: position)
         }
-        guard read > 0 else { throw KaitoError.truncated }
+        guard read > 0, read <= count else { throw KaitoError.truncated }
         offset += UInt64(read)
         bufferOffset = 0
         bufferCount = read
         return true
     }
 
-    mutating func read(_ count: Int) throws -> Int {
+    @inline(__always)
+    mutating func peek(_ count: Int) throws -> Int {
         precondition(count >= 0 && count <= 32)
+        if bitCount < count {
+            if bufferCount - bufferOffset >= 4 {
+                let word = buffer.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: bufferOffset, as: UInt32.self) }
+                bits |= UInt64(UInt32(littleEndian: word)) &<< bitCount
+                bufferOffset += 4
+                bitCount += 32
+            } else {
+                try refill(count)
+            }
+        }
+        return Int(bits & ((1 &<< count) &- 1))
+    }
+
+    private mutating func refill(_ count: Int) throws {
         while bitCount < count {
-            if bufferOffset == bufferCount, try !fill() { throw KaitoError.truncated }
-            bits |= UInt64(buffer[bufferOffset]) << UInt64(bitCount)
+            if bufferOffset == bufferCount, try !fill() { break }
+            bits |= UInt64(buffer[bufferOffset]) &<< bitCount
             bufferOffset += 1
             bitCount += 8
         }
-        let value = Int(bits & ((1 << UInt64(count)) - 1))
-        bits >>= UInt64(count)
+    }
+
+    @inline(__always)
+    mutating func consume(_ count: Int) throws {
+        guard bitCount >= count else { throw KaitoError.truncated }
+        bits &>>= count
         bitCount -= count
+    }
+
+    @inline(__always)
+    mutating func read(_ count: Int) throws -> Int {
+        let value = try peek(count)
+        try consume(count)
         return value
     }
 
+    @inline(__always)
     mutating func readBit() throws -> Int { try read(1) }
 }
 
@@ -71,141 +97,212 @@ final class ShrinkDecompressor: Decompressor {
     private static let maximumBits = 13
     private var reader: ZipLegacyBitReader
     private var pump: OutputPump
-    private var codeSize = 9
-    /// code → (prefix code, 末尾 byte)。256 未満は literal。
-    private var prefix = [Int](repeating: -1, count: 1 << maximumBits)
-    private var suffix = [UInt8](repeating: 0, count: 1 << maximumBits)
-    private var defined = [Bool](repeating: false, count: 1 << maximumBits)
-    private var childCount = [Int](repeating: 0, count: 1 << maximumBits)
-    private var nextCode = 257
-    private var freeCodes: [Int] = []
-    private var freeIndex = 0
-    private var previousCode = -1
-    /// 復号した文字列。`string(for:)` が末尾から詰めるので、有効部分は `pendingOffset..<pendingEnd`。
+    private var state = State()
+
+    private struct Entry {
+        var prefix: Int16 = -1
+        var suffix: UInt8 = 0
+        var hasChild = false
+        var length: UInt8 = 0
+        var word: UInt64 = 0
+    }
+
+    private var dictionary = [Entry](repeating: Entry(), count: 1 << maximumBits)
     private var pendingString = [UInt8](repeating: 0, count: (1 << maximumBits) + 1)
-    private var pendingOffset = 0
-    private var pendingEnd = 0
 
     init(source: any ByteSource, offset: UInt64, compressedSize: UInt64, expectedSize: UInt64) throws {
         reader = try ZipLegacyBitReader(source: source, offset: offset, compressedSize: compressedSize)
         pump = OutputPump(expectedSize: expectedSize)
-        for code in 0..<256 { defined[code] = true }
+        for code in 0..<256 { dictionary[code] = Entry(length: 1, word: UInt64(code)) }
     }
 
-    var isFinished: Bool { pump.isFinished && pendingOffset == pendingEnd }
-
-    private func allocate() -> Int? {
-        if freeIndex < freeCodes.count {
-            let code = freeCodes[freeIndex]
-            freeIndex += 1
-            return code
-        }
-        guard nextCode < (1 << Self.maximumBits) else { return nil }
-        let code = nextCode
-        nextCode += 1
-        return code
-    }
-
-    /// `code` の文字列を `pendingString` の末尾から詰め、先頭の index を返す。長さは表の大きさを超えない。
-    private func string(for code: Int) throws -> Int {
-        var index = pendingString.count
-        var current = code
-        while current >= 256 {
-            guard defined[current], index > 1 else { throw KaitoError.malformed("ZIP shrink code chain") }
-            index -= 1
-            pendingString[index] = suffix[current]
-            current = prefix[current]
-        }
-        index -= 1
-        pendingString[index] = UInt8(current)
-        return index
-    }
-
-    /// §5.1.3: 他の code の prefix になっていない code をすべて解放し、低い番号から再利用する。
-    private func partialClear() {
-        var leaves: [Int] = []
-        for code in 257..<(1 << Self.maximumBits) where defined[code] && childCount[code] == 0 { leaves.append(code) }
-        for code in leaves {
-            defined[code] = false
-            if prefix[code] >= 0 { childCount[prefix[code]] -= 1 }
-            prefix[code] = -1
-        }
-        // 前回までの clear で解放され、まだ再利用していない code も低い番号順で残す。
-        freeCodes = (257..<nextCode).filter { !defined[$0] }
-        freeIndex = 0
-    }
-
-    private func decodeNextString() throws {
-        while true {
-            let code = try reader.read(codeSize)
-            if code == 256 {
-                let escape = try reader.read(codeSize)
-                switch escape {
-                case 1:
-                    guard codeSize < Self.maximumBits else { throw KaitoError.malformed("ZIP shrink code size") }
-                    codeSize += 1
-                case 2:
-                    partialClear()
-                default:
-                    throw KaitoError.malformed("ZIP shrink escape \(escape)")
-                }
-                continue
-            }
-            var start: Int
-            let end = pendingString.count
-            if previousCode >= 0 {
-                // 直前の code + 今回の先頭文字を新しい code として登録する（KwKwK は今回の code 自身）。
-                // 直前の code が部分クリアで解放済みでも登録は行う（prefix として参照だけ残す）。
-                // 黒箱で確定: unzip / 7-Zip / deark はこの規約の stream だけを受け入れる（検証記録参照）。
-                if defined[code] {
-                    start = try string(for: code)
-                } else {
-                    // KwKwK: 直前の文字列 + その先頭 byte。1 byte 左へずらして末尾に先頭 byte を置く。
-                    start = try string(for: previousCode)
-                    guard start > 0 else { throw KaitoError.malformed("ZIP shrink code chain") }
-                    for index in start..<end { pendingString[index - 1] = pendingString[index] }
-                    start -= 1
-                    pendingString[end - 1] = pendingString[start]
-                }
-                if let newCode = allocate() {
-                    if !defined[code], newCode != code { throw KaitoError.malformed("ZIP shrink undefined code \(code)") }
-                    defined[newCode] = true
-                    prefix[newCode] = previousCode
-                    suffix[newCode] = pendingString[start]
-                    childCount[previousCode] += 1
-                } else if !defined[code] {
-                    throw KaitoError.malformed("ZIP shrink undefined code \(code)")
-                }
-            } else {
-                guard defined[code] else { throw KaitoError.malformed("ZIP shrink first code") }
-                start = try string(for: code)
-            }
-            previousCode = code
-            pendingOffset = start
-            pendingEnd = end
-            return
-        }
-    }
+    var isFinished: Bool { pump.isFinished }
 
     func read(into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
         guard !buffer.isEmpty, !isFinished else { return 0 }
-        var written = 0
-        while written < buffer.count, !isFinished {
-            if pendingOffset == pendingEnd {
-                guard !pump.isFinished else { break }
-                try decodeNextString()
+        let output = buffer.baseAddress!.assumingMemoryBound(to: UInt8.self)
+        let limit = Int(min(UInt64(buffer.count), pump.expectedSize - pump.produced))
+        try state.decode(&reader, dictionary: &dictionary, pendingString: &pendingString, output: output, limit: limit)
+        pump.produced += UInt64(limit)
+        return limit
+    }
+
+    private struct State {
+        private var width = 9
+        private var previous = -1
+        private var next = 257
+        private var highWater = 257
+        private var remaining = 0
+
+        private mutating func partialClear(_ table: UnsafeMutableBufferPointer<Entry>) {
+            for code in 257..<highWater {
+                let parent = Int(table[code].prefix)
+                if parent >= 257 { table[parent].hasChild = true }
             }
-            let remaining = Int(min(UInt64(pendingEnd - pendingOffset), pump.expectedSize - pump.produced))
-            let count = min(remaining, buffer.count - written)
-            pendingString.withUnsafeBytes { bytes in
-                buffer.baseAddress!.advanced(by: written).copyMemory(from: bytes.baseAddress!.advanced(by: pendingOffset), byteCount: count)
+            for code in 257..<highWater {
+                if table[code].hasChild { table[code].hasChild = false }
+                else { table[code] = Entry() }
             }
-            pendingOffset += count
-            written += count
-            pump.produced += UInt64(count)
-            if pump.isFinished { pendingOffset = pendingEnd }
+            next = 257
         }
-        return written
+
+        private mutating func stage(
+            _ code: Int, undefined: Bool, table: UnsafeMutableBufferPointer<Entry>, pending: UnsafeMutableBufferPointer<UInt8>
+        ) throws -> UInt8 {
+            var current = undefined ? previous : code
+            var start = pending.count - (undefined ? 1 : 0)
+            while current >= 256 {
+                let entry = table[current]
+                guard entry.prefix >= 0, start > 1 else { throw KaitoError.malformed("ZIP shrink code chain") }
+                start -= 1
+                pending[start] = entry.suffix
+                current = Int(entry.prefix)
+            }
+            let first = UInt8(current)
+            start -= 1
+            pending[start] = first
+            if undefined { pending[pending.count - 1] = first }
+            remaining = pending.count - start
+            return first
+        }
+
+        @inline(__always)
+        private mutating func insert(
+            _ code: Int, undefined: Bool, first: UInt8, table: UnsafeMutableBufferPointer<Entry>
+        ) throws {
+            guard previous >= 0 else { return }
+            while next < highWater && table[next].prefix >= 0 { next += 1 }
+            guard !undefined || next == code else { throw KaitoError.malformed("ZIP shrink undefined code \(code)") }
+            guard next < table.count else { return }
+            let parent = table[previous]
+            var entry = Entry(prefix: Int16(previous), suffix: first)
+            if parent.length > 0 && parent.length < 8 {
+                entry.length = parent.length + 1
+                entry.word = parent.word | (UInt64(first) &<< (Int(parent.length) * 8))
+            }
+            table[next] = entry
+            next += 1
+            highWater = max(next, highWater)
+        }
+
+        mutating func decode(
+            _ reader: inout ZipLegacyBitReader, dictionary: inout [Entry], pendingString: inout [UInt8],
+            output: UnsafeMutablePointer<UInt8>, limit: Int
+        ) throws {
+            try dictionary.withUnsafeMutableBufferPointer { table in
+                try pendingString.withUnsafeMutableBufferPointer { pending in
+                    var written = 0
+                    while written < limit {
+                        if remaining > 0 {
+                            let count = min(remaining, limit - written)
+                            let source = pending.baseAddress! + (pending.count - remaining)
+                            output.advanced(by: written).update(from: source, count: count)
+                            written += count
+                            remaining -= count
+                            continue
+                        }
+                        let code = try reader.read(width)
+                        if code == 256 {
+                            let escape = try reader.read(width)
+                            switch escape {
+                            case 1:
+                                guard width < ShrinkDecompressor.maximumBits else { throw KaitoError.malformed("ZIP shrink code size") }
+                                width += 1
+                            case 2:
+                                partialClear(table)
+                            default:
+                                throw KaitoError.malformed("ZIP shrink escape \(escape)")
+                            }
+                            continue
+                        }
+                        let first: UInt8
+                        let undefined = code >= 257 && table[code].prefix < 0
+                        if code < 256 {
+                            first = UInt8(code)
+                            output[written] = first
+                            written += 1
+                        } else if table[code].length != 0, limit - written >= 8 {
+                            let entry = table[code]
+                            first = UInt8(truncatingIfNeeded: entry.word)
+                            UnsafeMutableRawPointer(output + written).storeBytes(of: entry.word.littleEndian, as: UInt64.self)
+                            written += Int(entry.length)
+                        } else {
+                            guard previous >= 0 else { throw KaitoError.malformed("ZIP shrink first code") }
+                            first = try stage(code, undefined: undefined, table: table, pending: pending)
+                        }
+                        try insert(code, undefined: undefined, first: first, table: table)
+                        previous = code
+                    }
+                }
+            }
+        }
+    }
+}
+
+private enum ZipLegacyToken {
+    case literal(UInt8)
+    case match(distance: Int, length: Int)
+}
+
+private struct ZipLegacyWindow {
+    private var history: [UInt8]
+    private var position = 0
+    private var copyRemaining = 0
+    private var copyDistance = 0
+    private var pump: OutputPump
+
+    init(size: Int, expectedSize: UInt64) {
+        history = [UInt8](repeating: 0, count: size)
+        pump = OutputPump(expectedSize: expectedSize)
+    }
+
+    var isFinished: Bool { pump.isFinished }
+
+    @inline(__always)
+    mutating func read(
+        into buffer: UnsafeMutableRawBufferPointer, reader: inout ZipLegacyBitReader,
+        next: (inout ZipLegacyBitReader) throws -> ZipLegacyToken
+    ) throws -> Int {
+        guard !buffer.isEmpty, !isFinished else { return 0 }
+        let output = buffer.baseAddress!.assumingMemoryBound(to: UInt8.self)
+        let limit = Int(min(UInt64(buffer.count), pump.expectedSize - pump.produced))
+        var remaining = copyRemaining
+        var distance = copyDistance
+        try history.withUnsafeMutableBufferPointer { storage in
+            let window = storage.baseAddress!
+            let mask = storage.count - 1
+            var written = 0
+            while written < limit {
+                if remaining > 0 {
+                    let count = min(remaining, limit - written)
+                    copyLZMatchFillingBuffer(
+                        window: window, windowMask: mask, windowPosition: position,
+                        distance: distance, output: output, outputPosition: written,
+                        count: count, outputLimit: limit, block: SIMD32<UInt8>.self
+                    )
+                    written += count
+                    remaining -= count
+                    continue
+                }
+                switch try next(&reader) {
+                case .literal(let byte):
+                    output[written] = byte
+                    written += 1
+                case .match(let offset, let length):
+                    distance = offset
+                    remaining = length
+                }
+            }
+            pump.produced += UInt64(written)
+            if !pump.isFinished {
+                appendLZHistory(
+                    window: window, windowMask: mask, windowPosition: &position, output: output, count: written
+                )
+            }
+        }
+        copyRemaining = remaining
+        copyDistance = distance
+        return limit
     }
 }
 
@@ -215,118 +312,111 @@ final class ShrinkDecompressor: Decompressor {
 /// 失敗は latch しない。`read(into:)` が throw した後の状態は未規定なので、instance を破棄する。
 final class ReduceDecompressor: Decompressor {
     private var reader: ZipLegacyBitReader
-    private var pump: OutputPump
+    private var window: ZipLegacyWindow
     private let lengthBits: Int
-    private var followers: [[UInt8]] = []
-    private var followerBits: [Int] = []
+    private var sets: FollowerSets?
     private var lastByte = 0
-    private var setsRead = false
-    private var state = 0
-    private var v = 0
-    private var length = 0
-    private var window = [UInt8](repeating: 0, count: 4_096)
-    private var windowOffset = 0
-    private var copyRemaining = 0
-    private var copyDistance = 0
 
     init(source: any ByteSource, offset: UInt64, compressedSize: UInt64, expectedSize: UInt64, factor: Int) throws {
         guard (1...4).contains(factor) else { throw KaitoError.unsupportedMethod("ZIP reduce factor \(factor)") }
         reader = try ZipLegacyBitReader(source: source, offset: offset, compressedSize: compressedSize)
-        pump = OutputPump(expectedSize: expectedSize)
+        window = ZipLegacyWindow(size: 4_096, expectedSize: expectedSize)
         lengthBits = 8 - factor
     }
 
-    var isFinished: Bool { pump.isFinished }
+    var isFinished: Bool { window.isFinished }
 
-    /// §5.2.2〜5.2.3: S(255) から S(0) の順に、6 bit の N(j) と N(j) 個の 8 bit。
-    private func readFollowerSets() throws {
-        followers = [[UInt8]](repeating: [], count: 256)
-        followerBits = [Int](repeating: 0, count: 256)
-        for j in stride(from: 255, through: 0, by: -1) {
-            let count = try reader.read(6)
-            guard count <= 32 else { throw KaitoError.malformed("ZIP reduce follower set size") }
-            var set: [UInt8] = []
-            for _ in 0..<count { set.append(UInt8(try reader.read(8))) }
-            followers[j] = set
-            // B(N) = N − 1 を表す最小 bit 数。N = 1 のときは 0 bit ではなく 1 bit（deark の黒箱で確定、検証記録参照）。
-            followerBits[j] = count <= 2 ? 1 : Int.bitWidth - (count - 1).leadingZeroBitCount
+    private struct FollowerSets {
+        private struct FollowerInfo {
+            let count: UInt8
+            let bits: UInt8
         }
-        setsRead = true
-    }
 
-    /// §5.2.4 の 1 byte。
-    private func nextIntermediateByte() throws -> Int {
-        let set = followers[lastByte]
-        let value: Int
-        if set.isEmpty {
-            value = try reader.read(8)
-        } else if try reader.readBit() != 0 {
-            value = try reader.read(8)
-        } else {
-            let index = try reader.read(followerBits[lastByte])
-            guard index < set.count else { throw KaitoError.malformed("ZIP reduce follower index") }
-            value = Int(set[index])
+        private let metadata: [FollowerInfo]
+        private let followers: [UInt8]
+
+        /// §5.2.2〜5.2.3: S(255) から S(0) の順に、6 bit の N(j) と N(j) 個の 8 bit。
+        init(_ reader: inout ZipLegacyBitReader) throws {
+            var followers = [UInt8](repeating: 0, count: 256 * 32)
+            var metadata = [FollowerInfo](repeating: FollowerInfo(count: 0, bits: 0), count: 256)
+            for context in stride(from: 255, through: 0, by: -1) {
+                let count = try reader.read(6)
+                guard count <= 32 else { throw KaitoError.malformed("ZIP reduce follower set size") }
+                for index in 0..<count { followers[context * 32 + index] = UInt8(try reader.read(8)) }
+                // B(N) = N − 1 を表す最小 bit 数。N = 1 のときは 0 bit ではなく 1 bit（deark の黒箱で確定、検証記録参照）。
+                let width = count <= 2 ? 1 : Int.bitWidth - (count - 1).leadingZeroBitCount
+                metadata[context] = FollowerInfo(count: UInt8(count), bits: UInt8(width))
+            }
+            self.followers = followers
+            self.metadata = metadata
         }
-        lastByte = value
-        return value
-    }
 
-    private func emit(_ byte: UInt8, into buffer: UnsafeMutableRawBufferPointer, at index: Int) {
-        buffer[index] = byte
-        window[windowOffset] = byte
-        windowOffset = (windowOffset + 1) & (window.count - 1)
-        pump.produced += 1
+        /// §5.2.4 の 1 byte。
+        @inline(__always)
+        func read(_ reader: inout ZipLegacyBitReader, previous: inout Int) throws -> Int {
+            let info = metadata[previous]
+            let count = Int(info.count)
+            let value: Int
+            if count == 0 {
+                value = try reader.read(8)
+            } else {
+                let prefix = try reader.peek(9)
+                if prefix & 1 != 0 {
+                    try reader.consume(9)
+                    value = prefix >> 1
+                } else {
+                    let width = Int(info.bits)
+                    try reader.consume(width + 1)
+                    let index = (prefix >> 1) & ((1 &<< width) &- 1)
+                    guard index < count else { throw KaitoError.malformed("ZIP reduce follower index") }
+                    value = Int(followers[previous * 32 + index])
+                }
+            }
+            previous = value
+            return value
+        }
     }
 
     func read(into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
         guard !buffer.isEmpty, !isFinished else { return 0 }
-        if !setsRead { try readFollowerSets() }
-        var written = 0
-        while written < buffer.count, !pump.isFinished {
-            if copyRemaining > 0 {
-                // §5.2.5 state 3: 出力の先頭より前は 0 として扱う。
-                let byte: UInt8 = UInt64(copyDistance) > pump.produced ? 0 : window[(windowOffset - copyDistance) & (window.count - 1)]
-                emit(byte, into: buffer, at: written)
-                written += 1
-                copyRemaining -= 1
-                continue
-            }
-            let c = try nextIntermediateByte()
-            switch state {
-            case 0:
-                if c == 144 { state = 1 } else { emit(UInt8(c), into: buffer, at: written); written += 1 }
-            case 1:
-                if c == 0 {
-                    emit(144, into: buffer, at: written); written += 1
-                    state = 0
-                } else {
-                    v = c
-                    length = c & ((1 << lengthBits) - 1)
-                    state = length == (1 << lengthBits) - 1 ? 2 : 3
-                }
-            case 2:
-                length += c
-                state = 3
-            default:
-                copyDistance = (v >> lengthBits) * 256 + c + 1
-                copyRemaining = length + 3
-                state = 0
-            }
+        let table: FollowerSets
+        if let sets {
+            table = sets
+        } else {
+            table = try FollowerSets(&reader)
+            sets = table
         }
-        return written
+        var previous = lastByte
+        let mask = (1 << lengthBits) - 1
+        let count = try window.read(into: buffer, reader: &reader) { input in
+            let byte = try table.read(&input, previous: &previous)
+            if byte != 144 { return .literal(UInt8(byte)) }
+            let code = try table.read(&input, previous: &previous)
+            if code == 0 { return .literal(144) }
+            var length = code & mask
+            if length == mask { length += try table.read(&input, previous: &previous) }
+            let low = try table.read(&input, previous: &previous)
+            return .match(distance: (code >> lengthBits) * 256 + low + 1, length: length + 3)
+        }
+        lastByte = previous
+        return count
     }
 }
 
 // MARK: - Implode (method 6)
 
-/// §5.3.7〜5.3.8 の Shannon-Fano 木。bit 長の並びから code を作り、LSB 先頭で 1 bit ずつ読んで照合する。
+/// §5.3.7〜5.3.8 の Shannon-Fano 木。bit 長の並びから code を作り、LSB 先頭で照合する。
 private struct ImplodeTree {
-    private var codeToSymbol: [Int: Int] = [:]      // (length << 16 | code) → symbol
+    private static let width = 10
+    private static let secondary: UInt16 = 0x8000
+    private let lookup: [UInt16]
+    private let mask: Int
     private let maximumLength: Int
 
     init(_ reader: inout ZipLegacyBitReader, symbolCount: Int) throws {
         let byteCount = try reader.read(8) + 1
         var lengths: [Int] = []
+        lengths.reserveCapacity(symbolCount)
         for _ in 0..<byteCount {
             let pair = try reader.read(8)
             let count = (pair >> 4) + 1
@@ -334,36 +424,52 @@ private struct ImplodeTree {
             for _ in 0..<count { lengths.append(length) }
         }
         guard lengths.count == symbolCount else { throw KaitoError.malformed("ZIP implode tree size \(lengths.count)") }
-        // §5.3.8: 長さで安定 sort → 最長から code を割り当て（増分 2^(16−長さ)）→ 16 bit を反転 → 元の順序へ。
-        let order = lengths.indices.sorted { lengths[$0] < lengths[$1] }
-        var code = 0, increment = 0, last = 0
-        var codes = [Int](repeating: 0, count: symbolCount)
-        for index in order.indices.reversed() {
-            code += increment
-            let length = lengths[order[index]]
-            if length != last { last = length; increment = 1 << (16 - length) }
-            guard code <= 0xFFFF else { throw KaitoError.malformed("ZIP implode tree overflow") }
-            var reversed = 0
-            for bit in 0..<16 where code & (1 << bit) != 0 { reversed |= 1 << (15 - bit) }
-            codes[order[index]] = reversed
-        }
-        var table: [Int: Int] = [:]
-        for symbol in 0..<symbolCount {
-            let key = lengths[symbol] << 16 | (codes[symbol] & ((1 << lengths[symbol]) - 1))
-            guard table[key] == nil else { throw KaitoError.malformed("ZIP implode tree is not a prefix code") }
-            table[key] = symbol
-        }
-        codeToSymbol = table
         maximumLength = lengths.max() ?? 1
+        let size = 1 << min(maximumLength, Self.width)
+        mask = size - 1
+        var table = [UInt16](repeating: 0, count: size)
+        var code = 0
+        for length in stride(from: maximumLength, through: 1, by: -1) {
+            let step = 1 << length
+            for symbol in lengths.indices.reversed() where lengths[symbol] == length {
+                guard code <= 0xFFFF else { throw KaitoError.malformed("ZIP implode tree overflow") }
+                var reversed = ((code & 0x5555) << 1) | ((code >> 1) & 0x5555)
+                reversed = ((reversed & 0x3333) << 2) | ((reversed >> 2) & 0x3333)
+                reversed = ((reversed & 0x0F0F) << 4) | ((reversed >> 4) & 0x0F0F)
+                reversed = ((reversed & 255) << 8) | (reversed >> 8)
+                code += 1 << (16 - length)
+                let entry = UInt16(length << 8 | symbol)
+                if length <= Self.width {
+                    for index in stride(from: reversed & (step - 1), to: size, by: step) { table[index] = entry }
+                } else {
+                    let prefix = reversed & mask
+                    let extra = 1 << (maximumLength - Self.width)
+                    if table[prefix] == 0 {
+                        table[prefix] = UInt16(table.count) | Self.secondary
+                        table.append(contentsOf: repeatElement(0, count: extra))
+                    }
+                    let offset = Int(table[prefix] & ~Self.secondary)
+                    let first = (reversed & (step - 1)) >> Self.width
+                    for index in stride(from: first, to: extra, by: step >> Self.width) { table[offset + index] = entry }
+                }
+            }
+        }
+        lookup = table
     }
 
+    @inline(__always)
     func decode(_ reader: inout ZipLegacyBitReader) throws -> Int {
-        var code = 0
-        for length in 1...maximumLength {
-            code |= try reader.readBit() << (length - 1)
-            if let symbol = codeToSymbol[length << 16 | code] { return symbol }
+        let prefix = try reader.peek(maximumLength)
+        var entry = lookup[prefix & mask]
+        if entry & Self.secondary != 0 {
+            entry = lookup[Int(entry & ~Self.secondary) + (prefix >> Self.width)]
         }
-        throw KaitoError.malformed("ZIP implode code")
+        guard entry != 0 else {
+            try reader.consume(maximumLength)
+            throw KaitoError.malformed("ZIP implode code")
+        }
+        try reader.consume(Int(entry >> 8))
+        return Int(entry & 255)
     }
 }
 
@@ -371,16 +477,12 @@ private struct ImplodeTree {
 /// 失敗は latch しない。`read(into:)` が throw した後の状態は未規定なので、instance を破棄する。
 final class ImplodeDecompressor: Decompressor {
     private var reader: ZipLegacyBitReader
-    private var pump: OutputPump
+    private var window: ZipLegacyWindow
     private let bigWindow: Bool
     private let literalTree: ImplodeTree?
     private let lengthTree: ImplodeTree
     private let distanceTree: ImplodeTree
     private let minimumMatch: Int
-    private var window: [UInt8]
-    private var windowOffset = 0
-    private var copyRemaining = 0
-    private var copyDistance = 0
 
     init(source: any ByteSource, offset: UInt64, compressedSize: UInt64, expectedSize: UInt64, flags: UInt16) throws {
         var reader = try ZipLegacyBitReader(source: source, offset: offset, compressedSize: compressedSize)
@@ -390,44 +492,24 @@ final class ImplodeDecompressor: Decompressor {
         lengthTree = try ImplodeTree(&reader, symbolCount: 64)
         distanceTree = try ImplodeTree(&reader, symbolCount: 64)
         minimumMatch = threeTrees ? 3 : 2
-        window = [UInt8](repeating: 0, count: bigWindow ? 8_192 : 4_096)
+        window = ZipLegacyWindow(size: bigWindow ? 8_192 : 4_096, expectedSize: expectedSize)
         self.reader = reader
-        pump = OutputPump(expectedSize: expectedSize)
     }
 
-    var isFinished: Bool { pump.isFinished }
-
-    private func emit(_ byte: UInt8, into buffer: UnsafeMutableRawBufferPointer, at index: Int) {
-        buffer[index] = byte
-        window[windowOffset] = byte
-        windowOffset = (windowOffset + 1) & (window.count - 1)
-        pump.produced += 1
-    }
+    var isFinished: Bool { window.isFinished }
 
     func read(into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
-        guard !buffer.isEmpty, !isFinished else { return 0 }
-        var written = 0
-        while written < buffer.count, !pump.isFinished {
-            if copyRemaining > 0 {
-                let byte: UInt8 = UInt64(copyDistance) > pump.produced ? 0 : window[(windowOffset - copyDistance) & (window.count - 1)]
-                emit(byte, into: buffer, at: written)
-                written += 1
-                copyRemaining -= 1
-                continue
+        let width = bigWindow ? 7 : 6
+        return try window.read(into: buffer, reader: &reader) { input in
+            if try input.readBit() != 0 {
+                let literal = try literalTree.map { try $0.decode(&input) } ?? input.read(8)
+                return .literal(UInt8(literal))
             }
-            if try reader.readBit() != 0 {
-                let literal = try literalTree.map { try $0.decode(&reader) } ?? reader.read(8)
-                emit(UInt8(literal), into: buffer, at: written)
-                written += 1
-            } else {
-                var distance = try reader.read(bigWindow ? 7 : 6)
-                distance |= try distanceTree.decode(&reader) << (bigWindow ? 7 : 6)
-                var length = try lengthTree.decode(&reader) + minimumMatch
-                if length == 63 + minimumMatch { length += try reader.read(8) }
-                copyDistance = distance + 1
-                copyRemaining = length
-            }
+            let low = try input.read(width)
+            let distance = try distanceTree.decode(&input) << width | low
+            var length = try lengthTree.decode(&input) + minimumMatch
+            if length == 63 + minimumMatch { length += try input.read(8) }
+            return .match(distance: distance + 1, length: length)
         }
-        return written
     }
 }

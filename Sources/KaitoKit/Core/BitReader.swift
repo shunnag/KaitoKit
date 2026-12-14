@@ -11,9 +11,9 @@ import Foundation
 // - LSBFirstBitReader (public): LSB first; [UInt8]; missing bits read as zero and
 //   set a sticky `overrun`; public API, no user inside KaitoKit.
 // - MSBFirstBitReader (public): MSB first; [UInt8] or a borrowed pointer; missing
-//   bits read as zero and set a sticky `overrun`; LZHUFDecoder, LArcDecoder.
+//   bits read as zero and set a sticky `overrun`; RAR15Decoder, RAR20Decoder.
 // - LHAStaticBitCursor: MSB first; pointer plus 8 sentinel bytes; sticky `overrun`
-//   with the cursor clamped; the LHA static-Huffman decoder.
+//   with the cursor clamped; static LH, LZHUF and LArc decoders.
 // - RAR29RawBitCursor: MSB first; pointer plus 8 sentinel bytes; `peek` never
 //   fails, consuming past the end sets a sticky `overrun`; RAR29Decoder.
 // - RAR5RawBitReader: MSB first; pointer plus 8 sentinel bytes; `read` returns nil
@@ -171,7 +171,6 @@ public struct MSBFirstBitReader: Sendable {
     private var byteOffset: Int
     private var reservoir: UInt64
     private var availableBits: Int
-    private var alignment: Int
 
     /// Indicates that an operation requested bits beyond the input buffer.
     public private(set) var overrun: Bool
@@ -189,7 +188,6 @@ public struct MSBFirstBitReader: Sendable {
         self.byteOffset = 0
         self.reservoir = 0
         self.availableBits = 0
-        self.alignment = 0
         self.overrun = false
     }
 
@@ -204,7 +202,6 @@ public struct MSBFirstBitReader: Sendable {
         self.byteOffset = 0
         self.reservoir = 0
         self.availableBits = 0
-        self.alignment = 0
         self.overrun = false
     }
 
@@ -228,6 +225,7 @@ public struct MSBFirstBitReader: Sendable {
 
     /// Returns upcoming bits without advancing or requiring that all of them
     /// exist. Consuming the resulting symbol still checks its actual bit count.
+    @inline(__always)
     mutating func peekPadded(_ count: Int) throws -> UInt32 {
         try validateBitCount(count)
         guard count > 0 else { return 0 }
@@ -236,6 +234,7 @@ public struct MSBFirstBitReader: Sendable {
     }
 
     /// Advances over a number of bits.
+    @inline(__always)
     public mutating func consume(_ count: Int) throws {
         try validateBitCount(count)
         consumeValidated(count)
@@ -250,11 +249,29 @@ public struct MSBFirstBitReader: Sendable {
 
     /// Advances to the next byte boundary.
     public mutating func byteAlign() {
-        let count = (8 - alignment) & 7
-        consumeValidated(count)
+        consumeValidated(availableBits & 7)
     }
 
+    @inline(__always)
     private mutating func refill(for requested: Int) {
+        guard availableBits < requested else { return }
+        if byteCount - byteOffset >= 4 {
+            let word: UInt32
+            if let borrowedBuffer {
+                word = UnsafeRawPointer(borrowedBuffer.baseAddress).loadUnaligned(fromByteOffset: byteOffset, as: UInt32.self)
+            } else {
+                word = bytes.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: byteOffset, as: UInt32.self) }
+            }
+            reservoir |= UInt64(word.bigEndian) &<< (32 - availableBits)
+            byteOffset += 4
+            availableBits += 32
+        } else {
+            refillTail(for: requested)
+        }
+    }
+
+    @inline(never)
+    private mutating func refillTail(for requested: Int) {
         while availableBits < requested, byteOffset < byteCount {
             // availableBits は refill 開始時に 0...31 なので、左詰め位置は常に 0...63 の範囲内。
             let shift = 56 - availableBits
@@ -265,20 +282,18 @@ public struct MSBFirstBitReader: Sendable {
         }
     }
 
+    @inline(__always)
     private mutating func consumeValidated(_ count: Int) {
         guard count > 0 else {
             return
         }
         refill(for: count)
-        alignment = (alignment + count) & 7
-        if count >= availableBits {
-            if count > availableBits {
-                overrun = true
-            }
+        if count > availableBits {
+            overrun = true
             reservoir = 0
             availableBits = 0
         } else {
-            reservoir <<= count
+            reservoir &<<= count
             availableBits -= count
         }
     }

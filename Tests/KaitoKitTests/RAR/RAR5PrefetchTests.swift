@@ -734,6 +734,28 @@ final class RAR5PrefetchTests: XCTestCase {
 
     // MARK: - In-window match copy
 
+    func testWindowMatchCopyAroundPatternFillThreshold() {
+        let initial = (0..<128).map { UInt8(truncatingIfNeeded: $0 &* 131) }
+        for distance in [1, 2, 3, 4, 7, 8, 15, 16, 17, 64, 113, 128] {
+            for start in [0, 1, 17, 35, 95, 96, 97, 127] {
+                for count in [31, 32, 33, 63, 64, 65, 385] {
+                    var actual = initial
+                    var expected = initial
+                    for index in start..<(start + count) {
+                        expected[index & 127] = expected[(index - distance) & 127]
+                    }
+                    var position = start
+                    actual.withUnsafeMutableBufferPointer { buffer in
+                        copyMatchWithinWindow(window: buffer.baseAddress!, windowMask: 127,
+                                              position: &position, distance: distance, count: count)
+                    }
+                    XCTAssertEqual(position, (start + count) & 127)
+                    XCTAssertEqual(actual, expected, "distance \(distance) start \(start) count \(count)")
+                }
+            }
+        }
+    }
+
     func testWindowMatchCopyMatchesBytewiseOracleAcrossWrapsAndShortPeriods() {
         for windowSize in [64, 1_024, 128 * 1_024] {
             let mask = windowSize - 1

@@ -280,6 +280,45 @@ final class CoreInfrastructureTests: XCTestCase {
         XCTAssertTrue(fullWidth.isExhausted)
     }
 
+    func testMSBWordRefillAtEveryOffsetAndTail() throws {
+        let storage: [UInt8] = [0, 0x87, 0x01, 0xF4, 0xA6, 0xD3, 0x75, 0xAE, 0x28, 0x47, 0x86, 0xCE]
+        try storage.withUnsafeBufferPointer { pointer in
+            for length in 8...11 {
+                let bytes = Array(storage[1...length])
+                for offset in 0...(8 * length) {
+                    var reader = MSBFirstBitReader(bytes: bytes)
+                    var borrowed = MSBFirstBitReader(borrowing: pointer.baseAddress! + 1, count: length)
+                    for skip in stride(from: 0, to: offset, by: 32) {
+                        try reader.consume(min(offset - skip, 32))
+                        try borrowed.consume(min(offset - skip, 32))
+                    }
+                    var expected: UInt32 = 0
+                    for width in 0...32 {
+                        if width > 0 {
+                            let position = offset + width - 1
+                            expected <<= 1
+                            if position < 8 * length {
+                                expected |= UInt32((bytes[position / 8] >> (7 - position % 8)) & 1)
+                            }
+                        }
+                        XCTAssertEqual(try reader.peekPadded(width), expected)
+                        XCTAssertEqual(try borrowed.peekPadded(width), expected)
+                    }
+                    XCTAssertFalse(reader.overrun)
+                    XCTAssertFalse(borrowed.overrun)
+                    reader.byteAlign()
+                    borrowed.byteAlign()
+                    for byte in bytes.dropFirst((offset + 7) / 8) {
+                        XCTAssertEqual(try reader.read(8), UInt32(byte))
+                        XCTAssertEqual(try borrowed.read(8), UInt32(byte))
+                    }
+                    XCTAssertTrue(reader.isExhausted && borrowed.isExhausted)
+                    XCTAssertFalse(reader.overrun || borrowed.overrun)
+                }
+            }
+        }
+    }
+
     func testMSBFirstBitReaderBorrowedRawStorageMatchesArrayStorage() throws {
         let bytes: [UInt8] = [0xD6, 0x63, 0xA5, 0x7C]
         let storage = UnsafeMutablePointer<UInt8>.allocate(capacity: bytes.count)

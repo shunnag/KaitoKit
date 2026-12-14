@@ -19,12 +19,12 @@ final class RAR20Decoder: Decompressor {
     }
 
     struct AudioChannelState {
-        var k = [Int](repeating: 0, count: 5)
-        var d1 = 0, d2 = 0, d3 = 0, d4 = 0
-        var lastDelta = 0
-        var lastChar = 0
-        var byteCount = 0
-        var dif = [Int](repeating: 0, count: 11)
+        var k = SIMD8<Int16>.zero
+        var features = SIMD8<Int16>.zero
+        var lastDelta: Int16 = 0
+        var lastChar: Int16 = 0
+        var byteCount: UInt8 = 0
+        var dif = SIMD16<UInt16>.zero
     }
 
     private static let lengthBases = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20,
@@ -46,7 +46,7 @@ final class RAR20Decoder: Decompressor {
         var window = [UInt8](repeating: 0, count: RAR20Decoder.windowSize)
         var windowPosition = 0
         var historySize = 0
-        var oldDistances = [0, 0, 0, 0]
+        var oldDistances = SIMD4<Int>.zero
         var oldDistancePointer = 0
         var lastDistance = 0
         var lastLength = 0
@@ -56,7 +56,7 @@ final class RAR20Decoder: Decompressor {
         let lengthTable = RAR20HuffmanTable()
         let audioTables = (0..<4).map { _ in RAR20HuffmanTable() }
         var audioChannels = [RAR20Decoder.AudioChannelState](repeating: .init(), count: 4)
-        var channelDelta = 0
+        var channelDelta: Int16 = 0
         var currentChannel = 0
         var tablesWereRead = false
         var mode: RAR20Decoder.BlockMode = .lz
@@ -103,19 +103,11 @@ final class RAR20Decoder: Decompressor {
         try Checked.size(UInt64(Self.windowSize), limit: limits.maxDictionarySize)
         _ = dictionarySize
         let count = try Checked.toInt(compressedSize)
-        var input = [UInt8](repeating: 0, count: count)
-        var filled = 0
-        while filled < count {
-            let read = try input.withUnsafeMutableBytes { destination in
-                try source.read(into: destination, at: try Checked.add(offset, UInt64(filled)))
-            }
-            guard read > 0, read <= count - filled else { throw KaitoError.truncated }
-            filled += read
-        }
+        let input = try readByteRange(source: source, offset: offset, count: count)
         bits = MSBFirstBitReader(bytes: input)
         state = try suppliedSolidState ?? SolidState(dictionarySize: dictionarySize)
         self.expectedSize = expectedSize
-        if expectedSize > 0, !isSolid || !state.tablesWereRead { try readTables() }
+        if expectedSize > 0, !isSolid || !state.tablesWereRead { try readTables(&bits) }
         finished = expectedSize == 0
     }
 
@@ -123,93 +115,111 @@ final class RAR20Decoder: Decompressor {
         if let terminalError { throw terminalError }
         guard !finished, !buffer.isEmpty else { return 0 }
         do {
-            var count = 0
-            while count < buffer.count, produced < expectedSize {
-                if pendingLength > 0 {
-                    count += try copyMatch(into: buffer, offset: count)
-                    continue
-                }
-                if case .audio(let channels) = state.mode {
-                    let number = try state.audioTables[state.currentChannel].decode(&bits)
-                    guard !bits.overrun else { throw KaitoError.truncated }
-                    if number == 256 {
-                        try readTables()
-                        continue
-                    }
-                    let byte = decodeAudio(number)
-                    buffer[count] = byte
-                    try writeByte(byte)
-                    count += 1
-                    state.currentChannel = (state.currentChannel + 1) % channels
-                    continue
-                }
-                let number = try state.mainTable.decode(&bits)
-                guard !bits.overrun else { throw KaitoError.truncated }
-                switch number {
-                case 0...255:
-                    buffer[count] = UInt8(number)
-                    try writeByte(UInt8(number))
-                    count += 1
-                case 256:
-                    guard state.lastDistance > 0, state.lastLength > 0 else {
-                        throw KaitoError.malformed("RAR4 repeat match has no previous match")
-                    }
-                    try appendMatch(distance: state.lastDistance, length: state.lastLength)
-                case 257...260:
-                    let distance = state.oldDistances[(state.oldDistancePointer - (number - 256)) & 3]
-                    let lengthNumber = try state.lengthTable.decode(&bits)
-                    var length = Self.lengthBases[lengthNumber] + 2
-                    length += try readBits(Self.lengthBits[lengthNumber])
-                    if distance >= 0x101 { length += 1 }
-                    if distance >= 0x2000 { length += 1 }
-                    if distance >= 0x40000 { length += 1 }
-                    try appendMatch(distance: distance, length: length)
-                case 261...268:
-                    let index = number - 261
-                    var distance = Self.shortBases[index] + 1
-                    distance += try readBits(Self.shortBits[index])
-                    try appendMatch(distance: distance, length: 2)
-                case 269:
-                    try readTables()
-                case 270...297:
-                    let index = number - 270
-                    var length = Self.lengthBases[index] + 3
-                    length += try readBits(Self.lengthBits[index])
-                    let distanceNumber = try state.distanceTable.decode(&bits)
-                    var distance = Self.distanceBases[distanceNumber] + 1
-                    distance += try readBits(Self.distanceBits[distanceNumber])
-                    if distance >= 0x2000 { length += 1 }
-                    if distance >= 0x40000 { length += 1 }
-                    try appendMatch(distance: distance, length: length)
-                default:
-                    throw KaitoError.malformed("RAR4 main symbol \(number)")
-                }
-                if pendingLength > 0 { count += try copyMatch(into: buffer, offset: count) }
+            let limit = Int(min(UInt64(buffer.count), expectedSize - produced))
+            let output = buffer.baseAddress!.assumingMemoryBound(to: UInt8.self)
+            try state.window.withUnsafeMutableBufferPointer { storage in
+                let window = storage.baseAddress!
+                try decode(&bits, into: output, limit: limit, window: window)
+                appendLZHistory(window: window, windowMask: Self.windowMask, windowPosition: &state.windowPosition,
+                                output: output, count: limit)
             }
-            if produced == expectedSize { finished = true }
-            return count
+            state.historySize = min(state.historySize + min(limit, Self.windowSize), Self.windowSize)
+            produced += UInt64(limit)
+            finished = produced == expectedSize
+            return limit
         } catch {
             terminalError = error
             throw error
         }
     }
 
-    private func readBits(_ count: Int) throws -> Int {
-        let value = try bits.read(count)
-        guard !bits.overrun else { throw KaitoError.truncated }
-        return Int(value)
+    private func decode(_ bits: inout MSBFirstBitReader, into output: UnsafeMutablePointer<UInt8>,
+                        limit: Int, window: UnsafePointer<UInt8>) throws {
+        var count = 0
+        while count < limit {
+            if pendingLength > 0 {
+                guard pendingDistance > 0, pendingDistance - count <= state.historySize else {
+                    throw KaitoError.malformed("RAR4 match distance exceeds history")
+                }
+                let available = min(pendingLength, limit - count)
+                copyLZMatchFillingBuffer(window: window, windowMask: Self.windowMask, windowPosition: state.windowPosition,
+                    distance: pendingDistance, output: output, outputPosition: count,
+                    count: available, outputLimit: limit, block: SIMD16<UInt8>.self)
+                pendingLength -= available
+                count += available
+                continue
+            }
+            if case .audio(let channels) = state.mode {
+                var channel = state.currentChannel
+                var delta = state.channelDelta
+                try state.audioChannels.withUnsafeMutableBufferPointer { values in
+                    while count < limit {
+                        let number = try state.audioTables[channel].decode(&bits)
+                        guard !bits.overrun else { throw KaitoError.truncated }
+                        if number == 256 { break }
+                        output[count] = Self.decodeAudio(number, value: &values[channel], channelDelta: &delta)
+                        count += 1
+                        channel = channel + 1 == channels ? 0 : channel + 1
+                    }
+                }
+                state.currentChannel = channel
+                state.channelDelta = delta
+                if count < limit { try readTables(&bits) }
+                continue
+            }
+            let number = try state.mainTable.decode(&bits)
+            guard !bits.overrun else { throw KaitoError.truncated }
+            switch number {
+            case 0...255:
+                output[count] = UInt8(number)
+                count += 1
+            case 256:
+                guard state.lastDistance > 0, state.lastLength > 0 else {
+                    throw KaitoError.malformed("RAR4 repeat match has no previous match")
+                }
+                try appendMatch(distance: state.lastDistance, length: state.lastLength)
+            case 257...260:
+                let distance = state.oldDistances[(state.oldDistancePointer - (number - 256)) & 3]
+                let lengthNumber = try state.lengthTable.decode(&bits)
+                var length = Self.lengthBases[lengthNumber] + 2
+                length += try bits.readRequired(Self.lengthBits[lengthNumber])
+                if distance >= 0x101 { length += 1 }
+                if distance >= 0x2000 { length += 1 }
+                if distance >= 0x40000 { length += 1 }
+                try appendMatch(distance: distance, length: length)
+            case 261...268:
+                let index = number - 261
+                var distance = Self.shortBases[index] + 1
+                distance += try bits.readRequired(Self.shortBits[index])
+                try appendMatch(distance: distance, length: 2)
+            case 269:
+                try readTables(&bits)
+            case 270...297:
+                let index = number - 270
+                var length = Self.lengthBases[index] + 3
+                length += try bits.readRequired(Self.lengthBits[index])
+                let distanceNumber = try state.distanceTable.decode(&bits)
+                var distance = Self.distanceBases[distanceNumber] + 1
+                distance += try bits.readRequired(Self.distanceBits[distanceNumber])
+                if distance >= 0x2000 { length += 1 }
+                if distance >= 0x40000 { length += 1 }
+                try appendMatch(distance: distance, length: length)
+            default:
+                throw KaitoError.malformed("RAR4 main symbol \(number)")
+            }
+        }
     }
 
-    private func readTables() throws {
+    private func readTables(_ bits: inout MSBFirstBitReader) throws {
         let field = try bits.peek(16)
         guard !bits.overrun else { throw KaitoError.truncated }
-        _ = try readBits(2)
+        _ = try bits.readRequired(2)
         let keepPrevious = field & 0x4000 != 0
         let isAudio = field & 0x8000 != 0
         let channels = isAudio ? Int((field >> 12) & 3) + 1 : 1
         let tableSize = isAudio ? channels * Self.audioSymbolCount : Self.combinedLengthCount
         if isAudio {
-            _ = try readBits(2)
+            _ = try bits.readRequired(2)
             if state.currentChannel >= channels { state.currentChannel = 0 }
         }
         state.mode = isAudio ? .audio(channels: channels) : .lz
@@ -218,7 +228,7 @@ final class RAR20Decoder: Decompressor {
         }
         var levelLengths = [UInt8](repeating: 0, count: Self.levelSymbolCount)
         for index in levelLengths.indices {
-            levelLengths[index] = UInt8(try readBits(4))
+            levelLengths[index] = UInt8(try bits.readRequired(4))
         }
         let levelTable = RAR20HuffmanTable()
         try levelTable.build(levelLengths)
@@ -231,7 +241,7 @@ final class RAR20Decoder: Decompressor {
                 index += 1
             case 16:
                 guard index > 0 else { throw KaitoError.malformed("RAR4 length repeat has no predecessor") }
-                let run = try readBits(2) + 3
+                let run = try bits.readRequired(2) + 3
                 guard run <= tableSize - index else {
                     throw KaitoError.malformed("RAR4 length repeat exceeds the table")
                 }
@@ -239,14 +249,14 @@ final class RAR20Decoder: Decompressor {
                 for destination in index..<(index + run) { state.previousLengths[destination] = repeated }
                 index += run
             case 17:
-                let run = try readBits(3) + 3
+                let run = try bits.readRequired(3) + 3
                 guard run <= tableSize - index else {
                     throw KaitoError.malformed("RAR4 zero run exceeds the table")
                 }
                 for destination in index..<(index + run) { state.previousLengths[destination] = 0 }
                 index += run
             case 18:
-                let run = try readBits(7) + 11
+                let run = try bits.readRequired(7) + 11
                 guard run <= tableSize - index else {
                     throw KaitoError.malformed("RAR4 zero run exceeds the table")
                 }
@@ -271,44 +281,35 @@ final class RAR20Decoder: Decompressor {
         state.tablesWereRead = true
     }
 
-    private func decodeAudio(_ delta: Int) -> UInt8 {
-        let channel = state.currentChannel
-        var value = state.audioChannels[channel]
-        value.byteCount += 1
-        value.d4 = value.d3
-        value.d3 = value.d2
-        value.d2 = value.lastDelta - value.d1
-        value.d1 = value.lastDelta
-        let prediction = 8 * value.lastChar
-            + value.k[0] * value.d1
-            + value.k[1] * value.d2
-            + value.k[2] * value.d3
-            + value.k[3] * value.d4
-            + value.k[4] * state.channelDelta
-        let predicted = (prediction >> 3) & 0xff
-        let decoded = (predicted - delta) & 0xff
-        let error = Int(Int8(bitPattern: UInt8(delta))) << 3
-        let differences = [error,
-            error - value.d1, error + value.d1,
-            error - value.d2, error + value.d2,
-            error - value.d3, error + value.d3,
-            error - value.d4, error + value.d4,
-            error - state.channelDelta, error + state.channelDelta]
-        for index in 0..<11 { value.dif[index] += abs(differences[index]) }
-        let nextDelta = Int(Int8(bitPattern: UInt8((decoded - value.lastChar) & 0xff)))
-        state.channelDelta = nextDelta
+    private static func decodeAudio(_ delta: Int, value: inout AudioChannelState, channelDelta: inout Int16) -> UInt8 {
+        value.byteCount &+= 1
+        let features = SIMD8<Int16>(value.lastDelta, value.lastDelta &- value.features[0],
+                                    value.features[1], value.features[2], channelDelta, 0, 0, 0)
+        value.features = features
+        let prediction = 8 &* value.lastChar &+ (value.k &* features).wrappedSum()
+        let decoded = ((prediction >> 3) &- Int16(delta)) & 0xff
+        let error = Int16(Int8(truncatingIfNeeded: delta)) << 3
+        let residual = SIMD8<Int16>(repeating: error)
+        let differences = SIMD16<Int16>(lowHalf: residual &- features, highHalf: residual &+ features)
+        let sign = differences &>> 15
+        value.dif &+= SIMD16<UInt16>(truncatingIfNeeded: (differences ^ sign) &- sign)
+        let nextDelta = Int16(Int8(truncatingIfNeeded: decoded &- value.lastChar))
+        channelDelta = nextDelta
         value.lastDelta = nextDelta
         value.lastChar = decoded
         if value.byteCount & 0x1f == 0 {
-            var minimum = value.dif[0], winner = 0
-            value.dif[0] = 0
-            for index in 1...10 {
+            var minimum = value.dif[5], winner = 0
+            for index in 0..<5 {
                 if value.dif[index] < minimum {
                     minimum = value.dif[index]
-                    winner = index
+                    winner = 2 * index + 1
                 }
-                value.dif[index] = 0
+                if value.dif[index + 8] < minimum {
+                    minimum = value.dif[index + 8]
+                    winner = 2 * index + 2
+                }
             }
+            value.dif = .zero
             if winner > 0 {
                 let index = (winner - 1) / 2
                 if winner % 2 == 1 {
@@ -316,7 +317,6 @@ final class RAR20Decoder: Decompressor {
                 } else if value.k[index] < 16 { value.k[index] += 1 }
             }
         }
-        state.audioChannels[channel] = value
         return UInt8(decoded)
     }
 
@@ -329,29 +329,13 @@ final class RAR20Decoder: Decompressor {
         pendingDistance = distance
         pendingLength = length
     }
+}
 
-    private func copyMatch(into buffer: UnsafeMutableRawBufferPointer, offset: Int) throws -> Int {
-        guard pendingDistance > 0, pendingDistance <= state.historySize else {
-            throw KaitoError.malformed("RAR4 match distance exceeds history")
-        }
-        let available = min(pendingLength, buffer.count - offset, Int(expectedSize - produced))
-        for index in 0..<available {
-            let sourceIndex = (state.windowPosition - pendingDistance) & Self.windowMask
-            let byte = state.window[sourceIndex]
-            buffer[offset + index] = byte
-            try writeByte(byte)
-        }
-        pendingLength -= available
-        if pendingLength == 0 { pendingDistance = 0 }
-        return available
-    }
-
-    private func writeByte(_ byte: UInt8) throws {
-        guard produced < expectedSize else { throw KaitoError.malformed("RAR4 output exceeds declared size") }
-        state.window[state.windowPosition] = byte
-        state.windowPosition = (state.windowPosition + 1) & Self.windowMask
-        state.historySize = min(state.historySize + 1, Self.windowSize)
-        produced += 1
+private extension MSBFirstBitReader {
+    mutating func readRequired(_ count: Int) throws -> Int {
+        let value = try read(count)
+        guard !overrun else { throw KaitoError.truncated }
+        return Int(value)
     }
 }
 
@@ -436,16 +420,23 @@ final class RAR20HuffmanTable {
             try bits.consume(Int(record >> 16))
             return Int(record & 0xffff) - 1
         }
-        var code = 0
-        for length in 1...15 {
-            code = (code << 1) | Int(try bits.read(1))
+        return try decodeLong(&bits)
+    }
+
+    @inline(never)
+    private func decodeLong(_ bits: inout MSBFirstBitReader) throws -> Int {
+        let prefix = Int(try bits.peekPadded(15))
+        for length in (Self.primaryBits + 1)...15 {
+            let code = prefix >> (15 - length)
             let relative = code - firstCodes[length]
             if relative >= 0, relative < counts[length] {
+                try bits.consume(length)
                 let index = firstSymbols[length] + relative
                 guard symbols.indices.contains(index) else { throw KaitoError.malformed("RAR4 Huffman symbol") }
                 return symbols[index]
             }
         }
+        try bits.consume(15)
         guard !bits.overrun else { throw KaitoError.truncated }
         throw KaitoError.malformed("RAR4 invalid Huffman code")
     }

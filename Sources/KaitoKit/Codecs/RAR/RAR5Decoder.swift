@@ -302,6 +302,11 @@ final class RAR5Decoder: Decompressor {
                     bytes.storeBytes(of: UInt8(truncatingIfNeeded: symbol), toByteOffset: cursor, as: UInt8.self)
                     cursor += 1
                     literals += 1
+                    let extra = state.mainTable.decodeLiterals(
+                        from: &bits, into: bytes.advanced(by: cursor), capacity: capacity &- 8 &- cursor
+                    )
+                    cursor &+= extra
+                    literals &+= extra
                     continue
                 }
                 if literals > 0 {
@@ -940,9 +945,9 @@ final class RAR5Decoder: Decompressor {
 
             if pendingLength > 0 {
                 let amount = min(pendingLength, available)
-                Self.copyMatch(
+                copyMatchWithinWindow(
                     window: window, windowMask: windowMask, position: &position,
-                    historySize: history, distance: pendingDistance, count: amount
+                    distance: pendingDistance, count: amount
                 )
                 history = min(windowSize, history &+ amount)
                 produced &+= UInt64(amount)
@@ -993,11 +998,15 @@ final class RAR5Decoder: Decompressor {
                     break
                 }
                 window[position] = UInt8(truncatingIfNeeded: symbol)
-                position = (position &+ 1) & windowMask
-                history = min(windowSize, history &+ 1)
-                produced &+= 1
-                remainingOutput &-= 1
-                written &+= 1
+                let limit = min(available, windowSize &- position, Int(clamping: remainingOutput))
+                let amount = 1 &+ mainTable.decodeLiterals(
+                    from: &bitReader, into: window.advanced(by: position &+ 1), capacity: limit &- 1
+                )
+                position = (position &+ amount) & windowMask
+                history = min(windowSize, history &+ amount)
+                produced &+= UInt64(amount)
+                remainingOutput &-= UInt64(amount)
+                written &+= amount
                 continue
             }
 
@@ -1102,9 +1111,9 @@ final class RAR5Decoder: Decompressor {
             // Only the part that fits this call is copied; the rest resumes on
             // the next iteration or call exactly like a token-boundary clip.
             let amount = min(length, available)
-            Self.copyMatch(
+            copyMatchWithinWindow(
                 window: window, windowMask: windowMask, position: &position,
-                historySize: history, distance: distance, count: amount
+                distance: distance, count: amount
             )
             history = min(windowSize, history &+ amount)
             produced &+= UInt64(amount)
@@ -1176,6 +1185,9 @@ final class RAR5Decoder: Decompressor {
             filterStart = scheduledFilters[nextFilterIndex].start
         } else { filterStart = nil }
 
+        var tokenOffset = self.tokenOffset
+        var literalRemaining = self.literalRemaining
+        var literalOffset = self.literalOffset
         symbols: while written < capacity, !rawFinished {
             var available = capacity &- written
             if let filterStart {
@@ -1189,9 +1201,9 @@ final class RAR5Decoder: Decompressor {
 
             if pendingLength > 0 {
                 let amount = min(pendingLength, available)
-                Self.copyMatch(
+                copyMatchWithinWindow(
                     window: window, windowMask: windowMask, position: &position,
-                    historySize: history, distance: pendingDistance, count: amount
+                    distance: pendingDistance, count: amount
                 )
                 history = min(windowSize, history &+ amount)
                 produced &+= UInt64(amount)
@@ -1201,43 +1213,51 @@ final class RAR5Decoder: Decompressor {
                 continue
             }
 
+            let token: UInt64
             if literalRemaining > 0 {
-                guard remainingOutput >= 1 else {
-                    failure = .outputSizeExceeded
-                    break
-                }
-                let count = min(literalRemaining, available, Int(min(remainingOutput, UInt64(Int.max))))
-                let first = min(count, windowSize - position)
-                let source = tokens.bytes.advanced(by: literalOffset).assumingMemoryBound(to: UInt8.self)
-                window.advanced(by: position).update(from: source, count: first)
-                if first < count { window.update(from: source.advanced(by: first), count: count - first) }
-                position = (position + count) & windowMask
-                history = min(windowSize, history + count)
-                produced += UInt64(count)
-                remainingOutput -= UInt64(count)
-                written += count
-                literalOffset += count
-                literalRemaining -= count
-                continue
-            }
-            if tokenOffset == tokens.used {
+                token = 0
+            } else if tokenOffset == tokens.used {
                 if currentBlockIsLast {
                     if let expectedSize, produced != expectedSize { failure = .truncated }
                     else { rawFinished = true }
                 } else {
+                    tokenOffset = 0
                     do { try readNextBlock() }
                     catch let error as KaitoError { boundaryError = error; failure = .boundary }
                     catch { failure = .blockTransitionFailed }
                 }
                 break
+            } else {
+                token = tokens.bytes.load(fromByteOffset: tokenOffset, as: UInt64.self)
+                tokenOffset &+= 8
+                if token >> 56 == 0 {
+                    literalRemaining = Int(token & 0xffff_ffff)
+                    literalOffset = tokenOffset
+                    tokenOffset &+= (literalRemaining &+ 7) & ~7
+                }
             }
-            let token = tokens.bytes.load(fromByteOffset: tokenOffset, as: UInt64.self)
-            tokenOffset += 8
             let tag = Int(token >> 56)
             if tag == 0 {
-                literalRemaining = Int(token & 0xffff_ffff)
-                literalOffset = tokenOffset
-                tokenOffset += (literalRemaining + 7) & ~7
+                guard remainingOutput >= 1 else {
+                    failure = .outputSizeExceeded
+                    break
+                }
+                let count = min(literalRemaining, available, Int(clamping: remainingOutput))
+                let source = tokens.bytes.advanced(by: literalOffset).assumingMemoryBound(to: UInt8.self)
+                if count == 1 {
+                    window[position] = source[0]
+                } else {
+                    let first = min(count, windowSize &- position)
+                    window.advanced(by: position).update(from: source, count: first)
+                    if first < count { window.update(from: source.advanced(by: first), count: count &- first) }
+                }
+                position = (position &+ count) & windowMask
+                history = min(windowSize, history &+ count)
+                produced &+= UInt64(count)
+                remainingOutput &-= UInt64(count)
+                written &+= count
+                literalOffset &+= count
+                literalRemaining &-= count
                 continue
             }
             let symbol = tag == 1 ? 262 : (tag == 2 ? 258 + Int(token & 3) : 257)
@@ -1315,9 +1335,9 @@ final class RAR5Decoder: Decompressor {
             }
 
             let amount = min(length, available)
-            Self.copyMatch(
+            copyMatchWithinWindow(
                 window: window, windowMask: windowMask, position: &position,
-                historySize: history, distance: distance, count: amount
+                distance: distance, count: amount
             )
             history = min(windowSize, history &+ amount)
             produced &+= UInt64(amount)
@@ -1329,6 +1349,9 @@ final class RAR5Decoder: Decompressor {
             }
         }
 
+        self.tokenOffset = tokenOffset
+        self.literalRemaining = literalRemaining
+        self.literalOffset = literalOffset
         self.failure = failure
         self.pendingLength = pendingLength
         self.pendingDistance = pendingDistance
@@ -1692,38 +1715,6 @@ final class RAR5Decoder: Decompressor {
         return overflow ? nil : result
     }
 
-    /// Copies a validated match into the ring. While the ring has never
-    /// wrapped (`position == historySize`), every byte at or beyond the write
-    /// cursor is unwritten and unreachable, so a run that leaves one spare
-    /// word before the ring end may overrun by up to seven bytes and skip the
-    /// exact tail handling. Everything else takes the exact ring copy.
-    @inline(__always)
-    private static func copyMatch(
-        window: UnsafeMutablePointer<UInt8>,
-        windowMask: Int,
-        position: inout Int,
-        historySize: Int,
-        distance: Int,
-        count: Int
-    ) {
-        if position == historySize, distance >= 8, position &+ count &+ 8 <= windowMask &+ 1 {
-            let to = UnsafeMutableRawPointer(window.advanced(by: position))
-            let from = UnsafeRawPointer(window.advanced(by: position &- distance))
-            var index = 0
-            while index < count {
-                to.storeBytes(of: from.loadUnaligned(fromByteOffset: index, as: UInt64.self),
-                              toByteOffset: index, as: UInt64.self)
-                index &+= 8
-            }
-            position &+= count
-        } else {
-            copyMatchWithinWindow(
-                window: window, windowMask: windowMask, position: &position,
-                distance: distance, count: count
-            )
-        }
-    }
-
     /// Token-boundary validation of a match. `distanceLimit` is the window the
     /// member would own by itself (the ring may be a larger recycled one, in
     /// which `historySize` can grow past that window), `historySize` is the
@@ -1823,7 +1814,7 @@ struct RAR5RawBitReader {
 /// codes. Only the small quick table is expanded; counts, code boundaries and
 /// sorted symbols are retained and rebuilt in place.
 final class RAR5HuffmanTable {
-    private static let primaryBits = 10
+    private static let primaryBits = RARLiteralRun.primaryBits
     private static let primaryCount = 1 << primaryBits
     private static let lookupBits = 15
     private static let lengthCount = lookupBits + 1
@@ -1960,18 +1951,65 @@ final class RAR5HuffmanTable {
         bits.bitPosition += length
         return Int(entry & 0xffff)
     }
+
+    @inline(__always)
+    func decodeLiterals(
+        from bits: inout RAR5RawBitReader, into output: UnsafeMutableRawPointer, capacity: Int
+    ) -> Int {
+        RARLiteralRun.decode(primary: primary, symbolBias: 0, input: bits.pointer,
+                             bitLimit: bits.bitLimit, bitPosition: &bits.bitPosition,
+                             into: output, capacity: capacity)
+    }
 }
 
+enum RARLiteralRun {
+    static let primaryBits = 10
+
+    @inline(__always)
+    static func decode(
+        primary: UnsafePointer<UInt32>, symbolBias: UInt32,
+        input: UnsafePointer<UInt8>, bitLimit: Int, bitPosition: inout Int,
+        into output: UnsafeMutableRawPointer, capacity: Int
+    ) -> Int {
+        let batch = 4
+        var count = 0
+        var predicted = 0
+        while capacity &- count >= batch, bitLimit &- bitPosition >= batch * primaryBits {
+            let word = UInt64(bigEndian: UnsafeRawPointer(
+                input.advanced(by: bitPosition >> 3)
+            ).loadUnaligned(as: UInt64.self))
+            var buffer = word &<< (bitPosition & 7)
+            if predicted > 0 {
+                let first = primary[Int(buffer >> (64 - primaryBits))] &- symbolBias
+                let second = primary[Int((buffer &<< predicted) >> (64 - primaryBits))] &- symbolBias
+                let third = primary[Int((buffer &<< (predicted &* 2)) >> (64 - primaryBits))] &- symbolBias
+                let fourth = primary[Int((buffer &<< (predicted &* 3)) >> (64 - primaryBits))] &- symbolBias
+                let check = UInt32(truncatingIfNeeded: predicted) << 16
+                if ((first ^ check) | (second ^ check) | (third ^ check) | (fourth ^ check)) < 256 {
+                    let packed = (first & 255) | ((second & 255) << 8) | (third << 16) | (fourth << 24)
+                    output.storeBytes(of: packed.littleEndian, toByteOffset: count, as: UInt32.self)
+                    bitPosition &+= predicted &* batch
+                    count &+= batch
+                    continue
+                }
+            }
+            for _ in 0..<batch {
+                let entry = primary[Int(buffer >> (64 - primaryBits))] &- symbolBias
+                guard entry != 0, entry & 0xffff < 256 else { return count }
+                let length = Int(entry >> 16)
+                output.storeBytes(of: UInt8(truncatingIfNeeded: entry), toByteOffset: count, as: UInt8.self)
+                bitPosition &+= length
+                buffer &<<= length
+                count &+= 1
+                predicted = length
+            }
+        }
+        return count
+    }
+}
 
 /// Copies a validated LZ match inside the power-of-two ring: `count` bytes
 /// from `distance` behind `position`, with both ends wrapping independently.
-///
-/// A source that wrapped to the ring end lies ahead of the destination and
-/// never overlaps it within one run, so a plain copy is exact. Otherwise the
-/// source is behind the destination: distances of eight or more move whole
-/// words whose reads all precede the word being written, keeping forward LZ
-/// semantics for repeating matches, and shorter distances expand the period
-/// bytewise until a word-sized multiple of it exists, then continue with words.
 @inline(__always)
 func copyMatchWithinWindow(
     window: UnsafeMutablePointer<UInt8>,
@@ -1981,6 +2019,20 @@ func copyMatchWithinWindow(
     count: Int
 ) {
     let windowCount = windowMask &+ 1
+    let source = (position &- distance) & windowMask
+    if count <= distance, count <= windowCount &- max(source, position) {
+        copyLZSpan(from: window.advanced(by: source), to: window.advanced(by: position), count: count)
+        position = (position &+ count) & windowMask
+        return
+    }
+    copyRepeatingOrWrappedMatch(window: window, windowMask: windowMask, position: &position,
+                                 distance: distance, count: count)
+}
+
+private func copyRepeatingOrWrappedMatch(
+    window: UnsafeMutablePointer<UInt8>, windowMask: Int, position: inout Int, distance: Int, count: Int
+) {
+    let windowCount = windowMask &+ 1
     var destination = position
     var remaining = count
     while remaining > 0 {
@@ -1988,62 +2040,29 @@ func copyMatchWithinWindow(
         let run = min(remaining, windowCount &- max(destination, source))
         let to = window.advanced(by: destination)
         let from = window.advanced(by: source)
-        if source >= destination {
-            // Wrapped (or distance == window) source: non-overlapping within
-            // this run, and distance == window copies a byte onto itself.
-            to.update(from: from, count: run)
-        } else if distance >= 8 {
-            copyForwardWords(to: to, from: from, count: run)
+        if run <= distance {
+            copyLZSpan(from: from, to: to, count: run)
+        } else if distance == 1 {
+            memset(to, Int32(from[0]), run)
+        } else if run >= 32, distance == 16 {
+            memset_pattern16(to, from, run)
+        } else if run >= 32, distance == 8 {
+            memset_pattern8(to, from, run)
+        } else if run >= 32, distance == 4 {
+            memset_pattern4(to, from, run)
+        } else if run >= 32, distance == 2 {
+            var pattern = UInt32(UnsafeRawPointer(from).loadUnaligned(as: UInt16.self)) &* 0x00010001
+            memset_pattern4(to, &pattern, run)
         } else {
-            let stride = distance &* ((8 &+ distance &- 1) / distance)
-            let prefix = min(run, stride)
-            for index in 0..<prefix {
-                to[index] = to[index &- distance]
-            }
-            if prefix < run {
-                copyForwardWords(
-                    to: to.advanced(by: prefix),
-                    from: to.advanced(by: prefix &- stride),
-                    count: run &- prefix
-                )
+            var offset = 0
+            while offset < run {
+                let length = min(offset &+ distance, run &- offset)
+                copyLZSpan(from: from, to: to.advanced(by: offset), count: length)
+                offset &+= length
             }
         }
         destination = (destination &+ run) & windowMask
         remaining &-= run
     }
     position = destination
-}
-
-/// Word-granular forward copy where `from` is at least eight bytes before
-/// `to`. The tail is copied as one word ending at `count`; its source bytes
-/// precede the tail store, so re-reading bytes this copy already wrote keeps
-/// the forward semantics.
-@inline(__always)
-private func copyForwardWords(
-    to: UnsafeMutablePointer<UInt8>,
-    from: UnsafeMutablePointer<UInt8>,
-    count: Int
-) {
-    var index = 0
-    while index &+ 8 <= count {
-        UnsafeMutableRawPointer(to.advanced(by: index)).storeBytes(
-            of: UnsafeRawPointer(from.advanced(by: index)).loadUnaligned(as: UInt64.self),
-            as: UInt64.self
-        )
-        index &+= 8
-    }
-    if index < count {
-        if count >= 8 {
-            let tail = count &- 8
-            UnsafeMutableRawPointer(to.advanced(by: tail)).storeBytes(
-                of: UnsafeRawPointer(from.advanced(by: tail)).loadUnaligned(as: UInt64.self),
-                as: UInt64.self
-            )
-        } else {
-            while index < count {
-                to[index] = from[index]
-                index &+= 1
-            }
-        }
-    }
 }

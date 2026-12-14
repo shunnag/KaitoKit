@@ -59,6 +59,7 @@ final class StuffItXCyanide: Decompressor {
     private var permutation: UnsafeMutablePointer<UInt32>?
     private var blockRemaining = 0
     private var bwtIndex = 0
+    private var packed = false
     private(set) var isFinished = false
     private static let groups = [0,1,2,3,4,5,6,7,8,3,9,10,3,4,5,11,11,8,6,2,5,6,7,8,12,12,13]
 
@@ -134,7 +135,7 @@ final class StuffItXCyanide: Decompressor {
                     else if rank == 1 {
                         if t >= 2 { list[1] = list[0]; list[0] = byte }
                     } else {
-                        for j in stride(from: rank, through: 2, by: -1) { list[j] = list[j - 1] }
+                        memmove(list.baseAddress! + 2, list.baseAddress! + 1, rank - 1)
                         list[1] = byte
                     }
                     t += 1
@@ -146,8 +147,17 @@ final class StuffItXCyanide: Decompressor {
             for i in 0..<count { counts[Int(column[i])] += 1 }
             var total = 0
             for i in 0..<256 { let n = counts[i]; counts[i] = total; total += n }
-            for i in 0..<count {
-                let byte = Int(column[i]); permutation[counts[byte]] = UInt32(i); counts[byte] += 1
+            packed = count <= 1 << 24
+            if packed {
+                for index in 0..<count {
+                    let byte = Int(column[index])
+                    permutation[counts[byte]] = (UInt32(index) << 8) | UInt32(byte)
+                    counts[byte] += 1
+                }
+            } else {
+                for index in 0..<count {
+                    let byte = Int(column[index]); permutation[counts[byte]] = UInt32(index); counts[byte] += 1
+                }
             }
         }
         blockRemaining = count; bwtIndex = primary
@@ -161,8 +171,17 @@ final class StuffItXCyanide: Decompressor {
         if blockRemaining == 0 { try block() }
         if isFinished { return 0 }
         let n = min(buffer.count, blockRemaining), output = buffer.bindMemory(to: UInt8.self)
-        for i in 0..<n {
-            bwtIndex = Int(permutation![bwtIndex]); output[i] = column![bwtIndex]
+        let table = permutation!
+        if packed {
+            for index in 0..<n {
+                let entry = table[bwtIndex]
+                bwtIndex = Int(entry >> 8)
+                output[index] = UInt8(truncatingIfNeeded: entry)
+            }
+        } else {
+            for index in 0..<n {
+                bwtIndex = Int(table[bwtIndex]); output[index] = column![bwtIndex]
+            }
         }
         blockRemaining -= n; remaining -= UInt64(n)
         return n

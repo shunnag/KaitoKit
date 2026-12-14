@@ -65,6 +65,80 @@ final class LHAStaticHuffmanDecoderTests: XCTestCase {
         )
     }
 
+    func testMatchCrossesReadAndWrappedHistoryInOnePeriod() throws {
+        var writer = StaticLHABitWriter()
+        let seed = (0..<277).map { ($0 * 31 + $0 / 7) % 256 }
+        appendCanonicalCommandBlock(
+            commandSymbols: seed, commandLengths: Array(repeating: 8, count: 256), to: &writer
+        )
+        var expected = seed.map { UInt8($0) }
+        for pass in 0..<4 {
+            for distance in [1, 2, 3, 7, 15, 16, 31, 32, 33, 63, 64, 127, 256, 8191, 8192] {
+                let encoded = distance - 1
+                let symbol = Int.bitWidth - encoded.leadingZeroBitCount
+                for length in [3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 255, 256] {
+                    appendConstantBlock(
+                        commandCount: 1, commandSymbol: 253 + length, positionSymbol: symbol,
+                        method: "-lh5-", to: &writer
+                    )
+                    if symbol > 1 {
+                        writer.append(encoded - (1 << (symbol - 1)), bitCount: symbol - 1)
+                    }
+                    for _ in 0..<length {
+                        expected.append(expected.count < distance ? 0x20 : expected[expected.count - distance])
+                    }
+                }
+                appendCanonicalCommandBlock(
+                    commandSymbols: [pass, 255, 254, 0, 1, 255, 128, 127],
+                    commandLengths: Array(repeating: 8, count: 256), to: &writer
+                )
+                expected += [UInt8(pass), 255, 254, 0, 1, 255, 128, 127]
+            }
+        }
+        appendConstantBlock(commandCount: 1, commandSymbol: 256, positionSymbol: 6, method: "-lh5-", to: &writer)
+        writer.append(0, bitCount: 5)
+        expected += Array(expected.suffix(33).prefix(3))
+        let packed = writer.finish()
+        for chunk in [1, 3, 5, 8, 13, 29, 31, 32, 33, 128, 257, 4095, 8191, 8192, 8193, 16513, 131072] {
+            let decoder = try makeDecoder(method: "-lh5-", packed: packed, outputSize: UInt64(expected.count))
+            XCTAssertEqual(try drain(decoder, bufferSize: chunk), Data(expected), "chunk=\(chunk)")
+            XCTAssertTrue(decoder.isFinished)
+        }
+        let decoder = try makeDecoder(method: "-lh5-", packed: packed, outputSize: UInt64(expected.count))
+        var storage = [UInt8](repeating: 0xAA, count: expected.count + 32)
+        let written = try storage.withUnsafeMutableBytes { try decoder.read(into: $0) }
+        XCTAssertEqual(written, expected.count)
+        XCTAssertEqual(Array(storage.suffix(32)), Array(repeating: 0xAA, count: 32))
+    }
+
+    func testLiteralSequenceStopsBeforeMatchAndTruncatedInput() throws {
+        var writer = StaticLHABitWriter()
+        let commands = [1, 255, 3, 4, 5, 256, 6, 7, 8, 9, 10, 256, 0, 3, 255, 256, 128, 127]
+        let lengths = Array(repeating: 8, count: 255) + [9, 9]
+        appendCanonicalCommandBlock(commandSymbols: commands, commandLengths: lengths, to: &writer)
+        let packed = writer.finish()
+        var expected = Data()
+        for symbol in commands {
+            if symbol == 256 {
+                expected.append(Data(repeating: try XCTUnwrap(expected.last), count: 3))
+            } else {
+                expected.append(UInt8(symbol))
+            }
+        }
+        for chunk in [1, 4, 5, 6, 7, 11, 32] {
+            let decoder = try makeDecoder(method: "-lh5-", packed: packed, outputSize: UInt64(expected.count))
+            XCTAssertEqual(try drain(decoder, bufferSize: chunk), expected)
+            for removed in 1...7 {
+                let partial = try makeDecoder(
+                    method: "-lh5-", packed: Data(packed.dropLast(removed)), outputSize: UInt64(expected.count)
+                )
+                XCTAssertThrowsError(try drain(partial, bufferSize: chunk)) {
+                    XCTAssertEqual($0 as? KaitoError, .truncated)
+                }
+            }
+        }
+    }
+
     // MARK: - LHArk と LHX の位置の表
 
     func testLHArkSixBitPositionTreeAndExtendedLengthCodes() throws {

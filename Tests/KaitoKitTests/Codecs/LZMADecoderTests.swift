@@ -3,6 +3,32 @@ import KaitoKit
 import XCTest
 
 final class LZMADecoderTests: XCTestCase {
+    func testMatchedLiteralsWithSingleBitDifferencesAtEveryDepth() throws {
+        let compressed = try Hex.data(
+            "0036984aeec52da29886a45e793fcb13f23deecf50a33e0fb75615c6f8d6b166" +
+            "b7926a86f55fab337e53013ea9c3ceeeda663a332cfbbe46999a37b5f85263d6" +
+            "b2ac4767af0e8287296a4a01e40cc6ec139c776429f048f934958bf8dd630fa6" +
+            "e6604285c2eeff10a48d3b387100cb82b95552b5248905e0e574f9b2180255a2" +
+            "2e3ff5adbb6af4f45d2d03c3ddc24b3b97ab9865b11b270820a4bf42d8ccd1b7" +
+            "f122d5ffd811c000"
+        )
+        var expected = Data()
+        for position in 0..<8 {
+            for seed: UInt8 in [0, 255] {
+                let prefix = String(repeating: "match#\(position)#\(seed)!", count: 3)
+                for mask: UInt8 in [0, 1 << position] {
+                    expected.append(contentsOf: prefix.utf8)
+                    expected.append(seed ^ mask)
+                }
+            }
+        }
+        for width in [1, 13, 4096] {
+            let decoder = try makeDecoder(compressed, dictionarySize: 4096, expectedSize: nil)
+            XCTAssertEqual(try drain(decoder, bufferSize: width), expected)
+            XCTAssertTrue(decoder.isFinished)
+        }
+    }
+
     func testEndMarkedStreamWithDictionaryWrapAndTinyReads() throws {
         // xz 5.8.3: `xz --format=raw --lzma1=dict=4KiB,lc=3,lp=0,pb=2`.
         // The complete raw output below has SHA-256

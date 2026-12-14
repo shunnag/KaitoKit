@@ -14,6 +14,7 @@ final class LZWDecoder: Decompressor {
         var sourceOffset: UInt64
         var width: Int = 9
         var block: [UInt8] = []
+        var groupEnd = 0
         var bitOffset = 0
 
         mutating func setWidth(_ newWidth: Int) throws {
@@ -21,31 +22,42 @@ final class LZWDecoder: Decompressor {
                 throw KaitoError.malformed("invalid UNIX compress code width")
             }
             width = newWidth
-            block.removeAll(keepingCapacity: true)
-            bitOffset = 0
+            bitOffset = groupEnd * 8
+        }
+
+        private mutating func advanceGroup() throws -> Bool {
+            guard sourceOffset < endOffset else { return false }
+            let remaining = try Checked.toInt(try Checked.sub(endOffset, sourceOffset))
+            let count = min(width, remaining)
+            if block.count - groupEnd < count {
+                let capacity = source is FileByteSource || source is DataByteSource ? 64 * 1024 : count
+                block = try readByteRange(source: source, offset: sourceOffset, count: min(remaining, capacity))
+                groupEnd = 0
+            }
+            bitOffset = groupEnd * 8
+            groupEnd += count
+            sourceOffset = try Checked.add(sourceOffset, UInt64(count))
+            return count * 8 >= width
         }
 
         mutating func nextCode() throws -> Int? {
-            if bitOffset + width > block.count * 8 {
-                guard sourceOffset < endOffset else { return nil }
-                let remaining = try Checked.sub(endOffset, sourceOffset)
-                let count = min(width, try Checked.toInt(remaining))
-                block = try readByteRange(source: source, offset: sourceOffset, count: count)
-                sourceOffset = try Checked.add(sourceOffset, UInt64(count))
-                bitOffset = 0
-                guard block.count * 8 >= width else { return nil }
+            if bitOffset + width > groupEnd * 8 {
+                guard try advanceGroup() else { return nil }
             }
-
-            var code = 0
-            for bit in 0..<width {
-                let absoluteBit = bitOffset + bit
-                let byte = block[absoluteBit >> 3]
-                let value = (byte >> (absoluteBit & 7)) & 1
-                code |= Int(value) << bit
-            }
+            let index = bitOffset >> 3
+            let shift = bitOffset & 7
+            var bits = Int(block[index]) | (Int(block[index + 1]) << 8)
+            if shift + width > 16 { bits |= Int(block[index + 2]) << 16 }
             bitOffset += width
-            return code
+            return (bits >> shift) & ((1 << width) - 1)
         }
+    }
+
+    private struct Phrase {
+        let prefix: UInt16
+        let length: UInt16
+        let first: UInt8
+        let last: UInt8
     }
 
     private let maximumBits: Int
@@ -53,16 +65,11 @@ final class LZWDecoder: Decompressor {
     private let blockMode: Bool
     private let firstDictionaryCode: Int
     private var codeReader: CodeReader
-    private var prefixes: [Int32]
-    private var suffixes: [UInt8]
+    private var phrases: [Phrase]
     private var nextDictionaryCode: Int
-    private var codeWidth = 9
-    private var maximumCodeForWidth = (1 << 9) - 1
-    private var previousCode = 0
-    private var firstCharacter: UInt8 = 0
-    private var hasPreviousCode = false
-    // Expansion bytes are stored in reverse order so popLast() yields output.
-    private var expansionStack: [UInt8] = []
+    private var previousCode: Int?
+    private var pending: [UInt8] = []
+    private var pendingOffset = 0
     private var finished = false
 
     init(source: any ByteSource, offset: UInt64 = 0, compressedSize: UInt64? = nil) throws {
@@ -102,123 +109,106 @@ final class LZWDecoder: Decompressor {
             endOffset: end,
             sourceOffset: try Checked.add(offset, 3)
         )
-        self.prefixes = [Int32](repeating: -1, count: maximumCodeCount)
-        self.suffixes = [UInt8](repeating: 0, count: maximumCodeCount)
+        self.phrases = Array(repeating: Phrase(prefix: 0, length: 0, first: 0, last: 0), count: maximumCodeCount)
         self.nextDictionaryCode = firstDictionaryCode
-        if maximumBits == 9 {
-            self.maximumCodeForWidth = maximumCodeCount
-        }
-        self.expansionStack.reserveCapacity(min(maximumCodeCount, 64 * 1_024))
     }
 
     var isFinished: Bool { finished }
 
     func read(into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
         guard !buffer.isEmpty, !finished else { return 0 }
-        guard let destination = buffer.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
-            return 0
+        var produced = 0
+        if pendingOffset < pending.count {
+            produced = min(buffer.count, pending.count - pendingOffset)
+            pending.withUnsafeBytes { bytes in
+                buffer.copyMemory(from: UnsafeRawBufferPointer(rebasing: bytes[pendingOffset..<(pendingOffset + produced)]))
+            }
+            pendingOffset += produced
+            if produced == buffer.count { return produced }
         }
 
-        var produced = 0
-        while produced < buffer.count {
-            if let byte = expansionStack.popLast() {
-                destination[produced] = byte
-                produced += 1
-                continue
-            }
-            guard try prepareExpansion() else {
-                finished = true
-                break
+        var reader = codeReader
+        var previous = previousCode
+        var next = nextDictionaryCode
+        defer {
+            codeReader = reader
+            previousCode = previous
+            nextDictionaryCode = next
+        }
+        try phrases.withUnsafeMutableBufferPointer { table in
+            while produced < buffer.count {
+                if reader.width < maximumBits, next == 1 << reader.width {
+                    try reader.setWidth(reader.width + 1)
+                }
+                guard let code = try reader.nextCode() else {
+                    finished = true
+                    break
+                }
+                if blockMode, code == Self.clearCode {
+                    try reader.setWidth(9)
+                    next = firstDictionaryCode
+                    previous = nil
+                    continue
+                }
+                guard code < 256 || previous != nil else {
+                    throw KaitoError.malformed("UNIX compress stream does not start with a literal")
+                }
+                guard code <= next, code < maximumCodeCount else {
+                    throw KaitoError.malformed("UNIX compress dictionary code is not defined")
+                }
+                let extendsPrevious = code == next
+                if let prefix = previous, next < maximumCodeCount {
+                    let length = prefix < 256 ? 1 : table[prefix].length
+                    let first = prefix < 256 ? UInt8(prefix) : table[prefix].first
+                    let last = code == next ? first : (code < 256 ? UInt8(code) : table[code].first)
+                    table[next] = Phrase(prefix: UInt16(prefix), length: length + 1, first: first, last: last)
+                    next += 1
+                }
+                previous = code
+                if code < 256 {
+                    buffer[produced] = UInt8(code)
+                    produced += 1
+                    continue
+                }
+                let length = Int(table[code].length)
+                if length <= buffer.count - produced {
+                    if extendsPrevious, produced >= length - 1 {
+                        let start = produced - (length - 1)
+                        UnsafeMutableRawBufferPointer(rebasing: buffer[produced...]).copyMemory(
+                            from: UnsafeRawBufferPointer(rebasing: buffer[start..<produced]))
+                        buffer[produced + length - 1] = table[code].last
+                    } else {
+                        Self.expand(code, table: table, into: buffer, end: produced + length)
+                    }
+                    produced += length
+                } else {
+                    if pending.count < length {
+                        pending = [UInt8](repeating: 0, count: max(length, min(pending.count * 2, maximumCodeCount)))
+                    }
+                    pending.withUnsafeMutableBytes { bytes in
+                        Self.expand(code, table: table, into: bytes, end: bytes.count)
+                        let start = bytes.count - length
+                        pendingOffset = start + (buffer.count - produced)
+                        UnsafeMutableRawBufferPointer(rebasing: buffer[produced...]).copyMemory(
+                            from: UnsafeRawBufferPointer(rebasing: bytes[start..<pendingOffset]))
+                    }
+                    produced = buffer.count
+                }
             }
         }
         return produced
     }
 
-    private func prepareExpansion() throws -> Bool {
-        while true {
-            try growCodeWidthIfNeeded()
-            guard let code = try codeReader.nextCode() else { return false }
-
-            if blockMode, code == Self.clearCode {
-                try resetDictionary()
-                continue
-            }
-
-            if !hasPreviousCode {
-                guard code >= 0, code < 256 else {
-                    throw KaitoError.malformed("UNIX compress stream does not start with a literal")
-                }
-                let literal = UInt8(code)
-                previousCode = code
-                firstCharacter = literal
-                hasPreviousCode = true
-                expansionStack.append(literal)
-                return true
-            }
-
-            let inputCode = code
-            expansionStack.removeAll(keepingCapacity: true)
-            var cursor = code
-            if cursor == nextDictionaryCode {
-                guard nextDictionaryCode < maximumCodeCount else {
-                    throw KaitoError.malformed("UNIX compress dictionary code is out of range")
-                }
-                expansionStack.append(firstCharacter)
-                cursor = previousCode
-            } else if cursor > nextDictionaryCode {
-                throw KaitoError.malformed("UNIX compress dictionary code is not defined")
-            }
-
-            var depth = 0
-            while cursor >= 256 {
-                guard cursor >= firstDictionaryCode,
-                      cursor < nextDictionaryCode,
-                      cursor < maximumCodeCount else {
-                    throw KaitoError.malformed("UNIX compress dictionary chain is invalid")
-                }
-                expansionStack.append(suffixes[cursor])
-                cursor = Int(prefixes[cursor])
-                depth += 1
-                guard depth < maximumCodeCount else {
-                    throw KaitoError.malformed("UNIX compress dictionary chain does not terminate")
-                }
-            }
-            guard cursor >= 0, cursor < 256 else {
-                throw KaitoError.malformed("UNIX compress literal is out of range")
-            }
-            firstCharacter = UInt8(cursor)
-            expansionStack.append(firstCharacter)
-
-            if nextDictionaryCode < maximumCodeCount {
-                prefixes[nextDictionaryCode] = Int32(previousCode)
-                suffixes[nextDictionaryCode] = firstCharacter
-                nextDictionaryCode += 1
-            }
-            previousCode = inputCode
-            return true
+    private static func expand(_ code: Int, table: UnsafeMutableBufferPointer<Phrase>,
+                               into output: UnsafeMutableRawBufferPointer, end: Int) {
+        var cursor = code
+        var position = end - 1
+        while cursor >= 256 {
+            let phrase = table[cursor]
+            output[position] = phrase.last
+            cursor = Int(phrase.prefix)
+            position -= 1
         }
-    }
-
-    private func growCodeWidthIfNeeded() throws {
-        guard nextDictionaryCode > maximumCodeForWidth else { return }
-        if codeWidth < maximumBits {
-            codeWidth += 1
-            maximumCodeForWidth = codeWidth == maximumBits
-                ? maximumCodeCount
-                : (1 << codeWidth) - 1
-            try codeReader.setWidth(codeWidth)
-            return
-        }
-    }
-
-    private func resetDictionary() throws {
-        codeWidth = 9
-        maximumCodeForWidth = maximumBits == 9
-            ? maximumCodeCount
-            : (1 << 9) - 1
-        nextDictionaryCode = firstDictionaryCode
-        hasPreviousCode = false
-        expansionStack.removeAll(keepingCapacity: true)
-        try codeReader.setWidth(codeWidth)
+        output[position] = UInt8(cursor)
     }
 }

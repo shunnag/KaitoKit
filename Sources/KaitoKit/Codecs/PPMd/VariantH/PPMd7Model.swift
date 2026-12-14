@@ -178,8 +178,8 @@ struct PPMd7ModelCursor: ~Copyable {
         self.seeContexts = .allocate(capacity: Self.seeRows * Self.seeColumns)
         self.seeContexts.initialize(repeating: PPMd7ArenaSEEContext(initialValue: 0),
                                     count: Self.seeRows * Self.seeColumns)
-        self.characterMask = .allocate(capacity: 256)
-        self.characterMask.initialize(repeating: 0, count: 256)
+        self.characterMask = .allocate(capacity: 512)
+        self.characterMask.initialize(repeating: 0, count: 512)
     }
 
     deinit {
@@ -187,7 +187,7 @@ struct PPMd7ModelCursor: ~Copyable {
         binarySummaries.deallocate()
         seeContexts.deinitialize(count: Self.seeRows * Self.seeColumns)
         seeContexts.deallocate()
-        characterMask.deinitialize(count: 256)
+        characterMask.deinitialize(count: 512)
         characterMask.deallocate()
     }
 
@@ -422,8 +422,9 @@ struct PPMd7ModelCursor: ~Copyable {
             at: stateBase, count: stateCount * Self.stateSize
         ).baseAddress!.assumingMemoryBound(to: UInt8.self)
         let maskBytes = characterMask
-        let scan = PPMdStateScan.unmasked(in: states, count: stateCount,
-                                          mask: maskBytes, escapeCount: escapeCount)
+        let weights = maskBytes + 256
+        let scan = PPMdStateScan.measure(in: states, count: stateCount, mask: maskBytes,
+                                         escapeCount: escapeCount, weights: weights)
         let actualAvailable = scan.count
         let symbolFrequency = scan.frequency
         // Every later cursor uses this same live checked span. Range/SEE
@@ -436,20 +437,9 @@ struct PPMd7ModelCursor: ~Copyable {
         let scale = symbolFrequency + escapeFrequency
         let count = try decoder.threshold(total: scale)
         if count < symbolFrequency {
-            let selection: (index: Int, low: Int, frequency: Int)? = {
-                var low = 0
-                var stateBytes = states
-                for index in 0..<stateCount {
-                    let available = maskBytes[Int(stateBytes.pointee)] != escapeCount ? 1 : 0
-                    let frequency = Int(stateBytes[1]) &* available
-                    let high = low &+ frequency
-                    if count < high { return (index, low, frequency) }
-                    low = high
-                    stateBytes += Self.stateSize
-                }
-                return nil
-            }()
-            guard let selection else {
+            guard let selection = PPMdStateScan.select(in: states, count: stateCount, mask: maskBytes,
+                                                      escapeCount: escapeCount, weights: weights,
+                                                      threshold: count) else {
                 throw KaitoError.malformed("PPMd7 failed to select an unmasked state")
             }
             try decoder.remove(start: selection.low, size: selection.frequency)

@@ -46,32 +46,65 @@ final class DeltaFilterDecompressor: Decompressor {
             UInt64(Self.chunkSize),
             remaining
         ))
-        var bytes = [UInt8](repeating: 0, count: requested)
-        let count = try bytes.withUnsafeMutableBytes { storage in
-            // storage は requested バイトの固定領域で、下位 decoder へ全域を公開する。
-            try input.read(into: storage)
-        }
+        let bytes = UnsafeMutableRawBufferPointer(rebasing: buffer[..<requested])
+        let count = try input.read(into: bytes)
         guard count > 0 else { throw KaitoError.truncated }
         guard count <= requested else {
             throw KaitoError.malformed("Delta input returned too many bytes")
         }
 
-        for index in 0..<count {
-            let value = bytes[index] &+ history[historyPosition]
-            bytes[index] = value
-            history[historyPosition] = value
-            historyPosition += 1
-            if historyPosition == distance {
-                historyPosition = 0
+        let distance = self.distance
+        var position = historyPosition
+        history.withUnsafeMutableBytes { ring in
+            for index in 0..<min(distance, count) {
+                bytes[index] &+= ring[position]
+                if count < distance { ring[position] = bytes[index] }
+                position += 1
+                if position == distance { position = 0 }
+            }
+            if count >= distance {
+                var start = distance
+                switch distance {
+                case 1:
+                    var sum = bytes[0]
+                    for index in 1..<count {
+                        sum &+= bytes[index]
+                        bytes[index] = sum
+                    }
+                    start = count
+                case 2: start = Self.addBlocks(SIMD2<UInt8>.self, bytes, count, distance)
+                case 4: start = Self.addBlocks(SIMD4<UInt8>.self, bytes, count, distance)
+                case 8: start = Self.addBlocks(SIMD8<UInt8>.self, bytes, count, distance)
+                case 16...: start = Self.addBlocks(SIMD16<UInt8>.self, bytes, count, distance)
+                default: break
+                }
+                for index in start..<count {
+                    bytes[index] &+= bytes[index - distance]
+                }
+                ring.copyMemory(from: UnsafeRawBufferPointer(rebasing: bytes[(count - distance)..<count]))
+                position = 0
             }
         }
-
-        buffer.copyBytes(from: bytes[..<count])
+        historyPosition = position
         producedSize = try Checked.add(producedSize, UInt64(count))
         if producedSize == expectedSize {
             try verifyInputCompletion()
         }
         return count
+    }
+
+    private static func addBlocks<Vector: SIMD>(_ type: Vector.Type, _ bytes: UnsafeMutableRawBufferPointer,
+                                                _ count: Int, _ distance: Int) -> Int where Vector.Scalar == UInt8 {
+        let width = MemoryLayout<Vector>.size
+        var index = distance
+        var previous = bytes.loadUnaligned(as: Vector.self)
+        while index <= count - width {
+            if distance != width { previous = bytes.loadUnaligned(fromByteOffset: index - distance, as: Vector.self) }
+            previous &+= bytes.loadUnaligned(fromByteOffset: index, as: Vector.self)
+            bytes.storeBytes(of: previous, toByteOffset: index, as: Vector.self)
+            index += width
+        }
+        return index
     }
 
     private func verifyInputCompletion() throws {

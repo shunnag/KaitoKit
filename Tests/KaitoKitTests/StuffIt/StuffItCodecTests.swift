@@ -27,6 +27,16 @@ final class StuffItCodecTests: XCTestCase {
         try vector(method: 13, input: "1009ad9cafce02",
                    expected: "414241424143")
     }
+    func testMethod13OverlappingMatchesAcrossHistoryAndReadBoundaries() throws {
+        let packed = StuffItTestSupport.hex("1009add6ffffbfffffffffffffffffffffffffbaf5ffff07")
+        var expected = Data(repeating: 65, count: 2 + 3 * 32_832)
+        for index in stride(from: 1, to: expected.count, by: 2) { expected[index] = 66 }
+        expected.append(Data(repeating: 67, count: 32_833))
+        for chunk in [1, 257, 65_535, 65_536, 65_537, expected.count] {
+            let decoded = try StuffItTestSupport.decode(packed, method: 13, size: expected.count, chunk: chunk)
+            XCTAssertEqual(decoded, expected)
+        }
+    }
     func test_method13_preset_2_context_switch() throws {
         try vector(method: 13, input: "20cd7e7c69ef03",
                    expected: "414241424143")

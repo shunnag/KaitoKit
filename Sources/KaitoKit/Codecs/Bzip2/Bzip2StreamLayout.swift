@@ -1,5 +1,4 @@
 import Foundation
-import Darwin
 
 /// bzip2 stream の byte 境界に現れる framing。直列 decoder の連結 stream 判定と、
 /// 並列 decoder の区間走査が同じ定義を使う。
@@ -35,43 +34,76 @@ enum Bzip2StreamLayout {
     static let trailerBitCount = magicBitCount + crcBitCount
     static let framingByteCount = streamHeaderLength + Int(trailerBitCount / bitsPerByte)
 
-    /// 先頭・末尾の部分 byte を含め、全ての bit 整列の候補を返す。
-    /// baseBit と窓の終端の加算は呼出側で検査する。
-    static func blockMagicPositions(in bytes: UnsafeRawBufferPointer, baseBit: UInt64) -> [UInt64] {
-        magicPositions(blockMagic, in: bytes, baseBit: baseBit)
+    enum Kind { case block, end, stream }
+    struct Marker {
+        let bit: UInt64
+        let kind: Kind
     }
 
-    static func endMagicPositions(in bytes: UnsafeRawBufferPointer, baseBit: UInt64) -> [UInt64] {
-        magicPositions(endOfStreamMagic, in: bytes, baseBit: baseBit)
+    private struct Candidate: Equatable {
+        let offset: Int
+        let alignment: Int
+        let kind: Kind
+        let magic: UInt64
     }
 
-    private static func magicPositions(_ magic: [UInt8], in bytes: UnsafeRawBufferPointer,
-                                       baseBit: UInt64) -> [UInt64] {
-        guard bytes.count >= magic.count, let base = bytes.baseAddress else { return [] }
-        let value = magic.reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
-        var positions: [UInt64] = []
-        for alignment in 0..<8 {
-            let length = alignment == 0 ? magic.count : magic.count + 1
-            guard bytes.count >= length else { continue }
-            let shifted = value << (alignment == 0 ? 0 : 8 - alignment)
-            let pattern = (0..<length).map { UInt8(truncatingIfNeeded: shifted >> ((length - 1 - $0) * 8)) }
-            let firstMask = UInt8.max >> alignment
-            let lastMask = alignment == 0 ? UInt8.max : UInt8.max << (8 - alignment)
-            // 部分 byte の次の完全な byte を memchr で探してから残りを照合する。
-            var cursor = 1
-            let last = bytes.count - length + 1
-            while cursor <= last {
-                guard let found = memchr(base.advanced(by: cursor), Int32(pattern[1]), last - cursor + 1) else { break }
-                let offset = base.distance(to: found) - 1
-                if bytes[offset] & firstMask == pattern[0],
-                   bytes[offset + length - 1] & lastMask == pattern[length - 1],
-                   (2..<(length - 1)).allSatisfy({ bytes[offset + $0] == pattern[$0] }) {
-                    positions.append(baseBit + UInt64(offset) * bitsPerByte + UInt64(alignment))
+    private static let index: (keys: [UInt8], candidates: [Candidate]) = {
+        var keys = [UInt8](repeating: 0, count: 65_536)
+        var candidates: [Candidate] = []
+        func insert(_ pattern: [UInt8], _ kind: Kind, _ alignment: Int, _ magic: UInt64) {
+            for position in 1...4 {
+                let key = Int(pattern[position]) << 8 | Int(pattern[position + 1])
+                let candidate = Candidate(offset: 4 - position, alignment: alignment, kind: kind, magic: magic)
+                if keys[key] == 0 {
+                    candidates.append(candidate)
+                    keys[key] = UInt8(candidates.count)
+                } else {
+                    precondition(candidates[Int(keys[key]) - 1] == candidate)
                 }
-                cursor = offset + 2
             }
         }
-        return positions.sorted()
+        for (kind, magic) in [(Kind.block, blockMagic), (.end, endOfStreamMagic)] {
+            let value = magic.reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+            for alignment in 0..<8 {
+                let shifted = value << (8 - alignment)
+                let pattern = (0..<7).map { UInt8(truncatingIfNeeded: shifted >> ((6 - $0) * 8)) }
+                insert(pattern, kind, alignment, value)
+            }
+            for digit in levelDigits { insert(signature + [digit] + magic, .stream, 0, 0) }
+        }
+        return (keys, candidates)
+    }()
+
+    /// 先頭・末尾の部分 byte を含め、全ての bit 整列の候補を返す。
+    /// baseBit と窓の終端の加算は呼出側で検査する。
+    static func markers(in bytes: UnsafeRawBufferPointer, baseBit: UInt64) -> [Marker] {
+        guard bytes.count >= blockMagic.count else { return [] }
+        var found: [Marker] = []
+        index.keys.withUnsafeBufferPointer { keys in
+            var cursor = 0
+            while cursor <= bytes.count - 6 {
+                let key = UInt16(bigEndian: bytes.loadUnaligned(fromByteOffset: cursor + 4, as: UInt16.self))
+                let slot = keys[Int(key)]
+                let group = cursor
+                cursor += 4
+                if slot == 0 { continue }
+                let candidate = index.candidates[Int(slot) - 1]
+                let offset = group + candidate.offset
+                if candidate.kind == .stream {
+                    guard isStreamStart(bytes, at: offset) else { continue }
+                } else {
+                    let length = candidate.alignment == 0 ? 6 : 7
+                    guard offset <= bytes.count - length else { continue }
+                    var value: UInt64 = 0
+                    for position in offset..<(offset + length) { value = (value << 8) | UInt64(bytes[position]) }
+                    if candidate.alignment != 0 { value >>= 8 - candidate.alignment }
+                    guard value & 0xffff_ffff_ffff == candidate.magic else { continue }
+                }
+                let bit = baseBit + UInt64(offset) * bitsPerByte + UInt64(candidate.alignment)
+                found.append(Marker(bit: bit, kind: candidate.kind))
+            }
+        }
+        return found
     }
 
     static func combinedCRC(_ combined: UInt32, blockCRC: UInt32) -> UInt32 {
@@ -92,23 +124,38 @@ enum Bzip2StreamLayout {
 
     /// 範囲と確保量は呼出側で検査する。level は ASCII 桁ではなく 1...9。
     static func reframe(stream headerLevel: UInt8, bits: UnsafeRawBufferPointer, firstBit: UInt64,
-                        bitCount: UInt64, blockCRCs: [UInt32]) -> [UInt8] {
+                        bitCount: UInt64, blockCRC: UInt32) -> Data {
         let payloadCount = Int((bitCount + 7) / bitsPerByte)
-        var result = [UInt8](repeating: 0, count: framingByteCount + payloadCount)
+        var result = Data(count: framingByteCount + payloadCount)
         result.replaceSubrange(0..<signature.count, with: signature)
         result[streamHeaderLength - 1] = headerLevel + levelDigitBase
         let firstByte = Int(firstBit / bitsPerByte), shift = Int(firstBit % bitsPerByte)
-        for index in 0..<payloadCount {
-            var byte = bits[firstByte + index] << shift
-            if shift != 0, firstByte + index + 1 < bits.count {
-                byte |= bits[firstByte + index + 1] >> (8 - shift)
+        result.withUnsafeMutableBytes { (storage: UnsafeMutableRawBufferPointer) in
+            guard payloadCount > 0 else { return }
+            if shift == 0 {
+                let target = UnsafeMutableRawBufferPointer(rebasing: storage[streamHeaderLength..<(streamHeaderLength + payloadCount)])
+                target.copyMemory(from: UnsafeRawBufferPointer(rebasing: bits[firstByte..<(firstByte + payloadCount)]))
+                return
             }
-            result[streamHeaderLength + index] = byte
+            var index = 0
+            while payloadCount - index > 8 {
+                let offset = firstByte + index
+                let head = UInt64(bigEndian: bits.loadUnaligned(fromByteOffset: offset, as: UInt64.self))
+                let packed = (head << shift) | (UInt64(bits[offset + 8]) >> (8 - shift))
+                storage.storeBytes(of: packed.bigEndian, toByteOffset: streamHeaderLength + index, as: UInt64.self)
+                index += 8
+            }
+            while index < payloadCount {
+                let offset = firstByte + index
+                var byte = bits[offset] << shift
+                if offset + 1 < bits.count { byte |= bits[offset + 1] >> (8 - shift) }
+                storage[streamHeaderLength + index] = byte
+                index += 1
+            }
         }
         let remainder = Int(bitCount % bitsPerByte)
         if remainder != 0 { result[streamHeaderLength + payloadCount - 1] &= UInt8.max << (8 - remainder) }
-        let combined = blockCRCs.reduce(UInt32(0)) { combinedCRC($0, blockCRC: $1) }
-        let trailer = endOfStreamMagic + (0..<4).map { UInt8(truncatingIfNeeded: combined >> ((3 - $0) * 8)) }
+        let trailer = endOfStreamMagic + (0..<4).map { UInt8(truncatingIfNeeded: blockCRC >> ((3 - $0) * 8)) }
         let trailerStart = streamHeaderLength + Int(bitCount / bitsPerByte)
         for (index, byte) in trailer.enumerated() {
             result[trailerStart + index] |= byte >> remainder

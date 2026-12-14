@@ -6,14 +6,106 @@ import XCTest
 /// PKZIP 1.x の Shrink（1）/ Reduce（2〜5）/ Implode（6）。fixture は Tests/Fixtures/zip-legacy（自作 encoder、
 /// unzip / 7zz / deark で独立に照合）。
 final class ZipLegacyMethodTests: XCTestCase {
-    func testR12SuccessivePartialClearsRetainUnusedCodes() throws {
-        var compressed = Data(), accumulator: UInt64 = 0
-        var bits = 0
-        for code: UInt64 in [65, 66, 67, 256, 2, 256, 2, 68, 257] {
-            accumulator |= code << bits; bits += 9
-            while bits >= 8 { compressed.append(UInt8(accumulator & 255)); accumulator >>= 8; bits -= 8 }
+    private func assertStreaming(_ expected: Data, make: (UInt64) throws -> any Decompressor) throws {
+        for size in [expected.count, expected.count - 1] {
+            for chunk in [1, 7, 8, 31, 32, expected.count + 1] {
+                let decoder = try make(UInt64(size))
+                var result = Data()
+                var storage = Data(repeating: 0xDD, count: chunk + 2)
+                while !decoder.isFinished {
+                    let count = try storage.withUnsafeMutableBytes { raw in
+                        try decoder.read(into: UnsafeMutableRawBufferPointer(rebasing: raw[1...chunk]))
+                    }
+                    guard count > 0, count <= chunk else { return XCTFail("Invalid chunk: \(count)") }
+                    XCTAssertEqual(storage.first, 0xDD)
+                    XCTAssertTrue(storage[(count + 1)...].allSatisfy { $0 == 0xDD })
+                    result.append(storage[1...count])
+                    storage = Data(repeating: 0xDD, count: chunk + 2)
+                }
+                XCTAssertEqual(result, expected.prefix(size))
+                XCTAssertEqual(try storage.withUnsafeMutableBytes { try decoder.read(into: $0) }, 0)
+            }
         }
-        if bits > 0 { compressed.append(UInt8(accumulator & 255)) }
+    }
+
+    private func packed(_ fields: [(Int, Int)]) -> Data {
+        var result = Data()
+        var accumulator = 0
+        var bits = 0
+        for (value, width) in fields {
+            accumulator |= value << bits
+            bits += width
+            while bits >= 8 {
+                result.append(UInt8(truncatingIfNeeded: accumulator))
+                accumulator >>= 8
+                bits -= 8
+            }
+        }
+        if bits > 0 { result.append(UInt8(accumulator)) }
+        return result
+    }
+
+    func testShrinkShortAndLongKwKwKAndReassignedPrefix() throws {
+        let chains = [65] + Array(257...266) + Array((257...266).reversed())
+        let reassigned = [65, 66, 67, 258, 256, 2, 68, 69, 257, 257, 257, 257]
+        for (codes, expected) in [(chains, Data(repeating: 65, count: 131)),
+                                  (reassigned, Data("ABCBCDEDEDDEDDEDDED".utf8))] {
+            let data = packed(codes.map { ($0, 9) })
+            try assertStreaming(expected) { size in
+                try ShrinkDecompressor(source: ShortSource(data), offset: 0, compressedSize: UInt64(data.count), expectedSize: size)
+            }
+        }
+    }
+
+    func testReduceHistoryBeforeStartAndLongDistanceOne() throws {
+        let data = Data(count: 192) + Data([144, 2, 0, 65, 144, 127, 255, 0, 144, 0])
+        try assertStreaming(Data(count: 5) + Data(repeating: 65, count: 386) + Data([144])) { size in
+            try ReduceDecompressor(source: ShortSource(data), offset: 0, compressedSize: UInt64(data.count), expectedSize: size, factor: 1)
+        }
+    }
+
+    func testReduceSingleFollowerAtEndOfPackedRange() throws {
+        let data = Data(count: 191) + Data([4, 65, 0, 0])
+        for size: UInt64 in [193, 194] {
+            let decoder = try ReduceDecompressor(source: ShortSource(data), offset: 0, compressedSize: size, expectedSize: 1, factor: 4)
+            var bytes = Data(count: 1)
+            if size == 194 {
+                XCTAssertEqual(try bytes.withUnsafeMutableBytes { try decoder.read(into: $0) }, 1)
+                XCTAssertEqual(bytes, Data([65]))
+            } else {
+                XCTAssertThrowsError(try bytes.withUnsafeMutableBytes { try decoder.read(into: $0) }) {
+                    XCTAssertEqual($0 as? KaitoError, .truncated)
+                }
+            }
+        }
+    }
+
+    func testImplodeSixteenBitLiteralsAndShortFinalCode() throws {
+        let pairs = Data([0x76]) + Data(repeating: 0xF7, count: 14) + Data([0xE7, 8, 9, 10, 11, 12, 13, 14, 0x1F])
+        let fixed = Data([3, 0xF5, 0xF5, 0xF5, 0xF5])
+        let trees = Data([UInt8(pairs.count - 1)]) + pairs + fixed + fixed
+        let data = trees + packed([(1, 1), (0, 16), (1, 1), (0x8000, 16), (1, 1), (127, 7)])
+        try assertStreaming(Data([255, 254, 0])) { size in
+            try ImplodeDecompressor(source: ShortSource(data), offset: 0, compressedSize: UInt64(data.count), expectedSize: size, flags: 4)
+        }
+        let short = try ImplodeDecompressor(source: ShortSource(data), offset: 0, compressedSize: UInt64(trees.count + 2), expectedSize: 1, flags: 4)
+        var bytes = Data(count: 1)
+        XCTAssertThrowsError(try bytes.withUnsafeMutableBytes { try short.read(into: $0) }) {
+            XCTAssertEqual($0 as? KaitoError, .truncated)
+        }
+    }
+
+    func testImplodeZeroHistoryAndOverlappingCopy() throws {
+        let fixed = Data([3, 0xF5, 0xF5, 0xF5, 0xF5])
+        let run = [(0, 1), (0, 6), (63, 6), (0, 6), (255, 8)]
+        let data = fixed + fixed + packed(run + [(1, 1), (66, 8)] + run)
+        try assertStreaming(Data(count: 320) + Data(repeating: 66, count: 321)) { size in
+            try ImplodeDecompressor(source: ShortSource(data), offset: 0, compressedSize: UInt64(data.count), expectedSize: size, flags: 0)
+        }
+    }
+
+    func testR12SuccessivePartialClearsRetainUnusedCodes() throws {
+        let compressed = packed([65, 66, 67, 256, 2, 256, 2, 68, 257].map { ($0, 9) })
         let expected = Data("ABCDCD".utf8)
         let bytes = try ZipTestSupport.makeArchive(entries: [
             HandZipEntry(name: "clears.txt", uncompressedData: expected, compressedData: compressed, method: 1),

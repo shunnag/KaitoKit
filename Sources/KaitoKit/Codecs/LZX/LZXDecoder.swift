@@ -1,3 +1,5 @@
+import Darwin
+
 // Microsoft [MS-PATCH] v20160613 を CAB 向けに読み替えた実装。出自と CAB 向けの十一項目の読み替えは
 // Documentation/design.md の「CAB LZX の出自と読み替え」に、WIM chunk の差分は verification/2026-09-21-wim.md に記録。
 final class LZXDecoder {
@@ -7,7 +9,8 @@ final class LZXDecoder {
     private var window: [UInt8]
     private var windowPosition = 0
     private var historyCount = 0
-    private var repeated = [1, 1, 1]
+    private typealias RecentOffsets = (first: Int, second: Int, third: Int)
+    private var repeated: RecentOffsets = (1, 1, 1)
     private var mainLengths: [Int]
     private var lengthLengths = [Int](repeating: 0, count: 249)
     private var mainTable: LZXHuffmanTable?
@@ -74,64 +77,68 @@ final class LZXDecoder {
             headerRead = true
         }
         var output = [UInt8](repeating: 0, count: outputSize)
-        var out = 0, position = windowPosition, history = historyCount
+        var out = 0, position = windowPosition
         let mask = windowSize - 1
-        try window.withUnsafeMutableBufferPointer { ring in
-            while out < outputSize {
-                if blockRemaining == 0 {
-                    try consumeRawPadding(&bits)
-                    try startBlock(&bits)
-                }
-                if blockType == 3 {
-                    let count = min(blockRemaining, outputSize - out)
-                    guard bits.remainingRawBytes >= count else { throw KaitoError.truncated }
-                    for _ in 0..<count {
-                        let byte = try bits.readRawByte()
-                        // マスク済みの位置は固定長の窓の範囲内、出力は事前検査した残量内。
-                        ring[position] = byte
-                        output[out] = byte
-                        position = (position + 1) & mask
-                        out += 1
+        try window.withUnsafeMutableBufferPointer { ringBuffer in
+            let ring = ringBuffer.baseAddress!
+            try output.withUnsafeMutableBufferPointer { buffer in
+                let destination = buffer.baseAddress!
+                while out < outputSize {
+                    if blockRemaining == 0 {
+                        try consumeRawPadding(&bits)
+                        try startBlock(&bits)
                     }
-                    history = min(windowSize, history + count)
-                    blockRemaining -= count
-                } else {
-                    guard let mainTable, let lengthTable else { throw KaitoError.malformed("cab LZX missing tree") }
-                    while blockRemaining > 0, out < outputSize {
-                        let symbol = try mainTable.decode(&bits)
-                        if symbol < 256 {
-                            let byte = UInt8(symbol)
-                            ring[position] = byte
-                            output[out] = byte
-                            position = (position + 1) & mask
-                            out += 1
-                            history = min(windowSize, history + 1)
-                            blockRemaining -= 1
-                        } else {
-                            let header = (symbol - 256) & 7, slot = (symbol - 256) >> 3
-                            let length = header == 7 ? try lengthTable.decode(&bits) + 9 : header + 2
-                            guard length <= blockRemaining, length <= outputSize - out else {
-                                throw KaitoError.malformed("cab LZX match exceeds block or frame")
+                    if blockType == 3 {
+                        let count = min(blockRemaining, outputSize - out)
+                        try bits.readRaw(into: destination.advanced(by: out), count: count)
+                        out += count
+                        blockRemaining -= count
+                    } else {
+                        guard let mainTable, let lengthTable else { throw KaitoError.malformed("cab LZX missing tree") }
+                        var remaining = blockRemaining
+                        var recent = repeated
+                        defer {
+                            blockRemaining = remaining
+                            repeated = recent
+                        }
+                        while remaining > 0, out < outputSize {
+                            if mainTable.literalWidth != 0, remaining >= 4, outputSize - out >= 4,
+                               let packed = mainTable.fourLiterals(try bits.peekPadded(32)) {
+                                try bits.consume(4 * mainTable.literalWidth)
+                                UnsafeMutableRawPointer(destination).storeBytes(of: packed, toByteOffset: out, as: UInt32.self)
+                                out += 4
+                                remaining -= 4
+                                continue
                             }
-                            let offset = try matchOffset(slot: slot, bits: &bits)
-                            // LZX の match offset は最大で window サイズ - 3。
-                            guard offset > 0, offset <= history, offset <= windowSize - 3 else {
-                                throw KaitoError.malformed("cab LZX match exceeds history")
-                            }
-                            var source = (position - offset) & mask
-                            for _ in 0..<length {
-                                let byte = ring[source]
-                                ring[position] = byte
-                                output[out] = byte
-                                source = (source + 1) & mask
-                                position = (position + 1) & mask
+                            let symbol = try mainTable.decode(&bits)
+                            if symbol < 256 {
+                                destination[out] = UInt8(symbol)
                                 out += 1
+                                remaining -= 1
+                            } else {
+                                let header = (symbol - 256) & 7, slot = (symbol - 256) >> 3
+                                let length = header == 7 ? try lengthTable.decode(&bits) + 9 : header + 2
+                                guard length <= remaining, length <= outputSize - out else {
+                                    throw KaitoError.malformed("cab LZX match exceeds block or frame")
+                                }
+                                let offset = try matchOffset(slot: slot, bits: &bits, recent: &recent)
+                                // LZX の match offset は最大で window サイズ - 3。
+                                guard offset > 0, offset <= historyCount + out, offset <= windowSize - 3 else {
+                                    throw KaitoError.malformed("cab LZX match exceeds history")
+                                }
+                                copyLZMatchFillingBuffer(
+                                    window: ring, windowMask: mask, windowPosition: position,
+                                    distance: offset, output: destination, outputPosition: out, count: length,
+                                    outputLimit: outputSize, block: SIMD16<UInt8>.self
+                                )
+                                out += length
+                                remaining -= length
                             }
-                            history = min(windowSize, history + length)
-                            blockRemaining -= length
                         }
                     }
                 }
+                appendLZHistory(window: ring, windowMask: mask, windowPosition: &position,
+                                output: destination, count: out)
             }
         }
         let nextSize = try Checked.add(decodedSize, UInt64(outputSize))
@@ -145,7 +152,7 @@ final class LZXDecoder {
         if !folderContinues, nextSize == expectedSize {
             guard blockRemaining == 0, declaredSize == expectedSize else { throw KaitoError.truncated }
         }
-        windowPosition = position; historyCount = history
+        windowPosition = position; historyCount = min(windowSize, historyCount + out)
         // 辞書には変換前の値を保持し、呼出元へ渡すフレームだけを後処理する。
         translate(&output)
         decodedSize = nextSize
@@ -177,12 +184,13 @@ final class LZXDecoder {
             // 生 block 直前の padding は [MS-PATCH] 2.3.2.1 の規則（整列済みでも 1 word）を WIM にも適用する。
             // 整列済みで始まる WIM の生 block は未確認（boot.wim の 165 個はすべて非整列。verification/2026-09-21-wim.md）。
             try bits.beginRaw()
-            for index in 0..<3 {
+            func readRepeated() throws -> Int {
                 let offset = try bits.readRawOffset()
                 // 繰返し offset も match と同じく最大で window サイズ - 3。
                 guard offset > 0, offset <= windowSize - 3 else { throw KaitoError.malformed("cab LZX repeated offset") }
-                repeated[index] = offset
+                return offset
             }
+            repeated = try (readRepeated(), readRepeated(), readRepeated())
             rawPadding = blockRemaining & 1 != 0
         } else {
             if blockType == 2 {
@@ -230,13 +238,13 @@ final class LZXDecoder {
         }
     }
 
-    private func matchOffset(slot: Int, bits: inout LZXBitReader) throws -> Int {
+    @inline(__always)
+    private func matchOffset(slot: Int, bits: inout LZXBitReader, recent: inout RecentOffsets) throws -> Int {
         guard Self.footerBits.indices.contains(slot) else { throw KaitoError.malformed("cab LZX position slot") }
         if slot < 3 {
-            let offset = repeated[slot]
-            repeated[slot] = repeated[0]
-            repeated[0] = offset
-            return offset
+            if slot == 1 { swap(&recent.first, &recent.second) }
+            if slot == 2 { swap(&recent.first, &recent.third) }
+            return recent.first
         }
         let width = Self.footerBits[slot]
         let footer: Int
@@ -248,25 +256,33 @@ final class LZXDecoder {
             footer = try bits.read(width)
         }
         let offset = Self.basePositions[slot] + footer - 2
-        repeated[2] = repeated[1]; repeated[1] = repeated[0]; repeated[0] = offset
+        recent = (offset, recent.first, recent.second)
         return offset
     }
 
     private func translate(_ bytes: inout [UInt8]) {
         guard translationSize != 0, decodedSize < Self.e8TranslationLimit, bytes.count > 10 else { return }
-        var index = 0
-        while index < bytes.count - 10 {
-            if bytes[index] != 0xe8 { index += 1; continue }  // 0xE8 = x86 CALL rel32
-            let pointer = Int64(decodedSize) + Int64(index)
-            let word = UInt32(bytes[index + 1]) | UInt32(bytes[index + 2]) << 8
-                | UInt32(bytes[index + 3]) << 16 | UInt32(bytes[index + 4]) << 24
-            let value = Int64(Int32(bitPattern: word))
-            if value >= -pointer, value < translationSize {
-                let displacement = value >= 0 ? value - pointer : value + translationSize
-                let converted = UInt32(truncatingIfNeeded: displacement)
-                for byte in 0..<4 { bytes[index + 1 + byte] = UInt8(truncatingIfNeeded: converted >> (byte * 8)) }
+        bytes.withUnsafeMutableBytes { buffer in
+            let base = buffer.baseAddress!
+            let limit = buffer.count - 10
+            var index = 0
+            while index < limit {
+                let stop = min(index + 4, limit)
+                while index < stop, buffer[index] != 0xe8 { index += 1 }
+                if index == limit { break }
+                if buffer[index] != 0xe8 {
+                    guard let marker = memchr(base.advanced(by: index), 0xe8, limit - index) else { break }
+                    index = base.distance(to: marker)
+                }
+                let pointer = Int64(decodedSize) + Int64(index)
+                let value = Int64(buffer.loadUnaligned(fromByteOffset: index + 1, as: Int32.self).littleEndian)
+                if value >= -pointer, value < translationSize {
+                    let displacement = value >= 0 ? value - pointer : value + translationSize
+                    let converted = UInt32(truncatingIfNeeded: displacement).littleEndian
+                    buffer.storeBytes(of: converted, toByteOffset: index + 1, as: UInt32.self)
+                }
+                index += 5
             }
-            index += 5
         }
     }
 }

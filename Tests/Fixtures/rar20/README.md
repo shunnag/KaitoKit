@@ -19,3 +19,14 @@ UNP_VER だけを 26 に変更し、header CRC を再計算したものも使い
 
 期待値は UNRAR 7.23 の展開出力を入力と全 byte 比較したうえで、その SHA-256 です。
 1 / 3 / 4 チャンネルの独立した実書庫は今回の fixture には含みません。
+
+## 合成したモード遷移書庫
+
+`switch-20.rar.b64` は RAR 2.50 実行ファイルの出力ではなく、KaitoFinder の
+`Tools/performance/make_rar_legacy.py` の `rar20`（`channels=4, transition=True`）で生成。
+入力は `hashlib.shake_256(b"KaitoFinder/codec-v1").digest(4096)`。4 ch で 1023 byte を出力後、
+LZ の距離 1・長さ 3 で直前 byte を 3 回追加し、残り 3073 byte を mono で復元する。
+予測器とチャンネルの継続・切り替えを同時に検査する。UNRAR 7.23 の出力と全 byte 一致。
+
+- 書庫 SHA-256: `62d1a73d10e2ddd4e620b4b33482bb74825f8283ae8bcc7fba2117560e81cc65`
+- 展開 SHA-256: `22c0a2bff6d755747ada27d7af91f0912aad21c23431f6943aeafec777ef24c1`

@@ -233,6 +233,29 @@ final class WIMReaderTests: XCTestCase {
         }
     }
 
+    func testXpressLiteralGroupsStopAtMatchesAndAtOutputLimit() throws {
+        var input = [UInt8](repeating: 0, count: 256)
+        for index in 0..<63 { input[index] = 0x77 }
+        input[63] = 0x88
+        input[128] = 0x88
+        input += [8, 2, 79, 24, 223, 191, 69, 130, 24, 11, 112, 52, 0, 242, 0, 0, 0, 0]
+        let expected: [UInt8] = [1, 2, 3, 4, 125, 125, 125, 125, 126, 9, 10, 11, 12, 13, 14, 15, 16]
+        for size in 1...expected.count where size != 6 && size != 7 {
+            XCTAssertEqual(try XpressHuffmanDecoder.decode(input, outputSize: size), Array(expected.prefix(size)))
+        }
+        for size in [6, 7] {
+            XCTAssertThrowsError(try XpressHuffmanDecoder.decode(input, outputSize: size)) {
+                XCTAssertEqual($0 as? KaitoError, .malformed("xpress match exceeds the block"))
+            }
+        }
+        let eight = [UInt8](repeating: 0x88, count: 128) + [UInt8](repeating: 0, count: 128)
+            + [2, 1, 4, 3, 6, 5, 8, 7, 0, 0]
+        XCTAssertEqual(try XpressHuffmanDecoder.decode(eight, outputSize: 8), Array(1...8))
+        XCTAssertThrowsError(try XpressHuffmanDecoder.decode(eight, outputSize: 18)) {
+            XCTAssertEqual($0 as? KaitoError, .malformed("xpress bit stream overrun"))
+        }
+    }
+
     func testXpressAndLZXChunkDecodersRejectGarbage() throws {
         XCTAssertThrowsError(try XpressHuffmanDecoder.decode([UInt8](repeating: 0, count: 300), outputSize: 10)) {
             guard case .malformed = $0 as? KaitoError else { return XCTFail("Unexpected error: \($0)") }

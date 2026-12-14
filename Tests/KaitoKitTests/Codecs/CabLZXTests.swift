@@ -505,6 +505,23 @@ final class CabLZXTests: XCTestCase {
         }
     }
 
+    func testLiteralGroupAndRawTransitionPreserveLookahead() throws {
+        var lengths = [Int](repeating: 0, count: 256)
+        for symbol in stride(from: 1, to: 256, by: 2) { lengths[symbol] = 7 }
+        let table = try LZXHuffmanTable(lengths: lengths)
+        var bits = LZXBitReader([8, 2, 64, 24, 0x78, 0x56, 0x34, 0x12])
+        let packed = try XCTUnwrap(table.fourLiterals(bits.peekPadded(32)))
+        XCTAssertEqual(packed, UInt32(0x09070503).littleEndian)
+        try bits.consume(28)
+        XCTAssertEqual(try bits.peekPadded(32), 0x05678123)
+        try bits.beginRaw()
+        XCTAssertEqual(try bits.readRawOffset(), 0x12345678)
+        try bits.finishFrame()
+        bits = LZXBitReader([8, 2])
+        _ = try bits.peekPadded(32)
+        XCTAssertThrowsError(try bits.consume(28))
+    }
+
     func testBitReaderWordOrderAlignmentAndTruncation() throws {
         var bits = LZXBitReader([0x34, 0x12, 0xcd, 0xab])
         XCTAssertEqual(try bits.read(4), 1)

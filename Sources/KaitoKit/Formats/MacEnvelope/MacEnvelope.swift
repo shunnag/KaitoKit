@@ -158,6 +158,11 @@ enum MacEnvelopeParser {
         var lookup = [Int](repeating: -1, count: 256)
         for (i, byte) in alphabet.enumerated() { lookup[Int(byte)] = i }
         var output = Data()
+        let capacity = 16_384
+        let batch = UnsafeMutablePointer<UInt8>.allocate(capacity: capacity)
+        defer { batch.deallocate() }
+        var buffered = 0
+        var decodedSize: UInt64 = 0
         var bits = 0, pending = 0
         var escape = false
         var remembered: UInt8 = 0
@@ -183,10 +188,17 @@ enum MacEnvelopeParser {
                 else { literal = remembered; count = Int(byte) - 1 }
             } else if byte == 0x90 { escape = true; continue }
             else { remembered = literal }
-            try Checked.size(Checked.add(UInt64(output.count), UInt64(count)), limit: limits.maxInMemorySize)
-            for _ in 0..<count { output.append(literal) }
+            decodedSize = try Checked.size(Checked.add(decodedSize, UInt64(count)), limit: limits.maxInMemorySize)
+            if buffered + count > capacity {
+                output.append(batch, count: buffered)
+                buffered = 0
+            }
+            if count == 1 { batch[buffered] = literal }
+            else { (batch + buffered).initialize(repeating: literal, count: count) }
+            buffered += count
         }
         guard !escape else { throw KaitoError.truncated }
+        output.append(batch, count: buffered)
         guard let n = output.first, (1...63).contains(n) else { throw KaitoError.malformed("BinHex filename length") }
         let headerLength = Int(n) + 20
         guard output.count >= headerLength + 2 else { throw KaitoError.truncated }

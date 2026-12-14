@@ -1,5 +1,6 @@
 import Foundation
 @testable import KaitoKit
+import Synchronization
 import XCTest
 
 final class SingleFileFormatTests: XCTestCase {
@@ -289,6 +290,55 @@ final class SingleFileFormatTests: XCTestCase {
 
         let decoder = try LZWDecoder(source: DataByteSource(data: archive))
         XCTAssertEqual(try drain(decoder, bufferSize: 13), contents)
+    }
+
+    func testUnixCompressReadsAcrossWindowsAndStopsAtDeclaredEnd() throws {
+        let directory = try TarTestSupport.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("embedded.Z")
+        let first = Data((0..<58_249).map { UInt8(truncatingIfNeeded: $0) })
+        let second = Data(first.reversed())
+        let tail = Data([0x81, 0x00, 0xff])
+        let archive = makeNineBitBlockModeStream(segments: [first, second, tail])
+        try (Data([0x88]) + archive + Data(repeating: 0xff, count: 1024)).write(to: file)
+        let reads = Mutex(0)
+        let end = UInt64(archive.count + 1)
+        try FileByteSource.$testingDidRead.withValue({ _, offset, count in
+            XCTAssertGreaterThanOrEqual(offset, 1)
+            XCTAssertLessThanOrEqual(offset + UInt64(count), end)
+            reads.withLock { $0 += 1 }
+        }) {
+            let decoder = try LZWDecoder(source: FileByteSource(url: file), offset: 1, compressedSize: end - 1)
+            XCTAssertEqual(try drain(decoder, bufferSize: 13), first + second + tail)
+        }
+        XCTAssertTrue((1...8).contains(reads.withLock { $0 }))
+    }
+
+    func testUnixCompressNonBlockSelfReferenceAndUndefinedCodes() throws {
+        var archive = Data([0x1f, 0x9d, 0x09])
+        var bits = 0, available = 0
+        for code in [65] + Array(256...511) + [511, 66, 256] {
+            bits |= code << available
+            available += 9
+            while available >= 8 {
+                archive.append(UInt8(truncatingIfNeeded: bits))
+                bits >>= 8
+                available -= 8
+            }
+        }
+        if available > 0 { archive.append(UInt8(bits)) }
+        let expected = Data(repeating: 65, count: 257 * 258 / 2 + 257) + Data([66, 65, 65])
+        for size in [1, 2, 19, 256, 4093, expected.count] {
+            let decoder = try LZWDecoder(source: DataByteSource(data: archive))
+            XCTAssertEqual(try drain(decoder, bufferSize: size), expected)
+        }
+        let clear = makeNineBitBlockModeStream(segments: [Data([65, 66]), Data()])
+        for invalid in [clear + Data([1, 1]), Data([0x1f, 0x9d, 0x09, 65, 2, 2])] {
+            let decoder = try LZWDecoder(source: DataByteSource(data: invalid))
+            XCTAssertThrowsError(try drain(decoder, bufferSize: 3)) { error in
+                guard case .malformed = error as? KaitoError else { return XCTFail("\(error)") }
+            }
+        }
     }
 
     func testUnixCompressIncompressibleDataFillsToolMaximumWidths() throws {

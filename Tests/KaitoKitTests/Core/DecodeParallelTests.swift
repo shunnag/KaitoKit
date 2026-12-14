@@ -169,7 +169,8 @@ final class DecodeParallelTests: XCTestCase {
     }
 
     func testBzip2EarlierCorruptRunWinsOverLaterScannerReadFailure() throws {
-        var packed = try Self.bzip2.get().packed
+        let body = ParallelXZTestSupport.random(2_100_003)
+        var packed = try CompressedTarFramingTestSupport.bzip2(body, level: 9, chunkSize: body.count).data
         packed[150] ^= 4
         let source = FailureSource(packed, faults: [(1_048_576..<UInt64(packed.count), "later bzip2 source read")])
         let serial = try Bzip2Decompressor(source: source, offset: 0, compressedSize: UInt64(packed.count), concatenatedStreams: true)

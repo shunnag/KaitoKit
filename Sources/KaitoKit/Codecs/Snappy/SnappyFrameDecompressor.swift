@@ -1,4 +1,5 @@
 import Foundation
+private import CBzip2
 
 /// Google Snappy Framing Format（`.sz` / `.tar.sz` / `.cpio.sz`）の streaming decoder。
 /// 参照仕様: Snappy Framing Format (`framing_format.txt`)・Snappy compressed format (`format_description.txt`)。
@@ -131,14 +132,15 @@ final class SnappyFrameDecompressor: Decompressor {
                 let raw = try readByteRange(source: source, offset: cursor, count: chunkLength)
                 cursor = try Checked.add(cursor, UInt64(chunkLength))
                 let expectedMaskedCRC = LittleEndian.uint32(raw, at: 0)
-                let payload = Array(raw[4...])
-                let actualMaskedCRC = Self.maskedCRC32C(payload)
+                let actualMaskedCRC = raw.withUnsafeBufferPointer {
+                    Self.maskedCRC32C(UnsafeBufferPointer(rebasing: $0[4...]))
+                }
                 guard actualMaskedCRC == expectedMaskedCRC else {
                     throw KaitoError.checksumMismatch(entry: 0)
                 }
-                if !payload.isEmpty {
-                    pending = payload
-                    pendingOffset = 0
+                if payloadLength > 0 {
+                    pending = raw
+                    pendingOffset = 4
                     return
                 }
 
@@ -167,7 +169,21 @@ final class SnappyFrameDecompressor: Decompressor {
         return table
     }()
 
+    #if arch(arm64) || arch(x86_64)
+    private static let hasCRCInstructions = kk_crc32c_supported() != 0
+    private static let hasFolding = kk_crc16_has_folding()
+    #endif
+
     static func crc32c(_ bytes: [UInt8]) -> UInt32 {
+        bytes.withUnsafeBufferPointer { crc32c($0) }
+    }
+
+    private static func crc32c(_ bytes: UnsafeBufferPointer<UInt8>) -> UInt32 {
+        #if arch(arm64) || arch(x86_64)
+        if hasCRCInstructions {
+            return kk_crc32c(bytes.baseAddress, bytes.count, hasFolding)
+        }
+        #endif
         var crc: UInt32 = 0xFFFF_FFFF
         let table = crc32cTable
         for byte in bytes {
@@ -177,6 +193,10 @@ final class SnappyFrameDecompressor: Decompressor {
     }
 
     static func maskedCRC32C(_ bytes: [UInt8]) -> UInt32 {
+        bytes.withUnsafeBufferPointer { maskedCRC32C($0) }
+    }
+
+    private static func maskedCRC32C(_ bytes: UnsafeBufferPointer<UInt8>) -> UInt32 {
         let crc = crc32c(bytes)
         return ((crc >> 15) | (crc << 17)) &+ 0xA282_EAD8
     }
@@ -184,9 +204,7 @@ final class SnappyFrameDecompressor: Decompressor {
 
 /// Raw Snappy block decoder（`format_description.txt`）。
 ///
-/// 展開後の長さ（先頭の varint）だけの出力を 1 回確保し、literal と copy をその場に書く。copy は
-/// 重ならなければ一括で写し、offset が length より短い（重なる）ときは前から 1 byte ずつ写して
-/// 直前に書いた byte を繰り返す。どちらも copy の長さに比例する。
+/// 展開後の長さ（先頭の varint）だけの出力を 1 回確保し、literal と copy をその場に書く。
 enum SnappyBlockDecoder {
     static func decode(_ input: [UInt8], maximumLength: Int) throws -> [UInt8] {
         try input.withUnsafeBufferPointer { try decode($0, maximumLength: maximumLength) }
@@ -223,8 +241,8 @@ enum SnappyBlockDecoder {
             defer { initializedCount = produced }
             guard let out = output.baseAddress else { throw KaitoError.malformed("Snappy output has no storage") }
             while cursor < input.count {
-                let tag = input[cursor]
-                cursor += 1
+                let tag = inputBase[cursor]
+                cursor &+= 1
                 let length: Int
                 let offset: Int
                 switch tag & 0x03 {
@@ -233,62 +251,83 @@ enum SnappyBlockDecoder {
                     var lengthMinusOne = Int(tag >> 2)
                     if lengthMinusOne >= 60 {
                         let extraBytes = lengthMinusOne - 59
-                        guard input.count - cursor >= extraBytes else { throw KaitoError.truncated }
+                        guard input.count &- cursor >= extraBytes else { throw KaitoError.truncated }
                         var value = 0
                         for index in 0..<extraBytes {
-                            value |= Int(input[cursor + index]) << (8 * index)
+                            value |= Int(inputBase[cursor &+ index]) << (8 &* index)
                         }
-                        cursor += extraBytes
+                        cursor &+= extraBytes
                         lengthMinusOne = value
                     }
-                    guard lengthMinusOne < targetLength - produced else {
+                    guard lengthMinusOne < targetLength &- produced else {
                         throw KaitoError.malformed("Snappy literal exceeds declared length")
                     }
-                    let literalLength = lengthMinusOne + 1
-                    guard input.count - cursor >= literalLength else { throw KaitoError.truncated }
-                    (out + produced).initialize(from: inputBase + cursor, count: literalLength)
-                    cursor += literalLength
-                    produced += literalLength
+                    let literalLength = lengthMinusOne &+ 1
+                    guard input.count &- cursor >= literalLength else { throw KaitoError.truncated }
+                    if literalLength <= 16, targetLength &- produced >= 16, input.count &- cursor >= 16 {
+                        memcpy(out + produced, inputBase + cursor, 16)
+                    } else {
+                        memcpy(out + produced, inputBase + cursor, literalLength)
+                    }
+                    cursor &+= literalLength
+                    produced &+= literalLength
                     continue
 
                 case 1:
                     // Copy with 1-byte offset: 長さ 4...11、offset は tag の上位 3 bit + 1 byte。
                     guard cursor < input.count else { throw KaitoError.truncated }
                     length = Int((tag >> 2) & 0x07) + 4
-                    offset = (Int(tag >> 5) << 8) | Int(input[cursor])
-                    cursor += 1
+                    offset = (Int(tag >> 5) << 8) | Int(inputBase[cursor])
+                    cursor &+= 1
 
                 case 2:
                     // Copy with 2-byte offset: 長さ 1...64。
-                    guard input.count - cursor >= 2 else { throw KaitoError.truncated }
+                    guard input.count &- cursor >= 2 else { throw KaitoError.truncated }
                     length = Int(tag >> 2) + 1
-                    offset = Int(input[cursor]) | (Int(input[cursor + 1]) << 8)
-                    cursor += 2
+                    offset = Int(UInt16(littleEndian: UnsafeRawPointer(inputBase + cursor).loadUnaligned(as: UInt16.self)))
+                    cursor &+= 2
 
                 default:
                     // Copy with 4-byte offset: 長さ 1...64。
-                    guard input.count - cursor >= 4 else { throw KaitoError.truncated }
+                    guard input.count &- cursor >= 4 else { throw KaitoError.truncated }
                     length = Int(tag >> 2) + 1
-                    offset = Int(input[cursor]) | (Int(input[cursor + 1]) << 8)
-                        | (Int(input[cursor + 2]) << 16) | (Int(input[cursor + 3]) << 24)
-                    cursor += 4
+                    offset = Int(UInt32(littleEndian: UnsafeRawPointer(inputBase + cursor).loadUnaligned(as: UInt32.self)))
+                    cursor &+= 4
                 }
                 guard offset > 0, offset <= produced else {
                     throw KaitoError.malformed("Snappy match offset out of bounds")
                 }
-                guard length <= targetLength - produced else {
+                guard length <= targetLength &- produced else {
                     throw KaitoError.malformed("Snappy match exceeds declared length")
                 }
                 let target = out + produced
                 let source = UnsafePointer(target - offset)
-                if offset >= length {
-                    target.initialize(from: source, count: length)
+                if offset >= 16, targetLength &- produced >= 64 {
+                    memcpy(target, source, 16)
+                    if length > 16 {
+                        memcpy(target + 16, source + 16, 16)
+                        if length > 32 {
+                            memcpy(target + 32, source + 32, 16)
+                            memcpy(target + 48, source + 48, 16)
+                        }
+                    }
+                } else if offset == 1 {
+                    if length == 64 {
+                        memset(target, Int32(source[0]), 64)
+                    } else {
+                        memset(target, Int32(source[0]), length)
+                    }
+                } else if offset >= length {
+                    copyLZSpan(from: source, to: target, count: length)
                 } else {
-                    for index in 0..<length {
-                        (target + index).initialize(to: source[index])
+                    var copied = 0
+                    while copied < length {
+                        let batch = min(offset &+ copied, length &- copied)
+                        copyLZSpan(from: source, to: target.advanced(by: copied), count: batch)
+                        copied &+= batch
                     }
                 }
-                produced += length
+                produced &+= length
             }
             guard produced == targetLength else {
                 throw KaitoError.malformed("Snappy decoded size does not match declared length")

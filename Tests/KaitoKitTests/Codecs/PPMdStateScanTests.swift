@@ -37,7 +37,7 @@ final class PPMdStateScanTests: XCTestCase {
         }
     }
 
-    func testVariantIMaskedFrequenciesAcrossEveryContextSize() {
+    func testMaskedFrequenciesAndSelectionAcrossEveryContextSize() {
         for count in 1...256 {
             // Exactly six bytes per state, an unaligned start and no readable tail.
             let allocation = UnsafeMutablePointer<UInt8>.allocate(capacity: count * 6 + 1)
@@ -58,10 +58,32 @@ final class PPMdStateScanTests: XCTestCase {
                     mask.withUnsafeBufferPointer { buffer in
                         let available = (0..<count).filter { mask[Int(states[$0 * 6])] != epoch }
                         let expected = available.reduce(0) { $0 + Int(states[$1 * 6 + 1]) }
-                        let scan = PPMdStateScan.unmaskedForVariantI(
-                            in: states, count: count, mask: buffer.baseAddress!, escapeCount: epoch)
+                        let weights = UnsafeMutablePointer<UInt8>.allocate(capacity: count)
+                        weights.initialize(repeating: 0xA5, count: count)
+                        defer {
+                            weights.deinitialize(count: count)
+                            weights.deallocate()
+                        }
+                        let scan = PPMdStateScan.measure(in: states, count: count, mask: buffer.baseAddress!,
+                                                         escapeCount: epoch, weights: weights)
                         XCTAssertEqual(scan.count, available.count)
                         XCTAssertEqual(scan.frequency, expected)
+                        var low = 0
+                        for index in available {
+                            let frequency = Int(states[index * 6 + 1])
+                            if frequency == 0 { continue }
+                            for threshold in [low, low + frequency - 1] {
+                                let selection = PPMdStateScan.select(
+                                    in: states, count: count, mask: buffer.baseAddress!,
+                                    escapeCount: epoch, weights: weights, threshold: threshold)
+                                XCTAssertEqual(selection?.index, index)
+                                XCTAssertEqual(selection?.low, low)
+                                XCTAssertEqual(selection?.frequency, frequency)
+                            }
+                            low += frequency
+                        }
+                        XCTAssertNil(PPMdStateScan.select(in: states, count: count, mask: buffer.baseAddress!,
+                                                          escapeCount: epoch, weights: weights, threshold: expected))
                     }
                 }
             }

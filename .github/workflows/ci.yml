@@ -1,6 +1,6 @@
 name: CI
 
-# build は Xcode 27 / Swift 6.4 のみ。製品の実行環境は macOS 26 以上を維持する。
+# build は Xcode 27 / Swift 6.4 のみ。ライブラリの実行環境は macOS 26 / iOS 26 以上を維持する。
 # Swift 6.3.3 の -O は TaskLocal<function?> の withValue を誤コンパイルする
 # （valueType metadata が nil、EXC_BAD_ACCESS。GyoshukuKit の 2026-10-08 probe で確認）。
 # macos-26 / macos-26-intel は Xcode 27 で build した test をコンパイルせず実行する。
@@ -186,6 +186,11 @@ jobs:
           7zz i 2>&1 | head -2 || true; for tool in xz brotli zstd; do "$tool" --version 2>&1 | head -1 || true; done
       - name: Build
         run: swift build -v
+      - name: Build iOS library products
+        run: |
+          swift build --triple arm64-apple-ios26.0-simulator --product KaitoKit
+          swift build --triple arm64-apple-ios26.0-simulator --product KaitoKitCompat
+          swift build --triple arm64-apple-ios26.0-simulator --product KaitoKitDynamic
       - name: Test
         env:
           KAITO_REQUIRE_7ZZ: "1"

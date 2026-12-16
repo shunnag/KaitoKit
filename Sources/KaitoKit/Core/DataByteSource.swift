@@ -74,6 +74,7 @@ public final class DataByteSource: ByteSource, ByteSourceReadAhead {
 
 // Data(contentsOf:options:.mappedIfSafe) は heap にも fallback する。外部 pager を
 // 持つ VM region だけを対象とし、malloc の隣接 allocation に助言を出さない。
+#if !os(iOS)
 private final class MappedReadAhead: @unchecked Sendable {
     static let minimumSize = 64 << 10
     private let pageSize = UInt(getpagesize())
@@ -150,3 +151,17 @@ private final class MappedReadAhead: @unchecked Sendable {
         didAdvise?(range)
     }
 }
+#else
+// iOS does not expose mach_vm_region_recurse. Read-ahead is an optional performance hint,
+// so preserve byte-source behavior and leave the hint disabled on iOS.
+private final class MappedReadAhead: @unchecked Sendable {
+    static let minimumSize = 64 << 10
+
+    init?(bytes _: UnsafeRawBufferPointer, willAdvise _: (@Sendable (Range<UInt>) -> Void)?,
+          didAdvise _: (@Sendable (Range<UInt>) -> Void)?) {
+        return nil
+    }
+
+    func hint(base _: UnsafeRawPointer, start _: Int, count _: Int) {}
+}
+#endif

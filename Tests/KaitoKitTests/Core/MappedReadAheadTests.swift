@@ -4,6 +4,7 @@ import Synchronization
 import XCTest
 @testable import KaitoKit
 
+#if os(macOS)
 final class MappedReadAheadTests: XCTestCase {
     private final class Advice: Sendable {
         let ranges = Mutex<[Range<UInt>]>([])
@@ -205,3 +206,4 @@ final class MappedReadAheadTests: XCTestCase {
         XCTAssertEqual(advice.snapshot.count, 1)
     }
 }
+#endif

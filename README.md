@@ -1,10 +1,11 @@
 # KaitoKit (解凍Kit)
 
-KaitoKit は macOS 向けの純 Swift 書庫読み取りライブラリです。書庫の検出・列挙・ストリーミング読み取り・安全な展開を一つの API で扱えます。tar、ZIP、7z、RAR、Apple Archive、Electron ASAR などの書庫と、LZ4・LZMA（`.lzma` / `.tlz`）・LZFSE・framed Snappy などの圧縮形式に対応します。書き込みには姉妹ライブラリ [GyoshukuKit](https://github.com/shunnag/GyoshukuKit) を組み合わせてください。
+KaitoKit は macOS と iOS 向けの純 Swift 書庫読み取りライブラリです。書庫の検出・列挙・ストリーミング読み取り・安全な展開を一つの API で扱えます。tar、ZIP、7z、RAR、Apple Archive、Electron ASAR などの書庫と、LZ4・LZMA（`.lzma` / `.tlz`）・LZFSE・framed Snappy などの圧縮形式に対応します。書き込みには姉妹ライブラリ [GyoshukuKit](https://github.com/shunnag/GyoshukuKit) を組み合わせてください。
 
 ## 動作要件
 
-- 実行: macOS 26 以上、Apple Silicon / Intel
+- 実行: macOS 26 以上（Apple Silicon / Intel）、iOS 26 以上
+- CLI `kaito`: macOS のみ
 - ビルド: Xcode 27 / Swift 6.4 以上
 - 外部依存: なし。zlib、libbz2 など OS 同梱ライブラリだけを使用
 
@@ -12,9 +13,9 @@ KaitoKit は macOS 向けの純 Swift 書庫読み取りライブラリです。
 
 > **KaitoKit (解凍Kit)**
 >
-> A pure-Swift archive reader for macOS: detect, list, stream and extract archives through one API.
+> A pure-Swift archive reader for macOS and iOS: detect, list, stream and extract archives through one API.
 > Supports tar, ZIP, 7z, RAR, Apple Archive, Electron ASAR and more, including LZ4, LZMA (`.lzma` / `.tlz`), LZFSE and framed Snappy. Pair it with GyoshukuKit for writing.
-> Runs on macOS 26+ (Apple Silicon and Intel); building requires Xcode 27 / Swift 6.4+.
+> The library runs on macOS 26+ (Apple Silicon and Intel) and iOS 26+; the `kaito` CLI requires macOS. Building requires Xcode 27 / Swift 6.4+.
 > Uses only OS-bundled libraries. MIT licensed; no XADMaster or The Unarchiver code is incorporated.
 > The [full format matrix](Documentation/formats.md) and the linked guides include English summaries.
 

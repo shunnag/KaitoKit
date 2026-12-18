@@ -10,7 +10,7 @@
 - `ArchiveReader`、`EntryStream`、`ReaderOptions`、`ReadLimits`、公開 value の意味
 - `ZipRawLayout`、`SevenZipEditLayout`、`TarEditLayout`、`LHARawLayout` の SPI と、その利用者である GyoshukuKit / KaitoFinder
 - 形式・復号結果・エラー順・既存のエラー種別
-- macOS 26 以降、Swift 6 の concurrency 契約、OS 同梱ライブラリだけを使う構成
+- macOS 26 / iOS 26 以降、Swift 6 の concurrency 契約、OS 同梱ライブラリだけを使う構成
 
 ## 現在の実装
 

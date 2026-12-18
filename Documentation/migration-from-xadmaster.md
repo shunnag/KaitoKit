@@ -37,7 +37,7 @@ targets: [
 ```
 
 アプリ target からは Xcode の Package Dependencies で同じ URL を追加し、使用する product を
-リンクします。KaitoKit は macOS 26 以降と Swift 6 を対象にしています。
+リンクします。KaitoKit は macOS 26 / iOS 26 以降と Swift 6 を対象にしています。
 
 > **1. Add the SwiftPM dependency**
 >
@@ -45,7 +45,7 @@ targets: [
 > uses both APIs during migration should depend on both `KaitoKit` and `KaitoKitCompat`.
 >
 > From an app target, add the same URL through Xcode's Package Dependencies and link the products
-> you use. KaitoKit targets macOS 26 or later and Swift 6.
+> you use. KaitoKit targets macOS 26 / iOS 26 or later and Swift 6.
 
 ## 2. import と生成を置き換える
 

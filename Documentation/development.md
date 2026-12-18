@@ -1,6 +1,6 @@
 # 開発と検証
 
-ビルドには Xcode 27 / Swift 6.4 以上を使います。製品は macOS 26 以上の Apple Silicon / Intel で動作します。
+ビルドには Xcode 27 / Swift 6.4 以上を使います。ライブラリは macOS 26 以上の Apple Silicon / Intel と iOS 26 以上で動作します。`kaito` CLI は macOS のみです。
 [README](../README.md#開発)、[テスト構成](../Tests/README.md)、[検証記録一覧](verification/README.md) も参照してください。
 
 ## 開発

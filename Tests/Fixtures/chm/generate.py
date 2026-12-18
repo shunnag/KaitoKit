@@ -192,9 +192,14 @@ def store(name, data, manifest, note):
 def main():
     files, system = payload(), system_files()
     many = {f"/many/file{i:03d}.txt": f"file {i}\n".encode() * (i % 7 + 1) for i in range(300)}
+    # Four full reset intervals and a short last page in a fifth interval.
+    pages = {f"/page{i}.txt": bytes([65 + i]) * (2 * BLOCK) for i in range(4)}
+    pages["/page4.txt"] = b"E" * (BLOCK // 2)
+    wide = {"/wide.txt": b"W" * (16 * BLOCK), "/tail.txt": b"T" * (BLOCK // 2)}
     mixed_plan = lambda n: [{"type": 3, "size": min(n, 5000)}] + ([{"type": 2, "size": n - 5000}] if n > 5000 else [])
     e8_payload = dict(files); e8_payload["/code.bin"] = b"".join(b"\xE8" + struct.pack("<i", (i * 977) % 60000 - 30000) + bytes([i & 0xFF]) * 3 for i in range(3000))
-    manifest = {"payload": {k: {"size": len(v), "sha256": hashlib.sha256(v).hexdigest()} for k, v in {**files, **system, **many, **e8_payload}.items()}}
+    payloads = {**files, **system, **many, **e8_payload, **pages, **wide}
+    manifest = {"payload": {k: {"size": len(v), "sha256": hashlib.sha256(v).hexdigest()} for k, v in payloads.items()}}
     for name, kwargs, contents, note in [
         ("basic.chm", dict(), files, "version 3, LZX window 64 KiB, reset interval 2 blocks (like hh.exe output), 9 user files incl. Japanese names, directories, an empty file and a 70 KB file spanning blocks"),
         ("reset1-w17.chm", dict(window_blocks=4, reset_blocks=1), files, "window 128 KiB, LZX state reset every block"),
@@ -202,6 +207,8 @@ def main():
         ("e8.chm", dict(e8=0x12345678), e8_payload, "E8 translation enabled (header bit 1, translation size 0x12345678) with a payload full of E8 opcodes"),
         ("multi-chunk.chm", dict(), many, "300 files: several PMGL listing chunks plus a PMGI index chunk"),
         ("uncompressed.chm", dict(compress=False), files, "no MSCompressed section; every file stored in section 0"),
+        ("navigation.chm", dict(), pages, "five pages in separate LZX reset intervals, the last one short"),
+        ("wide-reset.chm", dict(window_blocks=16, reset_blocks=16), wide, "a 512 KiB reset interval followed by a short interval"),
     ]:
         archive = build_chm(contents, system, **kwargs)
         verify_with_7zz(archive, contents, system)

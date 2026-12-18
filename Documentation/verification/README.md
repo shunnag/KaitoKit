@@ -8,6 +8,7 @@
 
 | 記録 | 日付 | 主題 | 対応するコミット |
 | --- | --- | --- | --- |
+| [2026-12-19-chm.md](2026-12-19-chm.md) | 2026-12-19 | CHM の再オープンとページ移動、7-Zip との照合、iOS での読み取り | v0.27.0 |
 | [2026-12-08-amiga-lha.md](2026-12-08-amiga-lha.md) | 2026-12-08 | Amiga の LHA、通常ファイルの属性と末尾の読み取り | v0.25.0 |
 | [2026-12-08-western-archive-samples.md](2026-12-08-western-archive-samples.md) | 2026-12-08 | 配布元の636パスと4言語の書庫名を比較 | v0.25.0 |
 | [2026-12-08-sevenzip-random-access-smb.md](2026-12-08-sevenzip-random-access-smb.md) | 2026-12-08 | solid 7z の単項目読み取り、連続表示と中央移動の SMB 計測 | v0.25.0 |

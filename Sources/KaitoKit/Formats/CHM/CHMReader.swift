@@ -8,9 +8,9 @@ import Foundation
 // 利用者所有の実物 2 本の黒箱で確定した。検証記録は Documentation/verification/2026-09-21-chm.md。
 
 final class CHMReader: FormatReader {
-    private enum Location {
+    private enum Location: Sendable {
         case stored(offset: UInt64, length: UInt64)
-        case compressed(section: Int, offset: UInt64, length: UInt64)
+        case compressed(section: CHMCompressedSection, offset: UInt64, length: UInt64)
         case unsupported(String)
         case empty
     }
@@ -20,7 +20,7 @@ final class CHMReader: FormatReader {
     let nameCodec: ArchiveNameEncoding? = .foundation(.utf8)
     private let source: any ByteSource
     private let locations: [Location]
-    private let sections: [Int: CHMCompressedSection]
+    private let cache = CHMBlockCache()
 
     init(source: any ByteSource, options: ReaderOptions) throws {
         self.source = source
@@ -28,7 +28,9 @@ final class CHMReader: FormatReader {
         let head = try readByteRange(source: source, offset: 0, count: Int(min(source.length, 0x60)))
         let header = try CHMHeader(head, sourceLength: source.length)
         let directory = try Self.directory(source: source, header: header, limits: limits)
-        let byName = Dictionary(directory.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        // 名前で引くのは内部ファイルだけ。利用者ファイルは元の順番で一度だけ列挙する。
+        let internalFiles = directory.lazy.filter { $0.name.hasPrefix("::DataSpace/") }
+        let byName = Dictionary(internalFiles.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
         let content = header.contentOffset
 
         // section 0 の file を読む helper。
@@ -37,7 +39,7 @@ final class CHMReader: FormatReader {
             try Checked.size(entry.length, limit: limits.maxMetadataSize)
             let offset = try Checked.add(content, entry.offset)
             guard try Checked.add(offset, entry.length) <= source.length else { throw KaitoError.truncated }
-            return try readByteRange(source: source, offset: offset, count: Int(entry.length))
+            return try readByteRange(source: source, offset: offset, count: Checked.toInt(entry.length))
         }
         // ::DataSpace/NameList: WORD 全長（word）、WORD 個数、{WORD 長、UTF-16LE、WORD 0}。
         var sectionNames = ["Uncompressed"]
@@ -77,15 +79,17 @@ final class CHMReader: FormatReader {
                 unsupportedSections[number] = reason
             }
         }
-        self.sections = sections
-
         // 利用者 file（`/` で始まる）を公開する。`::` の内部 file は出さない（7-Zip と同じ）。
         var entries: [ArchiveEntry] = []
         var locations: [Location] = []
+        let capacity = min(directory.count - byName.count, max(0, limits.maxEntryCount))
+        entries.reserveCapacity(capacity)
+        locations.reserveCapacity(capacity)
+        var sectionInfo: [Int: [String: String]] = [0: ["section": "0"]]
         for (index, entry) in directory.enumerated() {
             try checkCancellation(every: index)
             guard entry.name.hasPrefix("/") && entry.name != "/" else { continue }
-            guard entry.section <= UInt64(Int.max) else { throw KaitoError.malformed("chm section id exceeds Int") }
+            guard let id = Int(exactly: entry.section) else { throw KaitoError.malformed("chm section id exceeds Int") }
             guard entries.count < limits.maxEntryCount else { throw KaitoError.limitExceeded("chm entry count") }
             let isDirectory = entry.name.hasSuffix("/")
             let path = String(entry.name.dropFirst().dropLast(isDirectory ? 1 : 0))
@@ -98,40 +102,52 @@ final class CHMReader: FormatReader {
             let method: String
             if isDirectory || entry.length == 0 {
                 location = .empty
-                method = entry.section == 0 ? "stored" : "LZX"
-            } else if entry.section == 0 {
+                method = id == 0 ? "stored" : "LZX"
+            } else if id == 0 {
                 let offset = try Checked.add(content, entry.offset)
                 guard try Checked.add(offset, entry.length) <= source.length else { throw KaitoError.truncated }
                 location = .stored(offset: offset, length: entry.length)
                 method = "stored"
-            } else if let section = sections[Int(clamping: entry.section)] {
+            } else if let section = sections[id] {
                 guard try Checked.add(entry.offset, entry.length) <= section.uncompressedLength else { throw KaitoError.truncated }
-                location = .compressed(section: Int(entry.section), offset: entry.offset, length: entry.length)
+                location = .compressed(section: section, offset: entry.offset, length: entry.length)
                 method = "LZX"
             } else {
-                location = .unsupported(unsupportedSections[Int(clamping: entry.section)] ?? "CHM section \(entry.section)")
+                location = .unsupported(unsupportedSections[id] ?? "CHM section \(id)")
                 method = "unknown"
             }
             try Checked.size(entry.length, limit: limits.maxEntrySize)
-            var specific: [String: String] = ["section": String(entry.section)]
-            if entry.section > 0, entry.section < UInt64(sectionNames.count) { specific["sectionName"] = sectionNames[Int(entry.section)] }
+            if sectionInfo[id] == nil, id < sectionNames.count {
+                sectionInfo[id] = ["section": String(id), "sectionName": sectionNames[id]]
+            }
             entries.append(ArchiveEntry(index: entries.count,
                 rawName: RawName(bytes: Array(path.utf8), declaredEncoding: .utf8, isDirectoryHint: isDirectory),
                 name: path, pathComponents: components, kind: isDirectory ? .directory : .file,
                 uncompressedSize: isDirectory ? 0 : entry.length, compressedSize: nil,
-                modificationDate: nil, posixPermissions: nil, isEncrypted: false, solidGroup: entry.section > 0 ? Int(entry.section) : -1,
-                crc32: nil, methodDescription: method, formatSpecific: specific))
+                modificationDate: nil, posixPermissions: nil, isEncrypted: false, solidGroup: id > 0 ? id : -1,
+                crc32: nil, methodDescription: method, formatSpecific: sectionInfo[id] ?? ["section": String(id)]))
             locations.append(location)
         }
         self.entries = entries
         self.locations = locations
     }
 
+    private init(source: any ByteSource, entries: [ArchiveEntry], locations: [Location]) {
+        self.source = source
+        self.entries = entries
+        self.locations = locations
+    }
+
+    func reopened(options: ReaderOptions) -> sending (any FormatReader)? {
+        // 一覧と各 section の reset table は不変。展開済みのブロックは reader ごとに持つ。
+        CHMReader(source: source, entries: entries, locations: locations)
+    }
+
     /// ITSP header と PMGL（listing）chunk の並びから directory を読む。PMGI（index）chunk は読み飛ばす。
     static func directory(source: any ByteSource, header: CHMHeader, limits: ReadLimits) throws -> [CHMDirectoryEntry] {
         guard header.directoryLength >= 0x54 else { throw KaitoError.malformed("chm directory header") }
         try Checked.size(header.directoryLength, limit: limits.maxMetadataSize)
-        let d = try readByteRange(source: source, offset: header.directoryOffset, count: Int(header.directoryLength))
+        let d = try readByteRange(source: source, offset: header.directoryOffset, count: Checked.toInt(header.directoryLength))
         guard Array(d[0..<4]) == Array("ITSP".utf8) else { throw KaitoError.malformed("chm directory signature") }
         let headerLength = Int(CHMBytes.u32(d, 8))
         let chunkSize = Int(CHMBytes.u32(d, 0x10))
@@ -184,9 +200,8 @@ final class CHMReader: FormatReader {
         case .stored(let offset, let length):
             return try EntryStream(source: source, offset: offset, length: length, limits: limits)
         case .compressed(let section, let offset, let length):
-            guard let compressed = sections[section] else { throw KaitoError.unsupportedMethod("CHM section \(section)") }
-            return try EntryStream(decompressor: CHMSectionDecompressor(section: compressed, offset: offset, length: length),
-                                   length: length, expectedCRC32: nil, entryIndex: entry.index, limits: limits)
+            let decoder = try CHMSectionDecompressor(section: section, cache: cache, offset: offset, length: length)
+            return try EntryStream(decompressor: decoder, length: length, expectedCRC32: nil, entryIndex: entry.index, limits: limits)
         case .unsupported(let reason):
             throw KaitoError.unsupportedMethod(reason)
         }

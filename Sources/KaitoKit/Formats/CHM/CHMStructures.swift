@@ -12,7 +12,9 @@ enum CHMBytes {
         var value: UInt64 = 0
         var count = 0
         while true {
-            guard index < end, count < 10 else { throw KaitoError.malformed("chm encoded integer") }
+            guard index < end, count < 10, value <= UInt64.max >> 7 else {
+                throw KaitoError.malformed("chm encoded integer")
+            }
             let byte = b[index]
             index += 1
             count += 1
@@ -62,7 +64,7 @@ struct CHMHeader {
 }
 
 /// 圧縮 section（`MSCompressed`）: LZXC の control data と reset table。
-final class CHMCompressedSection {
+final class CHMCompressedSection: Sendable {
     let contentOffset: UInt64          // file 内の Content の位置
     let contentLength: UInt64
     let uncompressedLength: UInt64
@@ -71,15 +73,12 @@ final class CHMCompressedSection {
     let blockSize: UInt64
     let blockOffsets: [UInt64]         // reset table: 各 0x8000 block の圧縮側 offset
     private let source: any ByteSource
-    private let limits: ReadLimits
-    private let lock = NSLock()
-    private var cachedGroup = -1
-    private var cachedBlocks: [[UInt8]] = []
+    private let dictionarySizeLimit: UInt64
 
     init(source: any ByteSource, contentOffset: UInt64, contentLength: UInt64, controlData: [UInt8], resetTable: [UInt8],
          limits: ReadLimits) throws {
         self.source = source
-        self.limits = limits
+        self.dictionarySizeLimit = limits.maxDictionarySize
         self.contentOffset = contentOffset
         self.contentLength = contentLength
         // ControlData: DWORD count, 'LZXC', version, reset interval, window size, cache size。
@@ -111,8 +110,8 @@ final class CHMCompressedSection {
         }
         guard resetBytes > 0, resetBytes % blockSize == 0 else { throw KaitoError.malformed("chm LZX reset interval \(resetBytes)") }
         resetIntervalBlocks = Int(resetBytes / blockSize)
-        // 1 group（reset interval 分）を復号して cache する。上限は window と同程度に留める。
-        guard resetBytes <= max(windowBytes, 1 << 22) else { throw KaitoError.unsupportedMethod("CHM LZX reset interval \(resetBytes)") }
+        // 一度に展開する区間の上限は 4 MiB。
+        guard resetBytes <= 4 << 20 else { throw KaitoError.unsupportedMethod("CHM LZX reset interval \(resetBytes)") }
         let neededBlocks = uncompressedLength == 0 ? 0 : (uncompressedLength - 1) / blockSize + 1
         guard UInt64(entryCount) >= neededBlocks else { throw KaitoError.malformed("chm reset table is shorter than the section") }
         var offsets: [UInt64] = []
@@ -129,47 +128,73 @@ final class CHMCompressedSection {
 
     var blockCount: Int { uncompressedLength == 0 ? 0 : Int((uncompressedLength - 1) / blockSize + 1) }
 
-    /// block `index` の展開後 byte（最後の block は 0x8000 に padding された長さ）。
-    func block(_ index: Int) throws -> [UInt8] {
-        let group = index / resetIntervalBlocks
-        lock.lock()
-        defer { lock.unlock() }
-        if group != cachedGroup {
-            cachedBlocks = try decodeGroup(group)
-            cachedGroup = group
-        }
-        return cachedBlocks[index - group * resetIntervalBlocks]
-    }
-
     /// reset interval ごとに LZX の状態を全て捨てて（新しい stream として）block 列を復号する。
-    private func decodeGroup(_ group: Int) throws -> [[UInt8]] {
+    fileprivate func decodeGroup(_ group: Int) throws -> [[UInt8]] {
         let first = group * resetIntervalBlocks
         let last = min(first + resetIntervalBlocks, blockCount)
         guard first < last else { throw KaitoError.malformed("chm block index") }
         // 出力は 0x8000 の倍数（Russotto: 末尾は 0x8000 境界まで padding される）。
         let decoder = try LZXDecoder(windowBits: windowBits, outputSize: UInt64(last - first) * blockSize,
-                                     dictionarySizeLimit: limits.maxDictionarySize)
+                                     dictionarySizeLimit: dictionarySizeLimit)
         var blocks: [[UInt8]] = []
         blocks.reserveCapacity(last - first)
         for index in first..<last {
             let start = blockOffsets[index]
             let end = index + 1 < blockOffsets.count ? blockOffsets[index + 1] : contentLength
             guard end >= start, end <= contentLength else { throw KaitoError.malformed("chm block range") }
-            let input = try readByteRange(source: source, offset: Checked.add(contentOffset, start), count: Int(end - start))
+            let input = try readByteRange(source: source, offset: Checked.add(contentOffset, start), count: Checked.toInt(end - start))
             blocks.append(try decoder.decodeFrame(input: input, outputSize: Int(blockSize)))
         }
         return blocks
     }
 }
 
+/// 同じ reader のページと付随ファイルを交互に読むとき、最近使った LZX 区間を再利用する。
+final class CHMBlockCache {
+    private struct Group {
+        let section: CHMCompressedSection
+        let index: Int
+        let blocks: [[UInt8]]
+    }
+
+    // 全 section 合計で 32 KiB × 8。これを超える単独の区間は従来どおり 1 個だけ保持する。
+    private static let blockLimit = 8
+    private let lock = NSLock()
+    private var groups: [Group] = []  // 末尾が直近
+    private var retainedBlocks = 0
+
+    func block(_ index: Int, in section: CHMCompressedSection) throws -> [UInt8] {
+        let group = index / section.resetIntervalBlocks
+        lock.lock()
+        defer { lock.unlock() }
+        if let hit = groups.lastIndex(where: { $0.section === section && $0.index == group }) {
+            if hit != groups.count - 1 {
+                let recent = groups.remove(at: hit)
+                groups.append(recent)
+            }
+        } else {
+            // 区間を最後まで復号できたときだけ入れ替える。
+            let blocks = try section.decodeGroup(group)
+            while !groups.isEmpty, retainedBlocks + blocks.count > Self.blockLimit {
+                retainedBlocks -= groups.removeFirst().blocks.count
+            }
+            groups.append(Group(section: section, index: group, blocks: blocks))
+            retainedBlocks += blocks.count
+        }
+        return groups[groups.count - 1].blocks[index % section.resetIntervalBlocks]
+    }
+}
+
 /// 圧縮 section 内の 1 file を block 境界をまたいで返す。
 final class CHMSectionDecompressor: Decompressor {
     private let section: CHMCompressedSection
+    private let cache: CHMBlockCache
     private var position: UInt64
     private let end: UInt64
 
-    init(section: CHMCompressedSection, offset: UInt64, length: UInt64) throws {
+    init(section: CHMCompressedSection, cache: CHMBlockCache, offset: UInt64, length: UInt64) throws {
         self.section = section
+        self.cache = cache
         position = offset
         end = try Checked.add(offset, length)
         guard end <= section.uncompressedLength else { throw KaitoError.truncated }
@@ -179,7 +204,7 @@ final class CHMSectionDecompressor: Decompressor {
 
     func read(into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
         guard !buffer.isEmpty, !isFinished else { return 0 }
-        let block = try section.block(Int(position / section.blockSize))
+        let block = try cache.block(Int(position / section.blockSize), in: section)
         let inBlock = Int(position % section.blockSize)
         let count = min(buffer.count, block.count - inBlock, Int(end - position))
         block.withUnsafeBytes { bytes in

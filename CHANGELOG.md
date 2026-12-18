@@ -4,6 +4,12 @@
 [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に、
 バージョニングは [Semantic Versioning](https://semver.org/lang/ja/) に従う。
 
+## [0.27.0] - 2026-12-19
+
+- iOS 26 以降で `KaitoKit`、`KaitoKitCompat`、`KaitoKitDynamic` を使えるようにした。CLI の `kaito` は引き続き macOS 専用。[3rdof5 さんによる #113](https://github.com/shunnag/KaitoKit/pull/113)
+- CHM の一覧作成を高速化し、`reopen()` でディレクトリと LZX のリセットテーブルを読み直さずに済むようにした。最近展開した区間を再利用し、HTML と CSS などを交互に読むときの再展開を減らした。[読み取り回数と展開結果の検証](Documentation/verification/2026-12-19-chm.md)
+- CHM のディレクトリで `UInt64` の範囲を超える可変長整数を検出し、`malformed` エラーを返すようにした。
+
 ## [0.26.0] - 2026-12-15
 
 - UNIX compress（`.Z`）の LZW 展開、bzip2 のブロック探索、7z の Delta・BCJ 系フィルター、LZMA・PPMd の復号を高速化した。

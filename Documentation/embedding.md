@@ -16,6 +16,11 @@
 serial queue で直列化し、並列展開には `reopen()` で作った独立 reader を使ってください。同じ
 `solidGroup >= 0` の entry は同じ worker へ割り当て、`solidGroup == -1` は entry 単位で並列化できます。
 
+CHM のページと画像や CSS を順に読む場合は、同じ reader を使うと最近展開した LZX 区間を再利用できます。
+`reopen()` は一覧とリセットテーブルを共有し、展開結果のキャッシュは空の状態から始まります。
+このキャッシュは `solidHistoryBudget` の指定にかかわらず reader ごとに有効です。
+[保持量と読み取り例](verification/2026-12-19-chm.md) も参照してください。
+
 `ReadLimits` は `maxEntrySize`、`maxTotalUncompressedSize`、`maxInMemorySize`、
 `inMemorySingleFileLimit`、`stagingFreeSpaceReserve`、`maxSevenZipHeaderKDFWork`、
 `maxSevenZipEntryKDFWork`、`maxStuffItXKDFWork`、`maxRAR5EntryKDFWork`、entry/metadata/path/dictionary/volume 上限などをまとめます。利用する corpus と

@@ -7,13 +7,15 @@
 
 - 名称: KaitoKit.framework(解凍Kit)。github.com/shunnag/KaitoKit に新規リポジトリ。shunnag 配下に同名なし。無関係の小規模リポジトリが 2 件(Kaito1108/KaitoKit、KietUTE2812/KaitoKit)存在するが枠組みではない。
 - XADMaster のコードは流用しない(クリーンルーム)。XADMaster 利用ソフトが**低い移行コスト**で移れる API 形状。
-- macOS 26 以上。x86_64 + arm64(ユニバーサル)。Linux は考えない。
+- macOS 26 以上（x86_64 + arm64 のユニバーサル）。0.27.0 からライブラリは iOS 26 以上にも対応する。CLI は macOS 専用。
 - 安全と性能のバランス。XADMaster フォークで得た経験(MODERNIZATION.md #1〜#66、ファジング、Scripts/bench)を活かす。
 - 実装言語はオープン(Rust/Go/純 Swift)。多角的に検討して決める。
 
 ### CI と toolchain（2026-10-08）
 
-ビルドには Xcode 27 / Swift 6.4 以上を使い、成果物の実行環境は macOS 26 以上、Apple Silicon / Intel を維持する。
+ビルドには Xcode 27 / Swift 6.4 以上を使う。macOS 26 以上の Apple Silicon / Intel でテストし、
+iOS 26 向けにはライブラリ 3 製品をシミュレータ用にビルドする。
+`DataByteSource` のメモリマップ領域への先読みヒントは macOS でのみ有効にする。
 Swift 6.3.3 の `-O` は Optional な関数型の `TaskLocal.withValue` を誤コンパイルする。
 GyoshukuKit の独立 probe で valueType metadata が nil になり、EXC_BAD_ACCESS を確認した。
 CI の Xcode 26 / Swift 6.3 でのコンパイル差の検査は廃止する。
@@ -970,6 +972,13 @@ bitstream）で、CHM 固有の点—reset interval ごとに LZ 状態と E8 �
 と既存の CAB LZX encoder（`Scripts/fixtures/make-cab-lzx.py`）の出力を 7-Zip が展開して原本と一致することで検証した。
 7-Zip は ITSF version 2 の自作 file を "Is not archive" と拒むため version 2 の fixture は無い。chmlib / libmspack /
 7-Zip / kchmviewer などの CHM 実装 source は開いていない。[2026-09-21 の検証記録](verification/2026-09-21-chm.md)。
+
+CHM の再オープンとページ移動（2026-12-19）。名前で検索するのは `::DataSpace/` 以下に絞り、
+同じ section のファイルで属性辞書を共有する。`reopen()` は解析済みの一覧、各ファイルの位置、LZX の
+リセットテーブルを共有する。展開した区間は reader ごとに section と区間番号で識別し、全 section で
+合計 8 ブロック（256 KiB）に収まるように、最後に使った時刻が古い区間から捨てる。
+これより大きい区間は従来どおり単独で保持する（上限 4 MiB）。新しい区間の復号が完了してから入れ替える。
+[2026-12-19 の検証記録](verification/2026-12-19-chm.md)。
 
 Microsoft Compound File（2026-09-21）の実装入力は [MS-CFB] v20240423（Microsoft Open Specification、
 `inbox/cfb/MS-CFB.pdf`、SHA-256 `9d0d61e34495347ee32f3de5b06f2d59953cc60607ea72605d4162d21a34863f`）§2.1〜2.9 の

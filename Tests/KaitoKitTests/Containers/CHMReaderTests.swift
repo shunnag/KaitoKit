@@ -42,11 +42,13 @@ final class CHMReaderTests: XCTestCase {
 
     func testFixturesMatchSevenZipAndTheManifest() throws {
         let manifest = try Self.manifest()
-        for name in ["basic.chm", "reset1-w17.chm", "mixed-blocks.chm", "e8.chm", "multi-chunk.chm", "uncompressed.chm"] {
+        for name in ["basic.chm", "reset1-w17.chm", "mixed-blocks.chm", "e8.chm",
+                     "multi-chunk.chm", "uncompressed.chm", "navigation.chm", "wide-reset.chm"] {
             let bytes = try Self.fixture(name)
+            let source = CountingByteSource(DataByteSource(bytes))
             XCTAssertEqual(bytes.sha256Hex, manifest.archives[name]?.sha256, name)
             XCTAssertEqual(try FormatDetector.detect(data: bytes), .chm, name)
-            let reader = try ArchiveReader.open(data: bytes)
+            let reader = try ArchiveReader.open(source: source)
             XCTAssertEqual(reader.format, .chm, name)
             let files = try XCTUnwrap(manifest.archives[name]).files          // "/index.htm" の形
             let published = Set(files.map { String($0.dropFirst()) })
@@ -65,6 +67,9 @@ final class CHMReaderTests: XCTestCase {
                 XCTAssertEqual(try reader.read(entry).sha256Hex, want.sha256, "\(name): \(entry.name)")
                 let expectedMethod = entry.name.hasPrefix("#") || name == "uncompressed.chm" ? "stored" : "LZX"
                 XCTAssertEqual(entry.methodDescription, expectedMethod, "\(name): \(entry.name)")
+                let compressed = expectedMethod == "LZX"
+                XCTAssertEqual(entry.solidGroup, compressed ? 1 : -1)
+                XCTAssertEqual(entry.formatSpecific, compressed ? ["section": "1", "sectionName": "MSCompressed"] : ["section": "0"])
             }
             if let logo = reader.entries.first(where: { $0.name == "images/logo.bin" }) {
                 let stream = try reader.stream(logo)
@@ -76,12 +81,83 @@ final class CHMReaderTests: XCTestCase {
                 }
                 XCTAssertEqual(result.sha256Hex, manifest.payload["/images/logo.bin"]?.sha256, name)
             }
+            source.reset()
             let reopened = try reader.reopen()
+            XCTAssertEqual(source.bytesRead, 0, name)
             XCTAssertEqual(reopened.entries, reader.entries, name)
+            XCTAssertEqual(reopened.nameEncoding, .utf8, name)
         }
         let short = try ArchiveReader.open(source: ShortSource(try Self.fixture("basic.chm")))
         let logo = try XCTUnwrap(short.entries.first { $0.name == "images/logo.bin" })
         XCTAssertEqual(try short.read(logo).sha256Hex, manifest.payload["/images/logo.bin"]?.sha256)
+    }
+
+    func testReopenKeepsDecodedGroupsIndependentAndPreservesAnActiveStream() throws {
+        let source = CountingByteSource(DataByteSource(try Self.fixture("reset1-w17.chm")))
+        let reader = try ArchiveReader.open(source: source)
+        let logo = try XCTUnwrap(reader.entries.first { $0.name == "images/logo.bin" })
+        let page = try XCTUnwrap(reader.entries.first { $0.name == "index.htm" })
+        let style = try XCTUnwrap(reader.entries.first { $0.name == "style.css" })
+        let stream = try reader.stream(logo)
+        var prefix = Data(count: 257)
+        XCTAssertEqual(try prefix.withUnsafeMutableBytes { try stream.read(into: $0) }, 257)
+        let html = try reader.read(page)
+        let css = try reader.read(style)
+
+        source.reset()
+        let other = try reader.reopen(parallelDecodeMemory: 0)
+        XCTAssertEqual(source.bytesRead, 0)
+        XCTAssertEqual(try other.read(page), html)
+        XCTAssertGreaterThan(source.bytesRead, 0, "a new reader must decode its own first group")
+        source.reset()
+        XCTAssertEqual(try reader.read(page), html)
+        XCTAssertEqual(try reader.read(style), css)
+        XCTAssertEqual(source.bytesRead, 0, "navigation must keep both groups warm")
+        prefix.append(try stream.readAll())
+        XCTAssertEqual(prefix.sha256Hex, try Self.manifest().payload["/images/logo.bin"]?.sha256)
+        source.reset()
+        XCTAssertEqual(try other.read(style), css)
+        XCTAssertGreaterThan(source.bytesRead, 0, "the original stream must not populate the new reader's cache")
+    }
+
+    func testNavigationEvictsTheLeastRecentlyUsedResetInterval() throws {
+        let source = CountingByteSource(DataByteSource(try Self.fixture("navigation.chm")))
+        let reader = try ArchiveReader.open(source: source)
+        let pages = reader.entries.filter { $0.name.hasPrefix("page") }
+        guard pages.count == 5 else { return XCTFail("expected five pages") }
+        func read(_ index: Int) throws {
+            let bytes = try reader.read(pages[index])
+            XCTAssertEqual(bytes, Data(repeating: UInt8(65 + index), count: index == 4 ? 16384 : 65536))
+        }
+        for index in 0..<4 { try read(index) }
+        source.reset()
+        try read(0)
+        XCTAssertEqual(source.bytesRead, 0)
+        try read(4)
+        XCTAssertGreaterThan(source.bytesRead, 0)
+        source.reset()
+        for index in [0, 2, 3, 4] { try read(index) }
+        XCTAssertEqual(source.bytesRead, 0)
+        try read(1)
+        XCTAssertGreaterThan(source.bytesRead, 0, "a ninth 32 KiB block must evict the oldest interval")
+    }
+
+    func testLargeResetIntervalIsCachedAlone() throws {
+        let source = CountingByteSource(DataByteSource(try Self.fixture("wide-reset.chm")))
+        let reader = try ArchiveReader.open(source: source)
+        let wide = try XCTUnwrap(reader.entries.first { $0.name == "wide.txt" })
+        let tail = try XCTUnwrap(reader.entries.first { $0.name == "tail.txt" })
+        let large = try reader.read(wide)
+        source.reset()
+        XCTAssertEqual(try reader.read(wide), large)
+        XCTAssertEqual(source.bytesRead, 0)
+        let small = try reader.read(tail)
+        source.reset()
+        XCTAssertEqual(try reader.read(wide), large)
+        XCTAssertGreaterThan(source.bytesRead, 0)
+        source.reset()
+        XCTAssertEqual(try reader.read(tail), small)
+        XCTAssertGreaterThan(source.bytesRead, 0)
     }
 
     func testDamagedFilesAreRejected() throws {
@@ -112,6 +188,11 @@ final class CHMReaderTests: XCTestCase {
         }
         let system = try XCTUnwrap(reader.entries.first { $0.name == "#SYSTEM" })
         XCTAssertEqual(try reader.read(system).count, 68)
+        let reopened = try reader.reopen()
+        XCTAssertEqual(try reopened.read(system).count, 68)
+        XCTAssertThrowsError(try reopened.read(index)) {
+            guard case .unsupportedMethod = $0 as? KaitoError else { return XCTFail("Unexpected error: \($0)") }
+        }
         // reset table の entry 数を減らすと section の大きさに足りず malformed。
         let table = try XCTUnwrap(directory.first { $0.name.hasSuffix("/ResetTable") })
         var shortTable = original
@@ -134,6 +215,14 @@ final class CHMReaderTests: XCTestCase {
         XCTAssertEqual(try CHMBytes.encint([0x7F], &index, end: 1), 0x7F)
         index = 0
         XCTAssertThrowsError(try CHMBytes.encint([0x80, 0x80], &index, end: 2))
+        let maximum: [UInt8] = [0x81] + Array(repeating: 0xFF, count: 8) + [0x7F]
+        index = 0
+        XCTAssertEqual(try CHMBytes.encint(maximum, &index, end: 10), .max)
+        let tooLarge: [UInt8] = [0x82] + Array(repeating: 0x80, count: 8) + [0]
+        index = 0
+        XCTAssertThrowsError(try CHMBytes.encint(tooLarge, &index, end: 10)) {
+            guard case .malformed = $0 as? KaitoError else { return XCTFail("Unexpected error: \($0)") }
+        }
     }
 
     private func assertMalformed(_ bytes: Data, _ label: String) {

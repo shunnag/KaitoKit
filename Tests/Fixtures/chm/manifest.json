@@ -1247,6 +1247,34 @@
     "/code.bin": {
       "size": 24000,
       "sha256": "74380946e9a429ed540ecb67d73c34990aa279a90481f8f02609f3a2db9400c3"
+    },
+    "/page0.txt": {
+      "size": 65536,
+      "sha256": "156c38442089c1323d3e3ba549a6ac24341c47e8b6367bec4740c9b8c865826e"
+    },
+    "/page1.txt": {
+      "size": 65536,
+      "sha256": "fee47b1f0d7685a226fd5f2b9dd8f525038bbb05fe9d89a5d75c249edac868e3"
+    },
+    "/page2.txt": {
+      "size": 65536,
+      "sha256": "b5b0b24ef14b848aa9fef2ae58fa73040e631e0915f28ec6095edf305528d202"
+    },
+    "/page3.txt": {
+      "size": 65536,
+      "sha256": "dcb3cceeb89595b15abac3233c5871a9dc8d5e4af56443c0c5085386c9b50439"
+    },
+    "/page4.txt": {
+      "size": 16384,
+      "sha256": "0bcbd2435e7d577a264f93c223407b90717423c73eb79a0fe1c0824632190390"
+    },
+    "/wide.txt": {
+      "size": 524288,
+      "sha256": "74e409246b1d4615a8da67eb69e70fe9cb1247ef5ad584fa0ce961ec9f791114"
+    },
+    "/tail.txt": {
+      "size": 16384,
+      "sha256": "af80a17021cb3d4786785c1df029dfc92e53d37574b65b1c7573240c5323879f"
     }
   },
   "basic.chm": {
@@ -1647,6 +1675,31 @@
       "/topics/chapter2.htm",
       "/topics/sub/deep.htm",
       "/日本語/目次.htm"
+    ]
+  },
+  "navigation.chm": {
+    "size": 5160,
+    "sha256": "dc9794090934aa27375d492e9657839ed596926b2691b10195d9dd8b90d20e65",
+    "note": "five pages in separate LZX reset intervals, the last one short",
+    "files": [
+      "/#ITBITS",
+      "/#SYSTEM",
+      "/page0.txt",
+      "/page1.txt",
+      "/page2.txt",
+      "/page3.txt",
+      "/page4.txt"
+    ]
+  },
+  "wide-reset.chm": {
+    "size": 5352,
+    "sha256": "1362485c2797641083e6b4699fefbbf6826a223c9133474c87122a51618d27c5",
+    "note": "a 512 KiB reset interval followed by a short interval",
+    "files": [
+      "/#ITBITS",
+      "/#SYSTEM",
+      "/tail.txt",
+      "/wide.txt"
     ]
   }
 }

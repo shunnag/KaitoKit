@@ -21,14 +21,14 @@ KaitoKit は macOS と iOS 向けの純 Swift 書庫読み取りライブラリ�
 
 ## SwiftPM
 
-現行リリースは **0.26.0** です（[変更履歴](CHANGELOG.md)）。`Package.swift` に依存を追加します。
-次の指定は 0.26.x の更新を受け取ります。
+現行リリースは **0.27.0** です（[変更履歴](CHANGELOG.md)）。`Package.swift` に依存を追加します。
+次の指定は 0.27.x の更新を受け取ります。
 
 ```swift
 dependencies: [
     .package(
         url: "https://github.com/shunnag/KaitoKit.git",
-        .upToNextMinor(from: "0.26.0")
+        .upToNextMinor(from: "0.27.0")
     )
 ],
 targets: [

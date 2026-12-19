@@ -12,6 +12,7 @@ final class ReopenExecutionOptionsTests: RAR4BuilderTestCase {
             ("zip", try ZipTestSupport.makeArchive(entries: [HandZipEntry(name: "page", uncompressedData: payload)])),
             ("tar", try TarTestSupport.makeTar(entries: [HandTarEntry(name: "page", contents: payload)])),
             ("lha", try LHATestSupport.makeArchive(entries: [HandLHAEntry(name: "page", contents: payload, headerLevel: 2)])),
+            ("chm", try TestFixtures.gzipBase64("chm/basic.chm")),
             ("rar4", makeArchive(files: [FileFixture(name: Array("page".utf8), contents: payload)])),
             ("rar5", RAR5TestSupport.archive(blocks: [RAR5TestSupport.storedFile(name: "page", contents: payload)])),
             ("7z-solid", SevenZipParallelTestSupport.raw().archive()),
@@ -241,7 +242,8 @@ final class ReopenExecutionOptionsTests: RAR4BuilderTestCase {
                 XCTAssertThrowsError(try primary.read(entry)) { XCTAssertEqual($0 as? KaitoError, expected) }
             }
             let inherited = try reopened.reopen()
-            XCTAssertThrowsError(try inherited.read(XCTUnwrap(inherited.entries.first)))
+            let nonempty = try XCTUnwrap(inherited.entries.first { $0.uncompressedSize != 0 })
+            XCTAssertThrowsError(try inherited.read(nonempty))
         }
     }
 
@@ -372,7 +374,9 @@ final class ReopenExecutionOptionsTests: RAR4BuilderTestCase {
             XCTAssertEqual(Darwin.rename(replacement.path, url.path), 0)
             let afterReplacement = try primary.reopen(options: executionOptions(from: original))
             for reader in [primary, ordinary, changed, afterReplacement] {
-                XCTAssertThrowsError(try reader.read(XCTUnwrap(reader.entries.first)), fixture.name) {
+                // A zero-length entry (e.g. CHM #ITBITS) doesn't access the replacement.
+                let nonempty = try XCTUnwrap(reader.entries.first { $0.uncompressedSize != 0 })
+                XCTAssertThrowsError(try reader.read(nonempty), fixture.name) {
                     XCTAssertEqual($0 as? KaitoError, .io(ESTALE), fixture.name)
                 }
             }

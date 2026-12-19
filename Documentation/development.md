@@ -17,6 +17,20 @@ bash -n Scripts/build-framework.sh Scripts/fuzz/*.sh
 python3 -m py_compile Scripts/fuzz/mutate.py
 ```
 
+iOS 向けには CLI を除く 3 製品を個別にビルドします。CI でも同じシミュレータ向けビルドを実行します。
+
+```console
+swift build --triple arm64-apple-ios26.0-simulator --product KaitoKit
+swift build --triple arm64-apple-ios26.0-simulator --product KaitoKitCompat
+swift build --triple arm64-apple-ios26.0-simulator --product KaitoKitDynamic
+```
+
+実機向けのビルドだけを確認する場合は、署名を省いて次のように実行できます。
+
+```console
+xcodebuild -scheme KaitoKitDynamic -configuration Release -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
+```
+
 7zz / xz を使う差分テストは、`KAITO_7ZZ` / `KAITO_XZ`、`PATH`、既知の Homebrew path
 の順で executable を探します。通常は tool が無ければ該当テストを skip します。CI と同じく
 不足を failure にする場合は次のように実行します。

@@ -24,6 +24,45 @@ final class NameEncodingTraitsTableTests: XCTestCase {
             && a.bad == b.bad && a.acute == b.acute && a.alphabetFlags == b.alphabetFlags
     }
 
+    /// 書庫の標本は、出現数で並べた名前の列を最大 512 に等分した中点から取り、区切りを含めて 256 KiB に収まらない名前だけを飛ばす。
+    /// 期待値は同じ規則を Python で計算した値。
+    func testArchiveSampleKeepsItsNameAndByteBounds() {
+        let trails: [UInt8] = [0xA2, 0xA4, 0xA6, 0xA8, 0xAA, 0xAB, 0xAD, 0xAF, 0xB1, 0xB3, 0xB5, 0xB7, 0xB9, 0xBB, 0xBD, 0xBF,
+                               0xC1, 0xC4, 0xC6, 0xC8, 0xCA, 0xCB, 0xCC, 0xCD, 0xCE, 0xCF, 0xD2, 0xD5, 0xD8, 0xDB, 0xDE, 0xDF]
+        // EUC-JP のひらがな。CP932 では半角カナに読めるので、すべて Foundation の標本に入る。
+        let distinct = (0..<16).map { i -> [UInt8] in
+            var name: [UInt8] = []
+            for j in 0..<(150 + (i * 137) % 400) { name += [0xA4, trails[(i * 7 + j * (2 * i + 1)) % 32]] }
+            return name + Array("-\(i).txt".utf8)
+        }
+        let names = (0..<64).flatMap { _ in distinct }
+        let (encoding, metrics) = EncodingDetector.detectArchiveEncodingWithMetrics(
+            names: names, policy: .automatic(likelyLanguage: nil))
+        XCTAssertEqual(encoding, .japaneseEUC)
+        XCTAssertEqual(metrics.ambiguousNameCount, 1_024)
+        XCTAssertEqual(metrics.scoredAmbiguousNameCount, 16)
+        XCTAssertEqual(metrics.foundationSampleCandidateCount, 512)
+        XCTAssertEqual(metrics.foundationSampleNameCount, 414)
+        XCTAssertEqual(metrics.foundationSampleByteCount, 262_125)
+    }
+
+    /// 全候補の採点も、呼出側の byte 上限に収まる名前だけを読む。
+    func testArchiveScoringReadsOnlyNamesWithinTheCallerByteLimit() throws {
+        let cyrillic = Array(try XCTUnwrap("Синий дом у реки".data(using: .windowsCP1251)))
+        XCTAssertEqual(cyrillic.count, 16)
+        let japanese = try (1...3).map {
+            Array(try XCTUnwrap("ひらがなとカタカナの長い名前を並べた第\($0)巻.txt".data(using: .japaneseEUC)))
+        }
+        func detected(_ limit: Int) -> ArchiveNameEncoding? {
+            EncodingDetector.detectArchiveNameEncoding(names: japanese + [cyrillic], policy: .automatic(likelyLanguage: nil),
+                                                       maximumBatchByteCount: limit)
+        }
+        XCTAssertEqual(detected(0), .foundation(.isoLatin1))
+        XCTAssertEqual(detected(15), .foundation(.isoLatin1))
+        XCTAssertEqual(detected(16), .foundation(.windowsCP1251))
+        XCTAssertEqual(detected(4_096), .foundation(.japaneseEUC))
+    }
+
     // MARK: - 最初の判定の時間（KAITOKIT_NAME_COLD_START_PROBE）
 
     /// 表は process で一度だけ作るので、測定のたびに新しい process を起こす。

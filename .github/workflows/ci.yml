@@ -73,6 +73,7 @@ jobs:
           python3 -m py_compile Scripts/ci/*.py
           python3 Scripts/ci/test_shards.py --self-test
           python3 Scripts/ci/package_runtime_tests.py --self-test
+          python3 Scripts/ci/checkout_alias.py --self-test
           python3 Scripts/ci/check_paths_filter.py --self-test
           python3 Scripts/ci/check_paths_filter.py
       - name: Look up a successful PR for the same tree
@@ -303,23 +304,7 @@ jobs:
           set -euo pipefail
           tar -xzf "$RUNNER_TEMP/macos-26-artifact/macos-26-tests.tar.gz" -C "$GITHUB_WORKSPACE"
           # #filePath の絶対 path を保つ。sudo は使い捨ての hosted runtime job だけで使う。
-          python3 <<'PYTHON'
-          import subprocess
-          from pathlib import Path
-
-          workspace = Path.cwd().resolve()
-          checkout = Path(".build/ci-runtime/checkout-path.txt").read_text().strip()
-          source = Path(checkout)
-          if not source.is_absolute() or source.name != workspace.name or ".." in source.parts:
-              raise RuntimeError(f"Invalid build checkout path: {checkout}")
-          if source.resolve() != workspace:
-              if source.exists() or source.is_symlink():
-                  raise RuntimeError(f"Build checkout alias already exists: {source}")
-              subprocess.run(["sudo", "mkdir", "-p", str(source.parent)], check=True)
-              subprocess.run(["sudo", "ln", "-s", str(workspace), str(source)], check=True)
-          if source.resolve() != workspace:
-              raise RuntimeError(f"Build checkout alias does not resolve to {workspace}")
-          PYTHON
+          python3 Scripts/ci/checkout_alias.py create
       - name: Run tests and LHA golden without compiling
         env:
           KAITO_REQUIRE_7ZZ: "1"
@@ -388,18 +373,7 @@ jobs:
           fi
       - name: Remove build checkout alias
         if: always()
-        run: |
-          python3 <<'PYTHON'
-          import subprocess
-          from pathlib import Path
-
-          recorded = Path(".build/ci-runtime/checkout-path.txt")
-          if recorded.is_file():
-              workspace = Path.cwd().resolve()
-              source = Path(recorded.read_text().strip())
-              if source.is_absolute() and source != workspace and source.is_symlink() and source.resolve() == workspace:
-                  subprocess.run(["sudo", "unlink", str(source)], check=True)
-          PYTHON
+        run: python3 Scripts/ci/checkout_alias.py remove
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-26-shard-summary-${{ matrix.os }}-${{ matrix.shard }}-of-${{ matrix.shards }}

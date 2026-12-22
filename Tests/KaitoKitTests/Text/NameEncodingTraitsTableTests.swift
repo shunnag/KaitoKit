@@ -1,0 +1,125 @@
+import Dispatch
+import Foundation
+@testable import KaitoKit
+import XCTest
+
+/// 名前判定が先に求めておく表が元の定義と一致することを、BMP の全 scalar で確かめる。
+/// KAITOKIT_NAME_COLD_START_PROBE=1 なら、新しい process の最初の判定と二回目、表ごとの構築の時間を
+/// `KAITOKIT-PROBE` 行で出す（release のみ。無ければ skip）。
+final class NameEncodingTraitsTableTests: XCTestCase {
+    func testTableMatchesMakeTraitsForEveryBMPScalar() {
+        let table = NameEncodingScorer.basicTraits
+        XCTAssertEqual(table.count, 0x10000)
+        // Traits に field を足したら、sameTraits の比較にも足す。
+        XCTAssertEqual(Mirror(reflecting: table[0x41]).children.count, 14)
+        let mismatches = table.indices.filter { !sameTraits(table[$0], NameEncodingScorer.makeTraits(UInt32($0))) }
+        XCTAssertEqual(mismatches, [])
+    }
+
+    private func sameTraits(_ a: NameEncodingScorer.Traits, _ b: NameEncodingScorer.Traits) -> Bool {
+        a.scalar == b.scalar && a.category == b.category && a.script == b.script
+            && a.mainMask == b.mainMask && a.auxiliaryMask == b.auxiliaryMask
+            && a.letter == b.letter && a.number == b.number && a.mark == b.mark
+            && a.upper == b.upper && a.lower == b.lower && a.vowel == b.vowel
+            && a.bad == b.bad && a.acute == b.acute && a.alphabetFlags == b.alphabetFlags
+    }
+
+    // MARK: - 最初の判定の時間（KAITOKIT_NAME_COLD_START_PROBE）
+
+    /// 表は process で一度だけ作るので、測定のたびに新しい process を起こす。
+    func testFirstDetectionInFreshProcess() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["KAITOKIT_NAME_COLD_START_PROBE"] == "1" else {
+            throw XCTSkip("set KAITOKIT_NAME_COLD_START_PROBE=1; run in release")
+        }
+        #if DEBUG
+        throw XCTSkip("run NameEncodingTraitsTableTests with -c release")
+        #else
+        if let mode = environment["KAITOKIT_NAME_COLD_START_CHILD"] {
+            let sample = try XCTUnwrap(coldStartSample(mode), mode)
+            print("NAME-COLD-START-SAMPLE " + String(decoding: try JSONEncoder().encode(sample), as: UTF8.self))
+            return
+        }
+        let modes = ["single", "archive", "japanese", "tables"]
+        var samples: [String: [String: [Double]]] = [:]
+        for _ in 0..<11 {
+            for mode in modes {
+                for (metric, value) in try coldStartChild(mode) { samples[mode, default: [:]][metric, default: []].append(value) }
+            }
+        }
+        for mode in modes {
+            for (metric, values) in samples[mode, default: [:]].sorted(by: { $0.key < $1.key }) {
+                let sorted = values.sorted()
+                XCTAssertEqual(sorted.count, 11)
+                print("KAITOKIT-PROBE\tname-cold-start\t\(mode)\t\(metric)\tmedian=\(sorted[5])\tmin=\(sorted[0])\tmax=\(sorted[10])")
+            }
+        }
+        #endif
+    }
+
+    /// 単位は ms。single と archive は同じ西欧の名前、japanese は Foundation の判定器も読み込む CP932 の名前、
+    /// tables は表を依存の順に一つずつ作る時間で、合計がおおよそ single の初回と二回目の差に当たる。
+    private func coldStartSample(_ mode: String) -> [String: Double]? {
+        var checksum = 0
+        func milliseconds(_ body: () -> Int) -> Double {
+            let start = DispatchTime.now().uptimeNanoseconds
+            checksum &+= body()
+            return Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+        }
+        let policy = EncodingPolicy.automatic(likelyLanguage: nil)
+        func detect(_ bytes: [UInt8]) -> Int { EncodingDetector.detect(bytes: bytes, policy: policy).string.utf8.count }
+        let western: [UInt8] = [0x43, 0x61, 0x66, 0xE9]
+        var sample: [String: Double] = [:]
+        switch mode {
+        case "single":
+            sample["first"] = milliseconds { detect(western) }
+            sample["second"] = milliseconds { detect(western) }
+        case "archive":
+            for call in ["first", "second"] {
+                sample[call] = milliseconds {
+                    EncodingDetector.detectArchiveNameEncoding(names: [western], policy: policy) == nil ? 0 : 1
+                }
+            }
+        case "japanese":
+            let name: [UInt8] = [0x93, 0xFA, 0x96, 0x7B, 0x8C, 0xEA]
+            sample["first"] = milliseconds { detect(name) }
+            sample["second"] = milliseconds { detect(name) }
+        case "tables":
+            sample["1-exemplars"] = milliseconds { NameEncodingScorer.exemplarSets.count + NameEncodingScorer.vowels.count }
+            sample["2-basicTraits"] = milliseconds { NameEncodingScorer.basicTraits.count }
+            sample["3-candidates"] = milliseconds { NameEncodingCandidates.all.count }
+            sample["4-byteTraits"] = milliseconds {
+                NameEncodingScorer.byteTraits.count + NameEncodingScorer.singleByteTraits.count
+            }
+            sample["5-languageData"] = milliseconds { NameEncodingScorer.languageData.count }
+            sample["6-byteScores"] = milliseconds {
+                NameEncodingScorer.byteScores.count + NameEncodingScorer.singleByteScores.count
+            }
+            sample["7-equivalentTables"] = milliseconds {
+                NameEncodingScorer.equivalentTables.count + NameEncodingScorer.oneToOneTables.count
+                    + NameEncodingScorer.expandingBytes.count
+            }
+            sample["8-first"] = milliseconds { detect(western) }
+            sample["9-second"] = milliseconds { detect(western) }
+        default: return nil
+        }
+        XCTAssertGreaterThan(checksum, 0)
+        return sample
+    }
+
+    private func coldStartChild(_ mode: String) throws -> [String: Double] {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+        process.arguments = ["xctest", "-XCTest",
+            "KaitoKitTests.NameEncodingTraitsTableTests/testFirstDetectionInFreshProcess",
+            Bundle(for: NameEncodingTraitsTableTests.self).bundleURL.path]
+        var environment = ProcessInfo.processInfo.environment
+        environment["KAITOKIT_NAME_COLD_START_CHILD"] = mode
+        process.environment = environment
+        let text = try ZipTestSupport.capture(process).diagnostics
+        XCTAssertEqual(process.terminationStatus, 0, text)
+        let prefix = "NAME-COLD-START-SAMPLE "
+        let line = try XCTUnwrap(text.split(separator: "\n").first { $0.hasPrefix(prefix) }, text)
+        return try JSONDecoder().decode([String: Double].self, from: Data(line.dropFirst(prefix.count).utf8))
+    }
+}

@@ -242,7 +242,8 @@ enum NameEncodingScorer {
     static func traits(_ value: UInt32) -> Traits {
         value <= 0xFFFF ? basicTraits[Int(value)] : makeTraits(value)
     }
-    private static func makeTraits(_ value: UInt32) -> Traits {
+    // NameEncodingTraitsTableTests が basicTraits の全要素をこの定義と照合する。
+    static func makeTraits(_ value: UInt32) -> Traits {
         if (0xD800...0xDFFF).contains(value) {
             return Traits(scalar: value, category: .surrogate, mainMask: 0, auxiliaryMask: 0, script: .other, letter: false, number: false, mark: false, upper: false, lower: false, vowel: false, bad: true, acute: false, alphabetFlags: [])
         }

@@ -4,6 +4,48 @@ import XCTest
 
 /// ISO 9660・UDF・ARJ・RAR 1.3 の日時を、呼び出しごとに Calendar を作っていた元の算法と比べる。
 final class CivilTimeDifferentialTests: XCTestCase {
+    // MARK: - UTCCivilTime
+
+    func testEveryDayFrom1583MatchesTheCalendar() {
+        for year in UTCCivilTime.firstArithmeticYear...9_999 {
+            for month in 1...12 {
+                for day in 1...31 {
+                    guard isSameCivilDate(year, month, day) else { return }
+                }
+                guard UTCCivilTime.date(year: year, month: month, day: 0, hour: 0, minute: 0, second: 0) == nil,
+                      UTCCivilTime.date(year: year, month: month, day: 32, hour: 0, minute: 0, second: 0) == nil
+                else { return XCTFail("\(year)-\(month)") }
+            }
+            guard UTCCivilTime.date(year: year, month: 0, day: 1, hour: 0, minute: 0, second: 0) == nil,
+                  UTCCivilTime.date(year: year, month: 13, day: 1, hour: 0, minute: 0, second: 0) == nil
+            else { return XCTFail("\(year)") }
+        }
+    }
+
+    func testYearsBeforeTheArithmeticRangeUseTheCalendar() {
+        for year in 1...1_600 {
+            for (month, day) in Self.monthEdges {
+                guard isSameCivilDate(year, month, day) else { return }
+            }
+        }
+        // 切替えの年は、欠けた 10 日を含む全日を比べる。
+        for month in 1...12 {
+            for day in 1...31 {
+                guard isSameCivilDate(1_582, month, day) else { return }
+            }
+        }
+    }
+
+    func testEverySecondOfADayMatchesTheCalendar() {
+        for second in 0..<86_400 {
+            guard isSameCivilDate(2_024, 2, 29, second / 3_600, second / 60 % 60, second % 60) else { return }
+        }
+        XCTAssertEqual(UTCCivilTime.secondsSince1970(year: 1970, month: 1, day: 1, hour: 0, minute: 0, second: 0), 0)
+        XCTAssertEqual(UTCCivilTime.secondsSince1970(year: 1583, month: 1, day: 1, hour: 0, minute: 0, second: 0), -12_212_553_600)
+        XCTAssertEqual(UTCCivilTime.secondsSince1970(year: 9999, month: 12, day: 31, hour: 23, minute: 59, second: 59), 253_402_300_799)
+        XCTAssertNil(UTCCivilTime.secondsSince1970(year: 2100, month: 2, day: 29, hour: 0, minute: 0, second: 0))
+    }
+
     // MARK: - ISO 9660
 
     func testISOShortDatesMatchTheCalendar() {
@@ -198,6 +240,23 @@ final class CivilTimeDifferentialTests: XCTestCase {
     // MARK: - 比較
 
     // 反復が多いので、XCTest の assertion は違いを見つけたときだけ呼ぶ。
+
+    private func isSameCivilDate(_ year: Int, _ month: Int, _ day: Int, _ hour: Int = 23, _ minute: Int = 59,
+                                 _ second: Int = 58) -> Bool {
+        let components = DateComponents(year: year, month: month, day: day, hour: hour, minute: minute, second: second)
+        var expected = Self.utc.date(from: components)
+        if let date = expected, Self.utc.component(.day, from: date) != day { expected = nil }
+        let actual = UTCCivilTime.date(year: year, month: month, day: day, hour: hour, minute: minute, second: second)
+        guard actual != expected else { return true }
+        XCTFail("\(components): \(Self.text(actual)) != \(Self.text(expected))")
+        return false
+    }
+
+    private static let utc: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        return calendar
+    }()
 
     private func isSameISODate(_ bytes: [UInt8], long: Bool) -> Bool {
         let actual = ISOBytes.date(bytes, long: long), expected = legacyISODate(bytes, long: long)

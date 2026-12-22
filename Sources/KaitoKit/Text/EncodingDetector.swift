@@ -544,36 +544,52 @@ public enum EncodingDetector {
         guard byteLimit > 0, !names.isEmpty else { return [] }
 
         let frequencies = archiveNameFrequencies(names)
-        let sampleCount = min(names.count, maximumAutomaticDetectionSampleNameCount)
-        metrics?.foundationSampleCandidateCount += sampleCount
-
+        let sampled = sampledArchiveNames(in: frequencies, nameCount: names.count, byteLimit: byteLimit)
         var result: [UInt8] = []
         result.reserveCapacity(byteLimit)
+        for (offset, index) in sampled.enumerated() {
+            if offset > 0 { result.append(separator) }
+            result.append(contentsOf: frequencies[index].bytes)
+        }
+        metrics?.foundationSampleCandidateCount += min(names.count, maximumAutomaticDetectionSampleNameCount)
+        metrics?.foundationSampleNameCount += sampled.count
+        metrics?.foundationSampleByteCount += result.count
+        return result
+    }
+
+    /// 書庫の代表として読む名前を `frequencies` の添字で返す。全候補の採点と Foundation の標本が同じ規則を使う。
+    ///
+    /// `nameCount`（count の合計）件の出現を最大 512 の区間に等分し、各区間の中点にある名前を取る。何度も現れる名前は
+    /// その回数だけ同じ添字が続き、添字は減らない。名前の間の区切り 1 byte を含めて `byteLimit` に収まらない名前は飛ばし、
+    /// 後の短い名前は続けて調べる。どの名前も空でないこと（厳密 UTF-8 でない名前だけを渡す）を前提とする。
+    private static func sampledArchiveNames(
+        in frequencies: [ArchiveNameFrequency],
+        nameCount: Int,
+        byteLimit: Int
+    ) -> [Int] {
+        guard !frequencies.isEmpty else { return [] }
+        let sampleCount = min(nameCount, maximumAutomaticDetectionSampleNameCount)
+        var sampled: [Int] = []
+        sampled.reserveCapacity(sampleCount)
         var frequencyIndex = 0
         var cumulativeCount = frequencies[0].count
-        var appendedCount = 0
+        var byteCount = 0
         for sampleIndex in 0..<sampleCount {
-            let lower = scaledPosition(sampleIndex, total: names.count, parts: sampleCount)
-            let upper = scaledPosition(sampleIndex + 1, total: names.count, parts: sampleCount)
+            let lower = scaledPosition(sampleIndex, total: nameCount, parts: sampleCount)
+            let upper = scaledPosition(sampleIndex + 1, total: nameCount, parts: sampleCount)
             let position = lower + (upper - lower) / 2
             while position >= cumulativeCount, frequencyIndex + 1 < frequencies.count {
                 frequencyIndex += 1
                 cumulativeCount += frequencies[frequencyIndex].count
             }
-
-            let name = frequencies[frequencyIndex].bytes
-            let separatorCount = appendedCount == 0 ? 0 : 1
-            guard separatorCount <= byteLimit - result.count,
-                  name.count <= byteLimit - result.count - separatorCount else {
-                continue
-            }
-            if separatorCount == 1 { result.append(separator) }
-            result.append(contentsOf: name)
-            appendedCount += 1
+            let separatorCount = sampled.isEmpty ? 0 : 1
+            let size = frequencies[frequencyIndex].bytes.count
+            guard separatorCount <= byteLimit - byteCount,
+                  size <= byteLimit - byteCount - separatorCount else { continue }
+            byteCount += separatorCount + size
+            sampled.append(frequencyIndex)
         }
-        metrics?.foundationSampleNameCount += appendedCount
-        metrics?.foundationSampleByteCount += result.count
-        return result
+        return sampled
     }
 
     private static func archiveNameFrequencies(
@@ -697,26 +713,10 @@ public enum EncodingDetector {
     ) -> ArchiveNameEncoding? {
         let frequencies = archiveNameFrequencies(names)
         guard !frequencies.isEmpty else { return nil }
-        let sampleCount = min(names.count, maximumAutomaticDetectionSampleNameCount)
         let byteLimit = min(maximumAutomaticDetectionSampleByteCount, max(0, maximumByteCount ?? maximumAutomaticDetectionSampleByteCount))
         var selected: [Int: Int] = [:]
-        var frequencyIndex = 0
-        var cumulativeCount = frequencies[0].count
-        var byteCount = 0
-        for sampleIndex in 0..<sampleCount {
-            let lower = scaledPosition(sampleIndex, total: names.count, parts: sampleCount)
-            let upper = scaledPosition(sampleIndex + 1, total: names.count, parts: sampleCount)
-            let position = lower + (upper - lower) / 2
-            while position >= cumulativeCount, frequencyIndex + 1 < frequencies.count {
-                frequencyIndex += 1
-                cumulativeCount += frequencies[frequencyIndex].count
-            }
-            let separatorCount = byteCount == 0 ? 0 : 1
-            let size = frequencies[frequencyIndex].bytes.count
-            guard separatorCount <= byteLimit - byteCount,
-                  size <= byteLimit - byteCount - separatorCount else { continue }
-            byteCount += separatorCount + size
-            selected[frequencyIndex, default: 0] += 1
+        for index in sampledArchiveNames(in: frequencies, nameCount: names.count, byteLimit: byteLimit) {
+            selected[index, default: 0] += 1
         }
         guard !selected.isEmpty else { return .foundation(.isoLatin1) }
         let candidates = NameEncodingCandidates.all

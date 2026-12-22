@@ -10,7 +10,8 @@
 #include <string.h>
 #include <sys/sysctl.h>
 
-static inline int kk_crc16_has_folding(void) {
+// CPU gate: carry-less multiply (Armv8 PMULL or x86-64 PCLMULQDQ).
+static inline int kk_cpu_has_pmull(void) {
 #if defined(__aarch64__)
     int supported = 0;
     size_t size = sizeof(supported);
@@ -25,6 +26,7 @@ static inline int kk_crc16_has_folding(void) {
     return 0;
 #endif
 }
+static inline int kk_crc16_has_folding(void) { return kk_cpu_has_pmull(); } // Former name.
 
 #if defined(__aarch64__)
 #include <arm_neon.h>

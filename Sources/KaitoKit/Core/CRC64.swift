@@ -25,7 +25,14 @@ struct CRC64: Sendable {
         return tables
     }()
 
-    static let foldingAvailable = kk_crc64_has_folding() != 0
+    /// folding の kernel は arm64 の PMULL だけ。x86_64 は slice-by-8 を使う（CBzip2 の CRC64Folding.h）。
+    static var foldingAvailable: Bool {
+        #if arch(arm64)
+        return CPUFeatures.hasPMULL
+        #else
+        return false
+        #endif
+    }
 
     private var state: UInt64 = ~0
 

@@ -1,5 +1,4 @@
 import Foundation
-private import CBzip2
 
 /// Google Snappy Framing Format（`.sz` / `.tar.sz` / `.cpio.sz`）の streaming decoder。
 /// 参照仕様: Snappy Framing Format (`framing_format.txt`)・Snappy compressed format (`format_description.txt`)。
@@ -156,48 +155,18 @@ final class SnappyFrameDecompressor: Decompressor {
         isFinished = true
     }
 
-    // Castagnoli CRC-32C (0x82F63B78) + Snappy framing mask
-    private static let crc32cTable: [UInt32] = {
-        var table = [UInt32](repeating: 0, count: 256)
-        for i in 0..<256 {
-            var crc = UInt32(i)
-            for _ in 0..<8 {
-                crc = (crc & 1) != 0 ? (crc >> 1) ^ 0x82F6_3B78 : (crc >> 1)
-            }
-            table[i] = crc
-        }
-        return table
-    }()
-
-    #if arch(arm64) || arch(x86_64)
-    private static let hasCRCInstructions = kk_crc32c_supported() != 0
-    private static let hasFolding = kk_crc16_has_folding()
-    #endif
-
+    // テスト専用。読取経路は maskedCRC32C を使う。
     static func crc32c(_ bytes: [UInt8]) -> UInt32 {
-        bytes.withUnsafeBufferPointer { crc32c($0) }
+        bytes.withUnsafeBufferPointer { CRC32C.checksum($0) }
     }
 
-    private static func crc32c(_ bytes: UnsafeBufferPointer<UInt8>) -> UInt32 {
-        #if arch(arm64) || arch(x86_64)
-        if hasCRCInstructions {
-            return kk_crc32c(bytes.baseAddress, bytes.count, hasFolding)
-        }
-        #endif
-        var crc: UInt32 = 0xFFFF_FFFF
-        let table = crc32cTable
-        for byte in bytes {
-            crc = (crc >> 8) ^ table[Int((crc ^ UInt32(byte)) & 0xFF)]
-        }
-        return ~crc
-    }
-
+    // CRC-32C (Castagnoli) + Snappy framing mask
     static func maskedCRC32C(_ bytes: [UInt8]) -> UInt32 {
         bytes.withUnsafeBufferPointer { maskedCRC32C($0) }
     }
 
     private static func maskedCRC32C(_ bytes: UnsafeBufferPointer<UInt8>) -> UInt32 {
-        let crc = crc32c(bytes)
+        let crc = CRC32C.checksum(bytes)
         return ((crc >> 15) | (crc << 17)) &+ 0xA282_EAD8
     }
 }

@@ -34,8 +34,8 @@ struct CRC16: Sendable {
         return tables
     }()
 
-    // Cached once; an unavailable/failed feature query conservatively falls back.
-    static let foldingAvailable = kk_crc16_has_folding() != 0
+    // CPUFeatures caches the query; an unavailable/failed one conservatively falls back.
+    static var foldingAvailable: Bool { CPUFeatures.hasPMULL }
 
     mutating func update(_ buffer: UnsafeRawBufferPointer) {
         state = Self.update(buffer, initial: state, folding: Self.foldingAvailable)

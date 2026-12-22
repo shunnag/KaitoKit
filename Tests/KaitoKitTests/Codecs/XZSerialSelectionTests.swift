@@ -365,6 +365,54 @@ final class XZSerialSelectionTests: XCTestCase {
         return archive
     }
 
+    /// 公開 API は pbzx を open の中で最後まで展開するので、壊れた入力は open のエラーになり、途中までの byte 列は見えない。
+    /// decoder を直接読み、エラーまでに返す byte 列も両経路と worker 数で変わらないことを確かめる。
+    func testDamagedPbzxDecodersReturnTheSamePrefixOnBothPaths() throws {
+        let size = Self.body.count, rawSize = 70_001
+        let single = try xz(Self.body, ["-6"]), blocks = try xz(Self.body, ["-1", "--block-size=300000"])
+        var cases: [(name: String, bytes: Data)] = []
+        for (name, packed) in [("single", single), ("blocks", blocks)] {
+            for mutant in try payloadMutations(packed) {
+                cases.append(("\(name) \(mutant.name)", pbzx(mutant.bytes, unpacked: size)))
+            }
+            for unpacked in [size - 100_000, size - 1, size + 1] {
+                cases.append(("\(name) unpacked=\(unpacked)", pbzx(packed, unpacked: unpacked)))
+            }
+            let whole = pbzx(packed, unpacked: size)
+            for amount in [1, 20, 60, whole.count / 2] {
+                cases.append(("\(name) truncate-\(amount)", Data(whole.dropLast(amount))))
+            }
+        }
+        let widths = [4_099, 65_536, 1 << 20, 300_000]
+        var insideXZ = 0
+        for (index, item) in cases.enumerated() {
+            var results: [Outcome] = []
+            for workers in [1, 3] {
+                for allowsNative in [false, true] {
+                    var outcome = Outcome(), buffer = [UInt8](repeating: 0, count: widths[index % widths.count])
+                    do {
+                        let decoder = try XZDecompressor.$testingSerialSelection.withValue(Probe().testing(allowsNative: allowsNative)) {
+                            try PbzxDecompressor.parallel(source: DataByteSource(item.bytes), limits: ReadLimits(), workers: workers)
+                        }
+                        while !decoder.isFinished {
+                            let count = try buffer.withUnsafeMutableBytes { try decoder.read(into: $0) }
+                            outcome.bytes.append(contentsOf: buffer.prefix(count))
+                        }
+                    } catch { outcome.error = String(reflecting: error) }
+                    results.append(outcome)
+                }
+            }
+            XCTAssertNotNil(results[0].error, item.name)
+            for result in results.dropFirst() {
+                XCTAssertEqual(result.error, results[0].error, item.name)
+                XCTAssertEqual(result.bytes, results[0].bytes, item.name)
+            }
+            if results[0].bytes.count > rawSize { insideXZ += 1 }
+        }
+        // XZ の chunk の途中で失敗する入力が含まれ、空の byte 列どうしの比較で終わっていない。
+        XCTAssertGreaterThan(insideXZ, cases.count / 3)
+    }
+
     func testPbzxMatchesCompressionAtEveryThreadCount() throws {
         let size = Self.body.count
         let tally = try compareContainer(threads: [1, 3, nil], wrap: { pbzx($0, unpacked: size) }, expected: {

@@ -58,6 +58,13 @@ public final class ArchiveReader {
     /// The password used for subsequent encrypted-entry operations.
     public var password: String?
 
+    /// 生 record の範囲を公開できる source。連結した source では、巻の配置を持つ native ZIP の分割だけを認める。
+    private var supportsRawRecordRanges: Bool { zipDiskLayout != nil || !(source is ConcatenatedByteSource) }
+
+    private var isUnjoinedSingleSource: Bool {
+        FormatReaderFactory.isUnjoinedSingleSource(source, volumeSet: assembledVolumeSet)
+    }
+
     private init(input: OpenedArchiveInput, options: ReaderOptions, openingOptions: ReaderOptions? = nil,
                  originalOutputLimit: UInt64? = nil) throws {
         self.openingOptions = openingOptions ?? options
@@ -230,7 +237,7 @@ public final class ArchiveReader {
     /// this call until the copy completes.
     public func rawRecord(of entry: ArchiveEntry) throws -> RawEntryRecord? {
         try validate(entry)
-        guard !entry.isIncomplete, zipDiskLayout != nil || !(source is ConcatenatedByteSource) else { return nil }
+        guard !entry.isIncomplete, supportsRawRecordRanges else { return nil }
         return try reader.rawRecord(for: entry, limits: options.limits)
     }
 
@@ -241,8 +248,7 @@ public final class ArchiveReader {
         guard entries.indices.contains(index) else {
             throw KaitoError.notFound("archive entry index \(index)")
         }
-        guard !entries[index].isIncomplete,
-              zipDiskLayout != nil || !(source is ConcatenatedByteSource) else { return nil }
+        guard !entries[index].isIncomplete, supportsRawRecordRanges else { return nil }
         return try reader.zipRawRecordLayout(at: index, limits: options.limits)
     }
 
@@ -251,8 +257,7 @@ public final class ArchiveReader {
     @_spi(LHARawLayout)
     public func lhaRawLayout() throws -> LHAArchiveLayout? {
         guard let lha = reader as? LHAReader,
-              !options.recoverDamagedArchives,
-              volumeSet == nil, !(source is ConcatenatedByteSource) else { return nil }
+              !options.recoverDamagedArchives, isUnjoinedSingleSource else { return nil }
         return try lha.rawLayout()
     }
 
@@ -277,7 +282,7 @@ public final class ArchiveReader {
             throw KaitoError.notFound("archive entry index \(index)")
         }
         let entry = entries[index]
-        guard !entry.isIncomplete, zipDiskLayout != nil || !(source is ConcatenatedByteSource) else {
+        guard !entry.isIncomplete, supportsRawRecordRanges else {
             throw KaitoError.unsupportedMethod("ZIP stored payload")
         }
         if !storedOnly, entry.uncompressedSize == nil {
@@ -413,8 +418,7 @@ public final class ArchiveReader {
     /// 保持済みの生値だけを返す。source の読取りや password の要求は行わない。
     @_spi(SevenZipEditLayout)
     public func sevenZipEditingSnapshot() -> SevenZipEditingSnapshot? {
-        guard options.recordsSevenZipEditLayout, format == .sevenZip,
-              volumeSet == nil, !(source is ConcatenatedByteSource) else { return nil }
+        guard options.recordsSevenZipEditLayout, format == .sevenZip, isUnjoinedSingleSource else { return nil }
         return (reader as? SevenZipReader)?.editingSnapshot()
     }
 

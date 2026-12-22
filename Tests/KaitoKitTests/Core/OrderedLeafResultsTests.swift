@@ -1,0 +1,190 @@
+import Foundation
+import Synchronization
+@testable import KaitoKit
+import XCTest
+
+/// 三つの並列 decoder（独立 unit・XZ・bzip2）が共有する、葉の結果の受渡しの試験。
+final class OrderedLeafResultsTests: XCTestCase {
+    // MARK: - decoder から見える動き
+
+    /// 後の単位が先に終わっても、返す byte 列・失敗までの部分出力・誤りは直列と同じになる。
+    func testIndependentUnitsKeepOrderAndFailurePositionForEveryWorkerCount() async throws {
+        let payloads = (0..<9).map { Data(repeating: UInt8($0 + 1), count: 1_000 + $0) }
+        let damaged = 6, partial = Data("partial".utf8)
+        let expected = payloads[..<damaged].reduce(Data(), +) + partial
+        let callers = 2 * ProcessInfo.processInfo.activeProcessorCount
+        for workers in [2, max(2, ReaderOptions.automaticDecodeThreads()), callers] {
+            let outcomes = try await withThrowingTaskGroup(of: UnitOutcome.self) { group in
+                for _ in 0..<callers {
+                    group.addTask {
+                        try Self.decodeUnits(payloads, damaged: damaged, partial: partial, workers: workers)
+                    }
+                }
+                return try await group.reduce(into: [UnitOutcome]()) { $0.append($1) }
+            }
+            XCTAssertEqual(outcomes.count, callers)
+            for outcome in outcomes {
+                XCTAssertEqual(outcome.bytes, expected, "workers \(workers)")
+                XCTAssertEqual(outcome.error, String(describing: KaitoError.malformed("damaged unit")))
+                Self.wait { outcome.diagnostics.liveWorkers == 0 && outcome.diagnostics.heldBytes == 0 }
+                XCTAssertEqual(outcome.diagnostics.liveWorkers, 0)
+                XCTAssertEqual(outcome.diagnostics.heldBytes, 0)
+                XCTAssertLessThanOrEqual(outcome.diagnostics.peakWorkers, workers)
+                XCTAssertLessThanOrEqual(outcome.diagnostics.peakHeldBytes, (workers + 1) * outcome.largestUnit)
+            }
+        }
+    }
+
+    /// 復号中の葉がある XZ decoder を手放しても、予算はその葉が終わるまで戻らない。
+    func testAbandonedXZDecoderKeepsItsBudgetWhileALeafRuns() throws {
+        let body = ParallelXZTestSupport.random(300_001)
+        let packed = try CompressedTarFramingTestSupport.xz(body, chunkSize: ParallelXZTestSupport.blockSize).data
+        let second = try XCTUnwrap(ParallelXZTestSupport.layout(packed).streams.first?.blocks[1])
+        let source = GatedSource(packed, from: second.compressedRange.lowerBound)
+        defer { source.open() }
+        let budget = ParallelDecodeMemoryBudget(capacity: 64 << 20)
+        try ParallelDecodeMemoryBudget.$active.withValue(budget) {
+            let diagnostics = ParallelXZDecompressor.Diagnostics()
+            var decoder: ParallelXZDecompressor? = try ParallelXZDecompressor(
+                source: source, limits: ReadLimits(), workers: 2,
+                targetJobOutput: ParallelXZTestSupport.blockSize, diagnostics: diagnostics)
+            XCTAssertFalse(diagnostics.fellBackToSerial)
+            let available = budget.availableBytes
+            XCTAssertLessThan(available, budget.capacity)
+            source.close()
+            var byte = [UInt8](repeating: 0, count: 1)
+            XCTAssertEqual(try byte.withUnsafeMutableBytes { try decoder!.read(into: $0) }, 1)
+            XCTAssertEqual(byte[0], body[0])
+            XCTAssertEqual(source.entered.wait(timeout: .now() + 5), .success)
+            decoder = nil
+            XCTAssertEqual(budget.availableBytes, available, "a running leaf still owns the decoder's grant")
+            source.open()
+            Self.wait { budget.availableBytes == budget.capacity && diagnostics.liveWorkers == 0 }
+            XCTAssertEqual(budget.availableBytes, budget.capacity)
+            XCTAssertEqual(diagnostics.liveWorkers, 0)
+        }
+    }
+
+    /// 投入した後の取消しは、どの decoder でも直列への切替ではなく取消しとして届く。
+    func testCancellationAfterSubmissionIsReportedByEveryDecoder() async throws {
+        let body = ParallelXZTestSupport.random(600_003)
+        let xz = try CompressedTarFramingTestSupport.xz(body, chunkSize: ParallelXZTestSupport.blockSize).data
+        let bzip2 = try CompressedTarFramingTestSupport.bzip2(body, level: 1, chunkSize: body.count).data
+        let units = ParallelIndependentDecompressor.Diagnostics()
+        let xzDiagnostics = ParallelXZDecompressor.Diagnostics()
+        let bzip2Diagnostics = ParallelBzip2Decompressor.Diagnostics()
+        let makers: [@Sendable () throws -> any Decompressor] = [
+            { try Self.unitDecoder((0..<4).map { Data([UInt8($0)]) }, workers: 2, diagnostics: units) },
+            { try ParallelXZDecompressor(source: DataByteSource(xz), limits: ReadLimits(), workers: 2,
+                                         targetJobOutput: ParallelXZTestSupport.blockSize, diagnostics: xzDiagnostics) },
+            { try ParallelBzip2Decompressor(source: DataByteSource(bzip2), workers: 2, diagnostics: bzip2Diagnostics) },
+        ]
+        for make in makers {
+            // worker 数の二つ目を投入した時点で取り消す。続く結果待ちが取消しを報告する。
+            let submissions = Mutex(0)
+            let failure = await Task.detached {
+                LeafDecodePool.$testingSubmission.withValue({
+                    let count = submissions.withLock { $0 += 1; return $0 }
+                    if count == 2 { withUnsafeCurrentTask { $0?.cancel() } }
+                }) { Self.firstReadFailure(make) }
+            }.value
+            XCTAssertEqual(submissions.withLock { $0 }, 2)
+            XCTAssertTrue(failure is CancellationError, "\(String(describing: failure))")
+        }
+        XCTAssertFalse(xzDiagnostics.fellBackToSerial)
+        XCTAssertEqual(bzip2Diagnostics.fallbackCount, 0)
+        Self.wait {
+            units.liveWorkers == 0 && units.heldBytes == 0 && xzDiagnostics.liveWorkers == 0 && bzip2Diagnostics.liveWorkers == 0
+        }
+        XCTAssertEqual(units.liveWorkers, 0)
+        XCTAssertEqual(units.heldBytes, 0)
+        XCTAssertEqual(xzDiagnostics.liveWorkers, 0)
+        XCTAssertEqual(bzip2Diagnostics.liveWorkers, 0)
+    }
+
+    // MARK: - support
+
+    private struct UnitOutcome: Sendable {
+        let bytes: Data
+        let error: String?
+        let largestUnit: Int
+        let diagnostics: ParallelIndependentDecompressor.Diagnostics
+    }
+
+    private static func decodeUnits(_ payloads: [Data], damaged: Int, partial: Data, workers: Int) throws -> UnitOutcome {
+        let units = try payloads.enumerated().map { index, payload in
+            try ParallelIndependentDecompressor.Unit(outputSize: UInt64(payload.count), scratchBytes: 0) {
+                // 偶数番の葉を遅らせ、隣の後続を先に終わらせる。
+                if index.isMultiple(of: 2) { Thread.sleep(forTimeInterval: 0.002) }
+                if index == damaged { return DamagedDecompressor(partial) }
+                return try CopyDecompressor(source: DataByteSource(payload), offset: 0, compressedSize: UInt64(payload.count))
+            }
+        }
+        let diagnostics = ParallelIndependentDecompressor.Diagnostics()
+        let decoder = try XCTUnwrap(ParallelIndependentDecompressor(
+            units: units, limits: ReadLimits(), workers: workers, diagnostics: diagnostics))
+        let outcome = TarEditTestSupport.decodeOutcome(decoder)
+        return UnitOutcome(bytes: outcome.bytes, error: outcome.error,
+                           largestUnit: units.map(\.heldBytes).max()!, diagnostics: diagnostics)
+    }
+
+    private static func unitDecoder(_ payloads: [Data], workers: Int,
+                                    diagnostics: ParallelIndependentDecompressor.Diagnostics) throws -> any Decompressor {
+        let units = try payloads.map { payload in
+            try ParallelIndependentDecompressor.Unit(outputSize: UInt64(payload.count), scratchBytes: 0) {
+                try CopyDecompressor(source: DataByteSource(payload), offset: 0, compressedSize: UInt64(payload.count))
+            }
+        }
+        return try XCTUnwrap(ParallelIndependentDecompressor(
+            units: units, limits: ReadLimits(), workers: workers, diagnostics: diagnostics))
+    }
+
+    private static func firstReadFailure(_ make: () throws -> any Decompressor) -> (any Error)? {
+        do {
+            let decoder = try make()
+            var buffer = [UInt8](repeating: 0, count: 1)
+            _ = try buffer.withUnsafeMutableBytes { try decoder.read(into: $0) }
+            return nil
+        } catch { return error }
+    }
+
+    private static func wait(until condition: () -> Bool) {
+        let deadline = Date(timeIntervalSinceNow: 5)
+        while !condition(), Date() < deadline { Thread.sleep(forTimeInterval: 0.001) }
+    }
+
+    /// 部分出力の後で失敗する単位。
+    private final class DamagedDecompressor: Decompressor {
+        private let partial: Data
+        private var served = false
+        init(_ partial: Data) { self.partial = partial }
+        var isFinished: Bool { false }
+        func read(into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
+            guard !served else { throw KaitoError.malformed("damaged unit") }
+            served = true
+            return partial.copyBytes(to: buffer)
+        }
+    }
+
+    /// 閉じている間、`offset` 以後から始まる読み取りを止める。
+    private final class GatedSource: ByteSource, @unchecked Sendable {
+        let entered = DispatchSemaphore(value: 0)
+        private let source: DataByteSource
+        private let offset: UInt64
+        private let condition = NSCondition()
+        private var closed = false
+        init(_ bytes: Data, from offset: UInt64) { source = DataByteSource(bytes); self.offset = offset }
+        var length: UInt64 { source.length }
+        func close() { condition.withLock { closed = true } }
+        func open() { condition.lock(); closed = false; condition.broadcast(); condition.unlock() }
+        func read(into buffer: UnsafeMutableRawBufferPointer, at offset: UInt64) throws -> Int {
+            if offset >= self.offset {
+                condition.lock()
+                if closed { entered.signal() }
+                while closed { condition.wait() }
+                condition.unlock()
+            }
+            return try source.read(into: buffer, at: offset)
+        }
+    }
+}

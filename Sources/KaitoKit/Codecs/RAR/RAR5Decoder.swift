@@ -51,23 +51,6 @@ final class RAR5Decoder: Decompressor {
             + lowDistanceSymbolCount + repeatLengthSymbolCount
     }
 
-    private static let lengthBase: [Int] = [
-        0, 1, 2, 3, 4, 5, 6, 7,
-        8, 10, 12, 14, 16, 20, 24, 28,
-        32, 40, 48, 56, 64, 80, 96, 112,
-        128, 160, 192, 224, 256, 320, 384, 448,
-        512, 640, 768, 896, 1_024, 1_280, 1_536, 1_792,
-        2_048, 2_560, 3_072, 3_584,
-    ]
-    private static let lengthBits: [Int] = [
-        0, 0, 0, 0, 0, 0, 0, 0,
-        1, 1, 1, 1, 2, 2, 2, 2,
-        3, 3, 3, 3, 4, 4, 4, 4,
-        5, 5, 5, 5, 6, 6, 6, 6,
-        7, 7, 7, 7, 8, 8, 8, 8,
-        9, 9, 9, 9,
-    ]
-
     private struct ScheduledFilter {
         let start: UInt64
         let length: Int
@@ -1670,7 +1653,7 @@ final class RAR5Decoder: Decompressor {
         )
     }
 
-    /// Length slot decoding by arithmetic instead of the two static tables:
+    /// Length slot decoding by arithmetic instead of base and extra-bit tables:
     /// slots 0-7 are literal lengths, later slots carry (slot / 4 - 1) extra
     /// bits above a base of (4 + slot % 4) << extra.
     @inline(__always)

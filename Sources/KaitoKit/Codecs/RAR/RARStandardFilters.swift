@@ -71,36 +71,6 @@ enum RARStandardFilters {
         return result
     }
 
-    static func apply(
-        _ filter: RARStandardFilterKind,
-        to bytes: inout [UInt8],
-        fileOffset: UInt64 = 0,
-        channels: Int = 1,
-        width: Int = 0,
-        positionR: Int = 0,
-        addressMode: RARFilterAddressMode = .rar5
-    ) throws {
-        switch filter {
-        case .delta:
-            try delta(&bytes, channels: channels)
-        case .e8, .e8e9:
-            try e8(
-                &bytes,
-                fileOffset: fileOffset,
-                includeE9: filter == .e8e9,
-                addressMode: addressMode
-            )
-        case .arm:
-            try arm(&bytes, fileOffset: fileOffset)
-        case .itanium:
-            try itanium(&bytes, fileOffset: fileOffset)
-        case .rgb:
-            try rgb(&bytes, width: width, positionR: positionR)
-        case .audio:
-            try audio(&bytes, channels: channels)
-        }
-    }
-
     /// Decodes channel-major deltas to interleaved samples.
     static func delta(_ bytes: inout [UInt8], channels: Int) throws {
         var decoded = [UInt8](repeating: 0, count: bytes.count)

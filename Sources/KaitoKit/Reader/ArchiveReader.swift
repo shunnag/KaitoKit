@@ -23,6 +23,8 @@ public final class ArchiveReader {
     private var extractionRootKey: String?
     private let extractionDirectories = ExtractionDirectoryCache()
     private var extractedFiles: [Int: ExtractedFileIdentity] = [:]
+    // extractedFiles の値の集合。inode だけから信用できるかを、entry の数によらない時間で決める。
+    private var extractedIdentities = ExtractedFileIdentitySet()
 
     /// The detected archive format.
     public let format: ArchiveFormat
@@ -55,6 +57,13 @@ public final class ArchiveReader {
 
     /// The password used for subsequent encrypted-entry operations.
     public var password: String?
+
+    /// 生 record の範囲を公開できる source。連結した source では、巻の配置を持つ native ZIP の分割だけを認める。
+    private var supportsRawRecordRanges: Bool { zipDiskLayout != nil || !(source is ConcatenatedByteSource) }
+
+    private var isUnjoinedSingleSource: Bool {
+        FormatReaderFactory.isUnjoinedSingleSource(source, volumeSet: assembledVolumeSet)
+    }
 
     private init(input: OpenedArchiveInput, options: ReaderOptions, openingOptions: ReaderOptions? = nil,
                  originalOutputLimit: UInt64? = nil) throws {
@@ -228,7 +237,7 @@ public final class ArchiveReader {
     /// this call until the copy completes.
     public func rawRecord(of entry: ArchiveEntry) throws -> RawEntryRecord? {
         try validate(entry)
-        guard !entry.isIncomplete, zipDiskLayout != nil || !(source is ConcatenatedByteSource) else { return nil }
+        guard !entry.isIncomplete, supportsRawRecordRanges else { return nil }
         return try reader.rawRecord(for: entry, limits: options.limits)
     }
 
@@ -239,8 +248,7 @@ public final class ArchiveReader {
         guard entries.indices.contains(index) else {
             throw KaitoError.notFound("archive entry index \(index)")
         }
-        guard !entries[index].isIncomplete,
-              zipDiskLayout != nil || !(source is ConcatenatedByteSource) else { return nil }
+        guard !entries[index].isIncomplete, supportsRawRecordRanges else { return nil }
         return try reader.zipRawRecordLayout(at: index, limits: options.limits)
     }
 
@@ -249,8 +257,7 @@ public final class ArchiveReader {
     @_spi(LHARawLayout)
     public func lhaRawLayout() throws -> LHAArchiveLayout? {
         guard let lha = reader as? LHAReader,
-              !options.recoverDamagedArchives,
-              volumeSet == nil, !(source is ConcatenatedByteSource) else { return nil }
+              !options.recoverDamagedArchives, isUnjoinedSingleSource else { return nil }
         return try lha.rawLayout()
     }
 
@@ -275,7 +282,7 @@ public final class ArchiveReader {
             throw KaitoError.notFound("archive entry index \(index)")
         }
         let entry = entries[index]
-        guard !entry.isIncomplete, zipDiskLayout != nil || !(source is ConcatenatedByteSource) else {
+        guard !entry.isIncomplete, supportsRawRecordRanges else {
             throw KaitoError.unsupportedMethod("ZIP stored payload")
         }
         if !storedOnly, entry.uncompressedSize == nil {
@@ -304,22 +311,30 @@ public final class ArchiveReader {
         options extractionOptions: ExtractionOptions = ExtractionOptions()
     ) throws -> URL {
         try validate(entry)
-        let rootKey = Self.stableExtractionRootKey(directory)
+        let root = directory.standardizedFileURL
+        let rootKey = Self.stableExtractionRootKey(root)
         if extractionRootKey != rootKey {
             extractionRootKey = rootKey
             extractionDirectories.reset()
             extractedFiles.removeAll(keepingCapacity: false)
+            extractedIdentities = ExtractedFileIdentitySet()
         }
         let result = try Extractor.extract(
             entry,
             from: self,
             to: directory,
+            standardizedRoot: root,
             options: extractionOptions,
             directoryCache: extractionDirectories,
-            trustedTargets: extractedFiles
+            trustedTargets: extractedFiles,
+            trustedIdentities: extractedIdentities
         )
         if let identity = result.fileIdentity {
-            extractedFiles[entry.index] = identity
+            // 上書きで置き換えた inode は、他の entry が持たなければ信用しない。
+            if let replaced = extractedFiles.updateValue(identity, forKey: entry.index) {
+                extractedIdentities.remove(replaced)
+            }
+            extractedIdentities.insert(identity)
         }
         return result.url
     }
@@ -405,8 +420,7 @@ public final class ArchiveReader {
     /// 保持済みの生値だけを返す。source の読取りや password の要求は行わない。
     @_spi(SevenZipEditLayout)
     public func sevenZipEditingSnapshot() -> SevenZipEditingSnapshot? {
-        guard options.recordsSevenZipEditLayout, format == .sevenZip,
-              volumeSet == nil, !(source is ConcatenatedByteSource) else { return nil }
+        guard options.recordsSevenZipEditLayout, format == .sevenZip, isUnjoinedSingleSource else { return nil }
         return (reader as? SevenZipReader)?.editingSnapshot()
     }
 
@@ -490,16 +504,16 @@ public final class ArchiveReader {
     /// Resolves the nearest existing ancestor before adding any missing path
     /// suffix. This gives an uncreated `/private/tmp` path and its later
     /// `/tmp` spelling the same key without creating the extraction root before
-    /// the entry stream has been validated.
-    private static func stableExtractionRootKey(_ directory: URL) -> String {
+    /// the entry stream has been validated. `root` must already be standardized.
+    static func stableExtractionRootKey(_ root: URL) -> String {
         let manager = FileManager.default
-        var ancestor = directory.standardizedFileURL
+        var ancestor = root
         var missingComponents: [String] = []
 
         while !manager.fileExists(atPath: ancestor.path) {
             let parent = ancestor.deletingLastPathComponent()
             guard parent.path != ancestor.path else {
-                return directory.standardizedFileURL.path
+                return root.path
             }
             let component = ancestor.lastPathComponent
             if !component.isEmpty { missingComponents.append(component) }

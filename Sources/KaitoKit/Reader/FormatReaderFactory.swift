@@ -45,6 +45,12 @@ enum FormatReaderFactory {
         return DetectedFormat(format: format, stuffItInput: stuffItInput)
     }
 
+    /// 編集用の配置を公開できる、巻を連結していない source。StuffIt の分割と `.cue` の image は
+    /// ConcatenatedByteSource でも巻集合でもないので単独として扱う。
+    static func isUnjoinedSingleSource(_ source: any ByteSource, volumeSet: ArchiveVolumeSet?) -> Bool {
+        volumeSet == nil && !(source is ConcatenatedByteSource)
+    }
+
     /// 検出した形式の reader を開く。tar は編集用の配置を記録し、
     /// 単一 stream は ``openCompressedContainer`` で内側の tar / cpio まで開く。
     private static func openFormatReader(
@@ -53,7 +59,7 @@ enum FormatReaderFactory {
         zipDiskLayout: ZipDiskLayout?, volumeSet: ArchiveVolumeSet?, options: ReaderOptions
     ) throws -> OpenedFormatReader {
         let stuffItInput = detected.stuffItInput
-        let recordsTarLayout = options.recordsTarEditLayout && volumeSet == nil && !(source is ConcatenatedByteSource)
+        let recordsTarLayout = options.recordsTarEditLayout && isUnjoinedSingleSource(source, volumeSet: volumeSet)
         var tarOptions = options
         tarOptions.recordsTarEditLayout = recordsTarLayout
         let reader: any FormatReader
@@ -79,7 +85,7 @@ enum FormatReaderFactory {
             )
             var sevenZipOptions = options
             sevenZipOptions.recordsSevenZipEditLayout = options.recordsSevenZipEditLayout
-                && volumeSet == nil && !(source is ConcatenatedByteSource)
+                && isUnjoinedSingleSource(source, volumeSet: volumeSet)
             let sevenZip = try SevenZipReader(
                 source: sevenZipSource,
                 options: sevenZipOptions,

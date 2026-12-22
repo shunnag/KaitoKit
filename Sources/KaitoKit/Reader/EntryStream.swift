@@ -270,21 +270,23 @@ public final class EntryStream {
         return result
     }
 
+    /// 宣言長や上限まで読んだ後に 1 byte だけ読み、復号器がまだ出力を持つかを返す。ありえない byte 数は malformed。
+    /// 誤りの優先順位は byte 数、余分な出力、終端の欠落の順なので、呼出側は自分の誤りを投げた後に `isFinished` を調べる。
+    private func probeOneByte() throws -> Bool {
+        var byte: UInt8 = 0
+        let count = try withUnsafeMutableBytes(of: &byte) { try decompressor.read(into: $0) }
+        guard count >= 0, count <= 1 else {
+            throw KaitoError.malformed("decompressor returned an invalid byte count")
+        }
+        return count != 0
+    }
+
     private func verifyUnknownLengthAtLimit() throws {
         guard !decompressor.isFinished else {
             try verifyCompletion()
             return
         }
-        var byte: UInt8 = 0
-        let additional = try withUnsafeMutableBytes(of: &byte) { storage in
-            try decompressor.read(into: storage)
-        }
-        guard additional >= 0, additional <= 1 else {
-            throw KaitoError.malformed("decompressor returned an invalid byte count")
-        }
-        if additional != 0 {
-            throw KaitoError.limitExceeded("entry size")
-        }
+        if try probeOneByte() { throw KaitoError.limitExceeded("entry size") }
         guard decompressor.isFinished else { throw KaitoError.truncated }
         try verifyCompletion()
     }
@@ -294,17 +296,8 @@ public final class EntryStream {
             try verifyCompletion()
             return
         }
-        var byte: UInt8 = 0
-        let additional = try withUnsafeMutableBytes(of: &byte) { storage in
-            try decompressor.read(into: storage)
-        }
-        guard additional >= 0, additional <= 1 else {
-            throw KaitoError.malformed("decompressor returned an invalid byte count")
-        }
-        if additional != 0 {
-            if let producedSizeLimitObserver {
-                try producedSizeLimitObserver()
-            }
+        if try probeOneByte() {
+            try producedSizeLimitObserver?()
             throw KaitoError.limitExceeded("total uncompressed size")
         }
         guard decompressor.isFinished else { throw KaitoError.truncated }
@@ -315,19 +308,8 @@ public final class EntryStream {
         guard !completionWasVerified else { return }
 
         if !decompressor.isFinished {
-            var byte: UInt8 = 0
-            let additional = try withUnsafeMutableBytes(of: &byte) { storage in
-                try decompressor.read(into: storage)
-            }
-            guard additional >= 0, additional <= 1 else {
-                throw KaitoError.malformed("decompressor returned an invalid byte count")
-            }
-            guard additional == 0 else {
-                throw KaitoError.malformed("entry output exceeds its declared size")
-            }
-            guard decompressor.isFinished else {
-                throw KaitoError.truncated
-            }
+            if try probeOneByte() { throw KaitoError.malformed("entry output exceeds its declared size") }
+            guard decompressor.isFinished else { throw KaitoError.truncated }
         }
 
         try completionCheck?()

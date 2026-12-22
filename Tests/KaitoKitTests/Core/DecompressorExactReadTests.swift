@@ -2,7 +2,7 @@ import Foundation
 @testable import KaitoKit
 import XCTest
 
-/// decoder の出力を宣言長で打ち切る側の終端検査。7z の filter（BCJ・Swap・Delta・BCJ2）が入力に対して行う。
+/// decoder の出力を宣言長で打ち切る側の読み方と終端検査。7z の filter（BCJ・Swap・Delta・BCJ2）が入力に対して行う。
 final class DecompressorExactReadTests: XCTestCase {
     // MARK: - 7z filter の終端検査
 
@@ -54,6 +54,67 @@ final class DecompressorExactReadTests: XCTestCase {
         }
     }
 
+    // MARK: - readExactly
+
+    func testReadExactlyJoinsShortReads() throws {
+        for maximumRead in [1, 3, 10, 64] {
+            let decoder = ScriptedDecompressor(Self.payload, end: .finished, maximumRead: maximumRead)
+            XCTAssertEqual(try Self.readExactly(Self.payload.count, from: decoder), Self.payload)
+            XCTAssertTrue(decoder.isFinished)
+        }
+        // 要求した分だけを読み、残りは decoder に置く。空の buffer では読まない。
+        let decoder = ScriptedDecompressor(Self.payload, end: .finished)
+        XCTAssertEqual(try Self.readExactly(4, from: decoder), Array("exac".utf8))
+        XCTAssertEqual(try Self.readExactly(0, from: decoder), [])
+        XCTAssertEqual(try Self.readExactly(6, from: decoder), Array("t read".utf8))
+        XCTAssertEqual(decoder.probeSizes, [])
+    }
+
+    func testReadExactlyReportsAShortStreamAsTruncated() {
+        for end in [ScriptedDecompressor.End.finished, .finishesOnRead, .stalled] {
+            let decoder = ScriptedDecompressor(Self.payload, end: end, maximumRead: 3)
+            XCTAssertEqual(Self.failure { try Self.readExactly(Self.payload.count + 1, from: decoder) }, .truncated, "\(end)")
+        }
+        // 渡した範囲より多い byte 数を返す decoder も受け付けない。
+        XCTAssertEqual(Self.failure { try Self.readExactly(4, from: OverreportingDecompressor()) }, .truncated)
+        let failing = ScriptedDecompressor(Self.payload, end: .failing(.checksumMismatch(entry: 7)))
+        XCTAssertEqual(Self.failure { try Self.readExactly(Self.payload.count + 1, from: failing) }, .checksumMismatch(entry: 7))
+    }
+
+    // MARK: - requireEnd
+
+    func testRequireEndThrowsTheCallersErrorOnlyForUnfinishedOutput() throws {
+        let callers = KaitoError.malformed("caller")
+        for (end, expected, probes) in [
+            (ScriptedDecompressor.End.finished, nil, []),
+            (.finishesOnRead, nil, [1]),
+            (.extraByte, callers, [1]),
+            (.extraByteAndFinished, callers, [1]),
+            (.stalled, callers, [1]),
+            (.failing(.io(5)), .io(5), [1]),
+        ] as [(ScriptedDecompressor.End, KaitoError?, [Int])] {
+            let decoder = ScriptedDecompressor(Self.payload, end: end)
+            XCTAssertEqual(try Self.readExactly(Self.payload.count, from: decoder), Self.payload)
+            var evaluated = 0
+            func error() -> KaitoError { evaluated += 1; return callers }
+            XCTAssertEqual(Self.failure { try decoder.requireEnd(orThrow: error()) }, expected, "\(end)")
+            XCTAssertEqual(decoder.probeSizes, probes, "\(end)")
+            // 呼出側の error は、投げるときだけ組み立てる。
+            XCTAssertEqual(evaluated, expected == callers ? 1 : 0, "\(end)")
+        }
+    }
+
+    /// 足りない出力は終端検査より先に `.truncated` になる。
+    func testShortOutputIsReportedBeforeTheEndCheck() {
+        for end in [ScriptedDecompressor.End.finished, .finishesOnRead, .stalled] {
+            let decoder = ScriptedDecompressor(Self.payload, end: end)
+            XCTAssertEqual(Self.failure {
+                _ = try Self.readExactly(Self.payload.count + 1, from: decoder)
+                try decoder.requireEnd(orThrow: .malformed("caller"))
+            }, .truncated, "\(end)")
+        }
+    }
+
     // MARK: - 補助
 
     /// branch 命令を含まないので、BCJ と BCJ2 は素通しにする。
@@ -87,6 +148,12 @@ final class DecompressorExactReadTests: XCTestCase {
         Array(try drain(decoder, bufferSize: 64))
     }
 
+    private static func readExactly(_ count: Int, from decoder: any Decompressor) throws -> [UInt8] {
+        var buffer = [UInt8](repeating: 0, count: count)
+        try buffer.withUnsafeMutableBytes { try decoder.readExactly(into: $0) }
+        return buffer
+    }
+
     private static func failure<T>(_ body: () throws -> T) -> KaitoError? {
         do {
             _ = try body()
@@ -97,7 +164,13 @@ final class DecompressorExactReadTests: XCTestCase {
     }
 }
 
-/// 決めた byte 列を一度に返し、その後の読み出しへの応答を `End` で選ぶ decoder。
+/// 渡された範囲より 1 byte 多く書いたと報告する decoder。範囲外には書かない。
+private final class OverreportingDecompressor: Decompressor {
+    let isFinished = false
+    func read(into buffer: UnsafeMutableRawBufferPointer) throws -> Int { buffer.count + 1 }
+}
+
+/// 決めた byte 列を `maximumRead` byte ずつ返し、その後の読み出しへの応答を `End` で選ぶ decoder。
 private final class ScriptedDecompressor: Decompressor {
     enum End {
         /// 最後の byte と同時に終わる。
@@ -115,20 +188,22 @@ private final class ScriptedDecompressor: Decompressor {
 
     private let bytes: [UInt8]
     private let end: End
+    private let maximumRead: Int
     private var offset = 0
     private(set) var isFinished: Bool
     /// byte 列を出し切った後の読み出しが渡した buffer の大きさ。
     private(set) var probeSizes: [Int] = []
 
-    init(_ bytes: [UInt8], end: End) {
+    init(_ bytes: [UInt8], end: End, maximumRead: Int = .max) {
         self.bytes = bytes
         self.end = end
+        self.maximumRead = maximumRead
         if case .finished = end, bytes.isEmpty { isFinished = true } else { isFinished = false }
     }
 
     func read(into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
         if offset < bytes.count {
-            let count = min(buffer.count, bytes.count - offset)
+            let count = min(buffer.count, maximumRead, bytes.count - offset)
             buffer.copyBytes(from: bytes[offset..<(offset + count)])
             offset += count
             if offset == bytes.count, case .finished = end { isFinished = true }

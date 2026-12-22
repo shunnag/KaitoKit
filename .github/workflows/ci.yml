@@ -56,6 +56,8 @@ jobs:
       docs_only: ${{ steps.paths.outputs.docs_only }}
       full: ${{ steps.decide.outputs.full }}
       runtime-matrix: ${{ steps.decide.outputs.runtime-matrix }}
+      # Xcode 27 の 4 job の runs-on。自前の Apple Silicon へ送り、fork PR だけは hosted runner にする。
+      xcode-runner: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && '["xcode-27"]' || '["self-hosted", "shunnag-arm64"]' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,8 +72,12 @@ jobs:
       - name: Check CI tooling and paths filter
         run: |
           set -euo pipefail
-          python3 -m py_compile Scripts/ci/test_shards.py Scripts/ci/check_paths_filter.py
+          python3 -m py_compile Scripts/ci/*.py
+          # bash -n は最初の引数だけを調べるため、1 file ずつ渡す。
+          for script in Scripts/ci/*.sh; do bash -n "$script"; done
           python3 Scripts/ci/test_shards.py --self-test
+          python3 Scripts/ci/package_runtime_tests.py --self-test
+          python3 Scripts/ci/checkout_alias.py --self-test
           python3 Scripts/ci/check_paths_filter.py --self-test
           python3 Scripts/ci/check_paths_filter.py
       - name: Look up a successful PR for the same tree
@@ -159,25 +165,19 @@ jobs:
   build-and-test:
     needs: plan
     if: needs.plan.outputs.full == 'true'
-    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && '["xcode-27"]' || '["self-hosted", "shunnag-arm64"]') }}
+    runs-on: ${{ fromJSON(needs.plan.outputs.xcode-runner) }}
     # hang は 6 時間待たず、通常の所要時間の約2倍で失敗させる。
     timeout-minutes: 80
+    # oracle を全て揃える 2 job だけで、oracle がないときの skip を失敗にする。
+    env: &required-oracles
+      KAITO_REQUIRE_7ZZ: "1"
+      KAITO_REQUIRE_XZ: "1"
+      KAITO_REQUIRE_BROTLI: "1"
+      KAITO_REQUIRE_ZSTD: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install differential-test oracles
-        run: |
-          set -euo pipefail
-          missing=()
-          for tool in 7zz xz brotli zstd; do
-            command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
-          done
-          if [ "${#missing[@]}" -gt 0 ]; then
-            if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
-              printf 'error: self-hosted runner に必要なツールがありません: %s\n' "${missing[*]}" >&2
-              exit 1
-            fi
-            brew install sevenzip xz brotli zstd
-          fi
+        run: Scripts/ci/require_tools.sh 7zz xz brotli zstd
       - name: Show toolchain versions
         run: |
           sw_vers
@@ -192,11 +192,6 @@ jobs:
           swift build --triple arm64-apple-ios26.0-simulator --product KaitoKitCompat
           swift build --triple arm64-apple-ios26.0-simulator --product KaitoKitDynamic
       - name: Test
-        env:
-          KAITO_REQUIRE_7ZZ: "1"
-          KAITO_REQUIRE_XZ: "1"
-          KAITO_REQUIRE_BROTLI: "1"
-          KAITO_REQUIRE_ZSTD: "1"
         run: swift test
       # LHA の公開値の golden は日付を Asia/Tokyo で固定しており、UTC の runner では skip される。
       - name: Test LHA golden values in Asia/Tokyo
@@ -207,15 +202,14 @@ jobs:
         run: |
           set -euo pipefail
           swift test --skip-build --filter 'LHARawLayout|LHAPublicValueGolden' 2>&1 | tee "$RUNNER_TEMP/lha-golden.log"
-          grep -q 'LHA-GOLDEN Step0=31 TZ=Asia/Tokyo' "$RUNNER_TEMP/lha-golden.log"
-          grep -q 'LHA-GOLDEN existing=3 TZ=Asia/Tokyo' "$RUNNER_TEMP/lha-golden.log"
+          Scripts/ci/check_lha_golden.sh "$RUNNER_TEMP/lha-golden.log"
           grep -Eq "Executed [1-9][0-9]* tests?, with 0 failures" "$RUNNER_TEMP/lha-golden.log"
 
   build-for-macos-26:
     needs: plan
     # PR の検査済み tree でも、main の Intel 実行に必要な artifact は今回の run で作る。
     if: needs.plan.outputs.full == 'true' || github.event_name != 'pull_request'
-    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && '["xcode-27"]' || '["self-hosted", "shunnag-arm64"]') }}
+    runs-on: ${{ fromJSON(needs.plan.outputs.xcode-runner) }}
     # hang は 6 時間待たず、通常の所要時間の約2倍で失敗させる。
     timeout-minutes: 10
     steps:
@@ -231,174 +225,10 @@ jobs:
       - name: Package runtime tests and Xcode 27 dependencies
         run: |
           set -euo pipefail
-          export DEBUG_BIN PACKAGE_STAGE
           DEBUG_BIN="$(swift build --show-bin-path --build-tests --arch arm64 --arch x86_64)"
           PACKAGE_STAGE="$RUNNER_TEMP/macos-26-tests"
           rm -rf "$PACKAGE_STAGE"
-          python3 <<'PYTHON'
-          import os
-          import plistlib
-          import re
-          import shutil
-          import subprocess
-          from collections import deque
-          from pathlib import Path
-
-          root = Path.cwd().resolve()
-          stage = Path(os.environ["PACKAGE_STAGE"])
-          runtime = stage / ".build/ci-runtime"
-          architectures = ("arm64", "x86_64")
-          for directory in (runtime / "bin", runtime / "lib", runtime / "Frameworks"):
-              directory.mkdir(parents=True, exist_ok=True)
-          (runtime / "checkout-path.txt").write_text(str(root) + "\n")
-
-          # xcrun と同じ Xcode を探す。自前 runner の DEVELOPER_DIR を優先する。
-          developer = Path(os.environ.get("DEVELOPER_DIR") or subprocess.check_output(
-              ["xcode-select", "-p"], text=True
-          ).strip()).resolve()
-          if developer.suffix == ".app":
-              developer /= "Contents/Developer"
-          macos = developer / "Platforms/MacOSX.platform/Developer"
-          runner = Path(subprocess.check_output(["xcrun", "-f", "xctest"], text=True).strip()).resolve()
-          shutil.copy2(runner, runtime / "bin/xctest")
-          search_paths = [
-              macos / "Library/Frameworks", macos / "Library/PrivateFrameworks",
-              macos / "usr/lib", macos / "usr/lib/swift/macosx",
-              developer / "Library/Frameworks", developer / "Library/PrivateFrameworks",
-              developer.parent / "SharedFrameworks",
-              developer / "Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/macosx",
-          ]
-          products = Path(os.environ["DEBUG_BIN"]).resolve()
-          products.relative_to(root / ".build")
-          roots = [runner, products / "kaito"]
-          for name in ("KaitoKitTests", "KaitoKitCompatTests"):
-              bundle = products / f"{name}.xctest"
-              if not bundle.is_dir():
-                  raise RuntimeError(f"Missing test bundle: {bundle}")
-              relative = bundle.relative_to(root)
-              target = stage / relative
-              target.parent.mkdir(parents=True, exist_ok=True)
-              shutil.copytree(bundle, target, symlinks=True)
-              (runtime / f"{name}-bundle.txt").write_text(str(relative) + "\n")
-              with (bundle / "Contents/Info.plist").open("rb") as info:
-                  executable = plistlib.load(info)["CFBundleExecutable"]
-              roots.append(bundle / "Contents/MacOS" / executable)
-              print(f"Package: {relative}", flush=True)
-          # CLI test は bundle の隣を探す。Xcode 27 の Products/Debug の相対配置を保つ。
-          shutil.copy2(products / "kaito", stage / (products / "kaito").relative_to(root))
-          # .build/debug を直接使う fixture test にも、build が作った相対 symlink を保つ。
-          debug_link = root / ".build/debug"
-          debug_target = os.readlink(debug_link)
-          if Path(debug_target).is_absolute() or debug_link.resolve() != products:
-              raise RuntimeError(f"Unexpected .build/debug symlink: {debug_target}")
-          (stage / ".build/debug").symlink_to(debug_target, target_is_directory=True)
-          print(f"Package: .build/debug -> {debug_target}", flush=True)
-
-          def system_path(path):
-              return str(path).startswith(("/usr/lib/", "/System/Library/", "/Library/Apple/System/Library/"))
-
-          def expand(path, binary, executable):
-              return Path(path.replace("@loader_path", str(binary.parent)).replace(
-                  "@executable_path", str(executable.parent)
-              )).resolve()
-
-          resolved_rpaths = {}
-          def resolve_dependency(name, binary, executable, rpaths):
-              if name.startswith("@rpath/"):
-                  # 同じ install name は最初の解決先を使う（platform / SharedFrameworks の重複）。
-                  if name in resolved_rpaths:
-                      return resolved_rpaths[name]
-                  suffix = name.removeprefix("@rpath/")
-                  candidates = [directory / suffix for directory in [*rpaths, *search_paths]]
-                  if suffix.startswith("Testing.framework/"):
-                      # SharedFrameworks の Testing は arm64-only。同名の universal な platform copy を優先する。
-                      candidates.insert(0, macos / "Library/Frameworks" / suffix)
-              else:
-                  candidates = [expand(name, binary, executable)]
-              for candidate in candidates:
-                  if candidate.is_file():
-                      dependency = candidate.resolve()
-                      if name.startswith("@rpath/"):
-                          resolved_rpaths[name] = dependency
-                      return dependency
-              # shared cache 内の system dylib は file として存在しない。
-              if not name.startswith("@") and system_path(Path(name)):
-                  return None
-              raise RuntimeError(f"Cannot resolve {name} from {binary}")
-
-          verified = set()
-          def verify_universal(binary):
-              if binary not in verified:
-                  for architecture in architectures:
-                      subprocess.run(["lipo", str(binary), "-verify_arch", architecture], check=True)
-                  verified.add(binary)
-
-          for binary in roots:
-              verify_universal(binary)
-          queue = deque((binary, runner, architecture, []) for binary in roots for architecture in architectures)
-          visited = set()
-          copied = {}
-          while queue:
-              binary, executable, architecture, inherited_rpaths = queue.popleft()
-              binary = binary.resolve()
-              if (binary, architecture) in visited or system_path(binary):
-                  continue
-              visited.add((binary, architecture))
-              dependencies = subprocess.check_output([
-                  "otool", "-arch", architecture, "-L", str(binary)
-              ], text=True)
-              loads = subprocess.check_output([
-                  "otool", "-arch", architecture, "-l", str(binary)
-              ], text=True)
-              print(dependencies, end="", flush=True)
-              rpaths = [expand(match.group(1), binary, executable) for match in re.finditer(
-                  r"cmd LC_RPATH\n\s+cmdsize \d+\n\s+path (.*?) \(offset \d+\)", loads
-              )]
-              rpaths = list(dict.fromkeys([*rpaths, *inherited_rpaths]))
-              weak = set(re.findall(
-                  r"cmd LC_LOAD_WEAK_DYLIB\n\s+cmdsize \d+\n\s+name (.*?) \(offset \d+\)", loads
-              ))
-              for name in re.findall(r"^\s+(.+?) \(compatibility version", dependencies, re.MULTILINE):
-                  if not name.startswith("@") and system_path(Path(name)):
-                      continue
-                  dependency = resolve_dependency(name, binary, executable, rpaths)
-                  if dependency is None or dependency == binary or system_path(dependency):
-                      continue
-                  if name in weak:
-                      slices = subprocess.check_output(["lipo", "-archs", str(dependency)], text=True).split()
-                      missing = [arch for arch in architectures if arch not in slices]
-                      if missing:
-                          print(f"Skip weak dependency ({architecture}; missing {missing}): {dependency}", flush=True)
-                          continue
-                  # 全ての同梱依存は universal。strong dependency の slice 不足はここで失敗する。
-                  verify_universal(dependency)
-                  framework = next((p for p in dependency.parents if p.suffix == ".framework"), None)
-                  if framework:
-                      source, target = framework, runtime / "Frameworks" / framework.name
-                  else:
-                      source, target = dependency, runtime / "lib" / Path(name).name
-                  if target in copied and copied[target] != source:
-                      raise RuntimeError(f"Conflicting dependencies: {target}: {copied[target]} vs {source}")
-                  if target not in copied:
-                      copied[target] = source
-                      if framework:
-                          shutil.copytree(source, target, symlinks=True)
-                      else:
-                          shutil.copy2(source, target)
-                      print(f"Dependency: {source} -> {target.relative_to(stage)}", flush=True)
-                  queue.append((dependency, executable, architecture, rpaths))
-          # source だけでなく artifact の実体にも両 arch があることを確かめる。
-          for binary in roots:
-              target = runtime / "bin/xctest" if binary == runner else stage / binary.relative_to(root)
-              verify_universal(target)
-          for target, source in copied.items():
-              if source.suffix == ".framework":
-                  with (source / "Resources/Info.plist").open("rb") as info:
-                      executable = plistlib.load(info)["CFBundleExecutable"]
-                  verify_universal(target / executable)
-              else:
-                  verify_universal(target)
-          PYTHON
+          python3 Scripts/ci/package_runtime_tests.py --debug-bin "$DEBUG_BIN" --stage "$PACKAGE_STAGE"
           # test の一覧は Xcode 27 の helper で、運ぶのと同じ bundle から作る。
           # macos-26 の Xcode 26 helper は Xcode 27 の bundle を load できない前提で扱う。
           helper="$(dirname "$(xcrun -f swift)")/../libexec/swift/pm/swiftpm-xctest-helper"
@@ -441,22 +271,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     needs: [plan, build-for-macos-26]
     if: needs.plan.outputs.full == 'true' || github.event_name != 'pull_request'
+    env: *required-oracles
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install differential-test oracles
-        run: |
-          set -euo pipefail
-          missing=()
-          for tool in 7zz xz brotli zstd; do
-            command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
-          done
-          if [ "${#missing[@]}" -gt 0 ]; then
-            if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
-              printf 'error: self-hosted runner に必要なツールがありません: %s\n' "${missing[*]}" >&2
-              exit 1
-            fi
-            brew install sevenzip xz brotli zstd
-          fi
+        run: Scripts/ci/require_tools.sh 7zz xz brotli zstd
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: macos-26-tests
@@ -466,29 +285,9 @@ jobs:
           set -euo pipefail
           tar -xzf "$RUNNER_TEMP/macos-26-artifact/macos-26-tests.tar.gz" -C "$GITHUB_WORKSPACE"
           # #filePath の絶対 path を保つ。sudo は使い捨ての hosted runtime job だけで使う。
-          python3 <<'PYTHON'
-          import subprocess
-          from pathlib import Path
-
-          workspace = Path.cwd().resolve()
-          checkout = Path(".build/ci-runtime/checkout-path.txt").read_text().strip()
-          source = Path(checkout)
-          if not source.is_absolute() or source.name != workspace.name or ".." in source.parts:
-              raise RuntimeError(f"Invalid build checkout path: {checkout}")
-          if source.resolve() != workspace:
-              if source.exists() or source.is_symlink():
-                  raise RuntimeError(f"Build checkout alias already exists: {source}")
-              subprocess.run(["sudo", "mkdir", "-p", str(source.parent)], check=True)
-              subprocess.run(["sudo", "ln", "-s", str(workspace), str(source)], check=True)
-          if source.resolve() != workspace:
-              raise RuntimeError(f"Build checkout alias does not resolve to {workspace}")
-          PYTHON
+          python3 Scripts/ci/checkout_alias.py create
       - name: Run tests and LHA golden without compiling
         env:
-          KAITO_REQUIRE_7ZZ: "1"
-          KAITO_REQUIRE_XZ: "1"
-          KAITO_REQUIRE_BROTLI: "1"
-          KAITO_REQUIRE_ZSTD: "1"
           MATRIX_OS: ${{ matrix.os }}
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ matrix.shards }}
@@ -546,23 +345,11 @@ jobs:
             export TZ=Asia/Tokyo KAITO_REQUIRE_LHA_GOLDEN=1
             run_tests lha-golden "$kaitokit_bundle" \
               -XCTest KaitoKitTests.LHARawLayoutTests,KaitoKitTests.LHARawLayoutSPIImportTests,KaitoKitTests.LHAPublicValueGoldenTests
-            grep -q 'LHA-GOLDEN Step0=31 TZ=Asia/Tokyo' "$RUNNER_TEMP/lha-golden-bundled.log"
-            grep -q 'LHA-GOLDEN existing=3 TZ=Asia/Tokyo' "$RUNNER_TEMP/lha-golden-bundled.log"
+            Scripts/ci/check_lha_golden.sh "$RUNNER_TEMP/lha-golden-bundled.log"
           fi
       - name: Remove build checkout alias
         if: always()
-        run: |
-          python3 <<'PYTHON'
-          import subprocess
-          from pathlib import Path
-
-          recorded = Path(".build/ci-runtime/checkout-path.txt")
-          if recorded.is_file():
-              workspace = Path.cwd().resolve()
-              source = Path(recorded.read_text().strip())
-              if source.is_absolute() and source != workspace and source.is_symlink() and source.resolve() == workspace:
-                  subprocess.run(["sudo", "unlink", str(source)], check=True)
-          PYTHON
+        run: python3 Scripts/ci/checkout_alias.py remove
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-26-shard-summary-${{ matrix.os }}-${{ matrix.shard }}-of-${{ matrix.shards }}
@@ -601,24 +388,15 @@ jobs:
       - env:
           RUNTIME_MATRIX: ${{ needs.plan.outputs.runtime-matrix }}
         run: |
-          python3 <<'PYTHON'
-          import json
-          import os
-          from pathlib import Path
-          import sys
-
-          sys.path.insert(0, "Scripts/ci")
-          import test_shards
-
-          expected_os = {row["os"] for row in json.loads(os.environ["RUNTIME_MATRIX"])["include"]}
-          if not expected_os or not expected_os <= test_shards.PLAN.keys():
-              raise ValueError(f"Invalid runtime coverage OS: {expected_os}")
-          test_shards.PLAN = {name: test_shards.PLAN[name] for name in expected_os}
-          temporary = Path(os.environ["RUNNER_TEMP"])
-          test_shards.coverage(
-              test_shards.load_inventory(temporary / "inventory/test-list.txt"), temporary / "summaries"
-          )
-          PYTHON
+          set -euo pipefail
+          # 空の matrix は --os なし(全 OS 必須)と区別できないため、ここで失敗にする。
+          expected_os="$(jq -r '[.include[].os] | unique | if length == 0 then error("empty runtime matrix") else .[] end' <<< "$RUNTIME_MATRIX")"
+          os_arguments=()
+          while IFS= read -r os_name; do
+            os_arguments+=(--os "$os_name")
+          done <<< "$expected_os"
+          python3 Scripts/ci/test_shards.py coverage --inventory "$RUNNER_TEMP/inventory/test-list.txt" \
+            --summaries "$RUNNER_TEMP/summaries" "${os_arguments[@]}"
 
   # 利用側の cooViewer は、このスクリプトが作るフレームワークを組み込む。
   # swift build / swift test が緑でも、ここが壊れると利用側はビルドできない（2026-09 に実際に発生）。
@@ -626,7 +404,7 @@ jobs:
   framework:
     needs: plan
     if: needs.plan.outputs.full == 'true'
-    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && '["xcode-27"]' || '["self-hosted", "shunnag-arm64"]') }}
+    runs-on: ${{ fromJSON(needs.plan.outputs.xcode-runner) }}
     # hang は 6 時間待たず、通常の所要時間の約2倍で失敗させる。
     timeout-minutes: 20
     steps:
@@ -673,21 +451,13 @@ jobs:
   compressed-payload-mutants:
     needs: plan
     if: needs.plan.outputs.full == 'true'
-    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && '["xcode-27"]' || '["self-hosted", "shunnag-arm64"]') }}
+    runs-on: ${{ fromJSON(needs.plan.outputs.xcode-runner) }}
     # hang は 6 時間待たず、通常の所要時間の約2倍で失敗させる。
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install seed generator
-        run: |
-          set -euo pipefail
-          if ! command -v 7zz >/dev/null 2>&1; then
-            if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
-              echo 'error: self-hosted runner に必要なツールがありません: 7zz' >&2
-              exit 1
-            fi
-            brew install sevenzip
-          fi
+        run: Scripts/ci/require_tools.sh 7zz
       - name: Check fuzz tooling
         run: |
           bash -n Scripts/build-framework.sh Scripts/fuzz/*.sh

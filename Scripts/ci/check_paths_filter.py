@@ -109,7 +109,8 @@ def check(patterns, found):
     for path, filename, line in found:
         if not triggers(path, patterns):
             errors.append(f"::error::{path} is read by {filename}:{line} but a change to it would not trigger CI")
-    for path in (".github/workflows/ci.yml", "Tests/x.swift", "Sources/x.swift", "Scripts/x.py", "Package.swift"):
+    for path in (".github/workflows/ci.yml", "Tests/x.swift", "Sources/x.swift", "Scripts/x.py",
+                 "Scripts/ci/x.py", "Scripts/ci/x.sh", "Package.swift"):
         if not triggers(path, patterns):
             errors.append(f"::error::{path} would not trigger CI")
     if errors:
@@ -154,6 +155,9 @@ jobs:
         lambda: check(patterns, [(doc + "ignored.md", "Tests/Mini.swift", 1)]),
         lambda: references(files, ["README.md"]),
         lambda: check([doc + "**"], []),
+        # ci.yml の処理は Scripts/ci にもある。そこだけを除外した一覧も受け付けない。
+        lambda: check(patterns + ["!Scripts/ci/**"], []),
+        lambda: check(patterns + ["!**.sh"], []),
     ]
     for failure in failures:
         try:

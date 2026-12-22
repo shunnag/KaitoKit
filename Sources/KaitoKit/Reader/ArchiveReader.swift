@@ -491,7 +491,7 @@ public final class ArchiveReader {
     /// suffix. This gives an uncreated `/private/tmp` path and its later
     /// `/tmp` spelling the same key without creating the extraction root before
     /// the entry stream has been validated.
-    private static func stableExtractionRootKey(_ directory: URL) -> String {
+    static func stableExtractionRootKey(_ directory: URL) -> String {
         let manager = FileManager.default
         var ancestor = directory.standardizedFileURL
         var missingComponents: [String] = []

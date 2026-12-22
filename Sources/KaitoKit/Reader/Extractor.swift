@@ -49,13 +49,7 @@ package enum Extractor {
             for: entry.name,
             allowArchiveRoot: entry.kind == .directory
         )
-        let destination = components.reduce(root) { partial, component in
-            partial.appendingPathComponent(component, isDirectory: false)
-        }.standardizedFileURL
-        guard destination.path == root.path || isDescendant(destination, of: root),
-              destination.path != root.path || entry.kind == .directory else {
-            throw KaitoError.malformed("entry path escapes the extraction directory")
-        }
+        let destination = try destination(of: entry, components: components, below: root)
 
         if entry.kind == .directory {
             // 暗号化ディレクトリも password / HMAC / CRC 検証を省略しない。
@@ -132,6 +126,18 @@ package enum Extractor {
         }
         try rootDirectory.restoreMode()
         return ExtractionResult(url: destination, fileIdentity: extractedIdentity)
+    }
+
+    /// 標準化済みの `root` に検査済みの成分を継いだ URL。root の外、または directory 以外が root 自身を指せば malformed。
+    static func destination(of entry: ArchiveEntry, components: [String], below root: URL) throws -> URL {
+        let destination = components.reduce(root) { partial, component in
+            partial.appendingPathComponent(component, isDirectory: false)
+        }.standardizedFileURL
+        guard destination.path == root.path || isDescendant(destination, of: root),
+              destination.path != root.path || entry.kind == .directory else {
+            throw KaitoError.malformed("entry path escapes the extraction directory")
+        }
+        return destination
     }
 
     private static func extractDirectory(

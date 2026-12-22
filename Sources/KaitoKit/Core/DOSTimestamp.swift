@@ -4,11 +4,6 @@ import Foundation
 // Calendar 変換はここ。DOSTimestampDecoder は ZIP・CAB・RAR4・LHA が共有し、不正な値を error にするか捨てるかは
 // 呼出側が選ぶ。ARJ と RAR 1.3 は、その月に無い日を拒否しない LenientDOSTimestampDecoder を使う。
 
-func dosModificationDate(date: UInt16, time: UInt16) throws -> Date? {
-    var decoder = DOSTimestampDecoder()
-    return try decoder.modificationDate(date: date, time: time)
-}
-
 struct DOSTimestampDecoder {
     private let calendar: Calendar
     private var cached: (key: UInt32, date: Date)?

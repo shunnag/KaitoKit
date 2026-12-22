@@ -56,6 +56,8 @@ jobs:
       docs_only: ${{ steps.paths.outputs.docs_only }}
       full: ${{ steps.decide.outputs.full }}
       runtime-matrix: ${{ steps.decide.outputs.runtime-matrix }}
+      # Xcode 27 の 4 job の runs-on。自前の Apple Silicon へ送り、fork PR だけは hosted runner にする。
+      xcode-runner: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && '["xcode-27"]' || '["self-hosted", "shunnag-arm64"]' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -161,7 +163,7 @@ jobs:
   build-and-test:
     needs: plan
     if: needs.plan.outputs.full == 'true'
-    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && '["xcode-27"]' || '["self-hosted", "shunnag-arm64"]') }}
+    runs-on: ${{ fromJSON(needs.plan.outputs.xcode-runner) }}
     # hang は 6 時間待たず、通常の所要時間の約2倍で失敗させる。
     timeout-minutes: 80
     steps:
@@ -217,7 +219,7 @@ jobs:
     needs: plan
     # PR の検査済み tree でも、main の Intel 実行に必要な artifact は今回の run で作る。
     if: needs.plan.outputs.full == 'true' || github.event_name != 'pull_request'
-    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && '["xcode-27"]' || '["self-hosted", "shunnag-arm64"]') }}
+    runs-on: ${{ fromJSON(needs.plan.outputs.xcode-runner) }}
     # hang は 6 時間待たず、通常の所要時間の約2倍で失敗させる。
     timeout-minutes: 10
     steps:
@@ -428,7 +430,7 @@ jobs:
   framework:
     needs: plan
     if: needs.plan.outputs.full == 'true'
-    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && '["xcode-27"]' || '["self-hosted", "shunnag-arm64"]') }}
+    runs-on: ${{ fromJSON(needs.plan.outputs.xcode-runner) }}
     # hang は 6 時間待たず、通常の所要時間の約2倍で失敗させる。
     timeout-minutes: 20
     steps:
@@ -475,7 +477,7 @@ jobs:
   compressed-payload-mutants:
     needs: plan
     if: needs.plan.outputs.full == 'true'
-    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && '["xcode-27"]' || '["self-hosted", "shunnag-arm64"]') }}
+    runs-on: ${{ fromJSON(needs.plan.outputs.xcode-runner) }}
     # hang は 6 時間待たず、通常の所要時間の約2倍で失敗させる。
     timeout-minutes: 10
     steps:

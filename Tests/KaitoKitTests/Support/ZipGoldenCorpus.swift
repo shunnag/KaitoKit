@@ -56,6 +56,11 @@ enum ZipGoldenCorpus {
         XCTAssertEqual(bytes.sha256Hex, file.sha256, file.path)
         return bytes
     }
+    /// 分割していない入力の byte 列を id で読む。
+    static func bytes(id: String) throws -> Data {
+        let input = try XCTUnwrap(inputs().first { $0.id == id }, id)
+        return try decoded(input.files[0])
+    }
     static func generated(_ generator: Generator) throws -> Data {
         switch generator.kind {
         case .largeStored:

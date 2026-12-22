@@ -12,6 +12,7 @@ enum CommonCryptoPrimitives {
         let outputLength: Int
     }
 
+    /// テスト専用の一括暗号化。読取経路（WinZip AES の CTR）は CommonCryptoECBEncryptor を使う。
     static func aesECBEncrypt(blocks: [UInt8], key: Data) throws(Failure) -> [UInt8] {
         try aesECB(CCOperation(kCCEncrypt), blocks: blocks, key: key)
     }

@@ -12,7 +12,7 @@ final class RAR5SFXTests: XCTestCase {
     func testFindRAR5SignatureAfterMachOPrefix() throws {
         let prefix = makeMachOPrefix()
         let source = DataByteSource(data: prefix + makeArchive())
-        let signature = try XCTUnwrap(FormatDetector.findRARSignature(source: source))
+        let signature = try XCTUnwrap(RARSignatureScanner.find(source: source))
 
         XCTAssertEqual(signature.offset, UInt64(prefix.count))
         XCTAssertEqual(signature.version, .rar5)
@@ -49,11 +49,11 @@ final class RAR5SFXTests: XCTestCase {
         )
         // 断片の直後を 0 にすると完全な RAR4 署名になるため、非ゼロ値で区切る。
         prefix[fragmentOffset + fragment.count] = 0xFF
-        XCTAssertNil(try FormatDetector.findRARSignature(source: DataByteSource(data: prefix)))
+        XCTAssertNil(try RARSignatureScanner.find(source: DataByteSource(data: prefix)))
 
         let data = prefix + makeArchive()
         let signature = try XCTUnwrap(
-            FormatDetector.findRARSignature(source: DataByteSource(data: data))
+            RARSignatureScanner.find(source: DataByteSource(data: data))
         )
         XCTAssertEqual(signature.offset, UInt64(prefix.count))
         XCTAssertEqual(signature.version, .rar5)

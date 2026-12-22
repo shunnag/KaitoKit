@@ -8,8 +8,8 @@ import Foundation
 // input; user. The types document the details.
 //
 // Bit readers
-// - LSBFirstBitReader (public): LSB first; [UInt8]; missing bits read as zero and
-//   set a sticky `overrun`; public API, no user inside KaitoKit.
+// - LSBFirstBitReader (public, deprecated): LSB first; [UInt8]; missing bits read
+//   as zero and set a sticky `overrun`; no user inside KaitoKit.
 // - MSBFirstBitReader (public): MSB first; [UInt8] or a borrowed pointer; missing
 //   bits read as zero and set a sticky `overrun`; RAR15Decoder, RAR20Decoder.
 // - LHAStaticBitCursor: MSB first; pointer plus 8 sentinel bytes; sticky `overrun`
@@ -35,6 +35,14 @@ import Foundation
 //   buffer; a refill error is deferred until its bits are consumed; StuffIt codecs.
 // - StuffItXBitReader: LSB first; ByteSource through a 16 KiB buffer; throws;
 //   StuffIt X.
+// - ZstdSequenceBitReader: backward from the end marker; borrowed buffer with 16
+//   front bytes; reads are unchecked and `refill` rejects underflow; zstd sequences.
+// - LZWDecoder.CodeReader: LSB first in groups of eight codes; ByteSource through a
+//   block of up to 64 KiB; a missing or incomplete code ends the stream; UNIX compress.
+//
+// The ByteSource-backed readers repeat the same bounded refill on purpose: an empty
+// read and an over-long read are both `.truncated` (only Deflate64Decompressor calls
+// the over-long one malformed). Apply a fix in one of them to all of them.
 //
 // Range decoders
 // - LZMARangeDecoder with LZMAHotRangeState: LZMA binary coder with 11-bit
@@ -52,12 +60,21 @@ import Foundation
 //   errors surface through StuffItPackedInput; StuffIt Arsenic.
 // - StuffItXRangeDecoder: StuffIt X range coder; StuffItXBitReader; throws;
 //   StuffIt X.
+// - QuantumFrame: 16-bit arithmetic coder with its own MSB-first bit reader; [UInt8]
+//   of one CFDATA frame; up to 64 zero bits past the end, then throws; QuantumDecoder.
+// - StuffItXJPEGRange: 32-bit range coder; StuffItXJPEGInput over StuffItXBitReader;
+//   throws; StuffIt X JPEG.
+//
+// Bit writers
+// - JPEGDelayedBits: MSB first; JPEGOutput; holds the last byte back for the end of
+//   the scan; StuffIt X progressive JPEG (JPEGEntropyWriter is the baseline writer).
 
 /// A bit reader whose first bit is the least-significant bit of each byte.
 ///
 /// Reads may request from zero through 32 bits. Reading beyond the supplied
 /// buffer returns zero for missing bits and sets `overrun`; callers must check
 /// that flag before accepting parsed data.
+@available(*, deprecated, message: "KaitoKit does not use this reader. Keep your own copy if you need it.")
 public struct LSBFirstBitReader: Sendable {
     private let bytes: [UInt8]
     private var byteOffset: Int

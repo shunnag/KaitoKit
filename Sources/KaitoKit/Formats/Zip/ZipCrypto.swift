@@ -21,7 +21,7 @@ struct ZipCryptoKeys: Sendable {
         }
     }()
 
-    static let hardwareCRCAvailable = kk_zipcrypto_has_crc32() != 0
+    static var hardwareCRCAvailable: Bool { CPUFeatures.hasCRC32 }
 
     private var key0 = Self.initialKey0
     private var key1 = Self.initialKey1

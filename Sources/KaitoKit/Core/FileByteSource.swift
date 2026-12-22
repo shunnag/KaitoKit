@@ -61,12 +61,8 @@ public final class FileByteSource: ByteSource, VolumeLocalityHinting {
     }
 
     /// Opens a file for read-only random access.
-    public init(url: URL) throws {
-        let opened = try Self.openDescriptorAnchoredToParent(url: url, accessPolicy: .persistent)
-        self.isOnNonLocalVolume = Self.nonLocalVolume(opened.descriptor)
-        self.handle = try Self.fileHandle(opened.descriptor, url: url, directory: opened.directory,
-                                          policy: .persistent)
-        self.length = opened.length
+    public convenience init(url: URL) throws {
+        try self.init(url: url, accessPolicy: .persistent)
     }
 
     /// 指定した保持方針で開く。既存の init(url:) は persistent のまま維持する。
@@ -245,34 +241,36 @@ public final class FileByteSource: ByteSource, VolumeLocalityHinting {
         try self.init(url: URL(fileURLWithPath: path), accessPolicy: accessPolicy)
     }
 
-    /// 組み立てに保持する fd の属性を採る。URL の再 open やディレクトリ走査はしない。
-    func fileIdentity() throws -> ByteSourceFileIdentity {
+    /// 保持する fd の属性。負の大きさは拒否する。URL の再 open やディレクトリ走査はしない。
+    private func fileInformation() throws -> stat {
         try handle.withDescriptor { descriptor in
             var information = stat()
             guard Darwin.fstat(descriptor, &information) == 0 else { throw KaitoError.io(errno) }
             guard information.st_size >= 0 else { throw KaitoError.malformed("file has a negative size") }
-            return ByteSourceFileIdentity(device: UInt64(UInt32(bitPattern: information.st_dev)),
-                                          inode: UInt64(information.st_ino), size: UInt64(information.st_size),
-                                          modificationSeconds: Int64(information.st_mtimespec.tv_sec),
-                                          modificationNanoseconds: Int64(information.st_mtimespec.tv_nsec))
+            return information
         }
     }
 
+    /// 組み立てに保持する fd の属性を採る。
+    func fileIdentity() throws -> ByteSourceFileIdentity {
+        let information = try fileInformation()
+        return ByteSourceFileIdentity(device: UInt64(UInt32(bitPattern: information.st_dev)),
+                                      inode: UInt64(information.st_ino), size: UInt64(information.st_size),
+                                      modificationSeconds: Int64(information.st_mtimespec.tv_sec),
+                                      modificationNanoseconds: Int64(information.st_mtimespec.tv_nsec))
+    }
+
     func volume(at url: URL) throws -> ArchiveVolumeSet.Volume {
-        try handle.withDescriptor { descriptor in
-            var information = stat()
-            guard Darwin.fstat(descriptor, &information) == 0 else { throw KaitoError.io(errno) }
-            guard information.st_size >= 0 else { throw KaitoError.malformed("file has a negative size") }
-            return ArchiveVolumeSet.Volume(
-                url: url,
-                length: UInt64(information.st_size),
-                device: UInt64(UInt32(bitPattern: information.st_dev)),
-                inode: UInt64(information.st_ino),
-                mode: UInt16(information.st_mode),
-                modificationSeconds: Int64(information.st_mtimespec.tv_sec),
-                modificationNanoseconds: Int64(information.st_mtimespec.tv_nsec)
-            )
-        }
+        let information = try fileInformation()
+        return ArchiveVolumeSet.Volume(
+            url: url,
+            length: UInt64(information.st_size),
+            device: UInt64(UInt32(bitPattern: information.st_dev)),
+            inode: UInt64(information.st_ino),
+            mode: UInt16(information.st_mode),
+            modificationSeconds: Int64(information.st_mtimespec.tv_sec),
+            modificationNanoseconds: Int64(information.st_mtimespec.tv_nsec)
+        )
     }
 
     /// Compares the stable kernel identity of this open file with another
@@ -346,23 +344,31 @@ extension FileByteSource.DirectoryAnchor {
         try withDescriptor { try source.matchesRegularFile(directory: $0, name: name) }
     }
 
-    /// 保持済みの親から兄弟を開く。欠番は nil、symlink・FIFO・directory は拒否する。
-    func openRegularFile(
-        named name: String,
-        label: String
-    ) throws -> FileByteSource? {
+    /// 開いた葉。descriptor の所有権は受け取った側に移る。
+    private struct OpenedLeaf {
+        let descriptor: Int32
+        let information: stat
+
+        var isRegularFile: Bool { (information.st_mode & S_IFMT) == S_IFREG }
+    }
+
+    private enum LeafOpen {
+        case opened(OpenedLeaf)
+        /// openat の errno。
+        case failed(Int32)
+    }
+
+    /// 親の直下の葉を開いて fstat する。openat の errno と通常ファイルか否かは値で返し、検査の順と
+    /// 誤りへの対応は呼び出し側が決める。fstat が失敗したときだけ、fd を閉じて io を投げる。
+    /// 明示された書庫の葉は symlink を許すので、FileByteSource.openDescriptorAnchoredToParent は別に開く。
+    private func openLeaf(named name: String, noFollow: Bool) throws -> LeafOpen {
         if case .bounded = accessPolicy { FileDescriptorCache.shared.prepareForOpen() }
+        let flags = O_RDONLY | O_CLOEXEC | O_NONBLOCK | (noFollow ? O_NOFOLLOW : 0)
         let (descriptor, code) = try withDescriptor {
-            let descriptor = Darwin.openat($0, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+            let descriptor = Darwin.openat($0, name, flags)
             return (descriptor, descriptor < 0 ? errno : 0)
         }
-        guard descriptor >= 0 else {
-            if code == ENOENT { return nil }
-            if code == ELOOP {
-                throw KaitoError.malformed("\(label) volume is not a regular file")
-            }
-            throw KaitoError.io(code)
-        }
+        guard descriptor >= 0 else { return .failed(code) }
 
         var information = stat()
         guard Darwin.fstat(descriptor, &information) == 0 else {
@@ -370,25 +376,39 @@ extension FileByteSource.DirectoryAnchor {
             _ = Darwin.close(descriptor)
             throw KaitoError.io(code)
         }
-        guard (information.st_mode & S_IFMT) == S_IFREG else {
+        return .opened(OpenedLeaf(descriptor: descriptor, information: information))
+    }
+
+    /// 保持済みの親から兄弟を開く。欠番は nil、symlink・FIFO・directory は拒否する。
+    func openRegularFile(
+        named name: String,
+        label: String
+    ) throws -> FileByteSource? {
+        let leaf: OpenedLeaf
+        switch try openLeaf(named: name, noFollow: true) {
+        case .failed(ENOENT): return nil
+        case .failed(ELOOP): throw KaitoError.malformed("\(label) volume is not a regular file")
+        case .failed(let code): throw KaitoError.io(code)
+        case .opened(let opened): leaf = opened
+        }
+        let descriptor = leaf.descriptor
+        guard leaf.isRegularFile else {
             _ = Darwin.close(descriptor)
             throw KaitoError.malformed("\(label) volume is not a regular file")
         }
-        guard information.st_size >= 0 else {
+        guard leaf.information.st_size >= 0 else {
             _ = Darwin.close(descriptor)
             throw KaitoError.malformed("file has a negative size")
         }
         let isOnNonLocalVolume = FileByteSource.nonLocalVolume(descriptor)
         let handle = try FileByteSource.makeHandle(descriptor, policy: accessPolicy, moveLookup: .sibling(self)) { [self] in
-            let descriptor = try withDescriptor {
+            try withDescriptor {
                 let descriptor = Darwin.openat($0, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
                 guard descriptor >= 0 else { throw KaitoError.io(errno) }
                 return descriptor
             }
-            guard descriptor >= 0 else { throw KaitoError.io(errno) }
-            return descriptor
         }
-        return FileByteSource(handle: handle, length: UInt64(information.st_size),
+        return FileByteSource(handle: handle, length: UInt64(leaf.information.st_size),
                               isOnNonLocalVolume: isOnNonLocalVolume)
     }
 
@@ -398,24 +418,16 @@ extension FileByteSource.DirectoryAnchor {
         named name: String,
         label: String
     ) throws {
-        if case .bounded = accessPolicy { FileDescriptorCache.shared.prepareForOpen() }
-        let (descriptor, code) = try withDescriptor {
-            let descriptor = Darwin.openat($0, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
-            return (descriptor, descriptor < 0 ? errno : 0)
+        let leaf: OpenedLeaf
+        switch try openLeaf(named: name, noFollow: true) {
+        case .failed(ELOOP): throw KaitoError.malformed("\(label) volume is not a regular file")
+        case .failed(ENOENT): throw KaitoError.malformed("\(label) first volume changed during open")
+        case .failed(let code): throw KaitoError.io(code)
+        case .opened(let opened): leaf = opened
         }
-        guard descriptor >= 0 else {
-            if code == ELOOP {
-                throw KaitoError.malformed("\(label) volume is not a regular file")
-            }
-            if code == ENOENT { throw KaitoError.malformed("\(label) first volume changed during open") }
-            throw KaitoError.io(code)
-        }
-        defer { _ = Darwin.close(descriptor) }
+        defer { _ = Darwin.close(leaf.descriptor) }
 
-        var information = stat()
-        guard Darwin.fstat(descriptor, &information) == 0 else { throw KaitoError.io(errno) }
-        guard (information.st_mode & S_IFMT) == S_IFREG,
-              try source.hasSameFileIdentity(as: descriptor) else {
+        guard leaf.isRegularFile, try source.hasSameFileIdentity(as: leaf.descriptor) else {
             throw KaitoError.malformed("\(label) first volume changed during open")
         }
     }

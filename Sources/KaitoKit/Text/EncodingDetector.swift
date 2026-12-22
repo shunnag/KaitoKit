@@ -731,6 +731,9 @@ public enum EncodingDetector {
         let minimumVISCIISyllableLength = !likelyVietnamese && selected.count > 1 ? 2 : 1
         var vietnameseEvidence = Set<Int>()
         var turkishIcelandicAmbiguity = false
+        // 候補ごとの得点。名前ごとに作り直さず、領域を使い回す。
+        var values: [SIMD16<Double>] = []
+        values.reserveCapacity(candidates.count)
         for index in selected.keys.sorted() {
             let count = selected[index]!
             if !turkishIcelandicAmbiguity {
@@ -739,7 +742,8 @@ public enum EncodingDetector {
             let results = NameEncodingScorer.allScores(frequencies[index].bytes, fromWindows: fromWindows, includeHKSCS: true, archive: true)
             // 全候補で同じ byte 尺度を使い、復号不能名も分母から落とさない（Documentation/verification/2026-09-14-name-encoding-multilingual.md）。
             let n = frequencies[index].bytes.reduce(0) { $0 + ($1 >= 128 ? 1 : 0) }
-            var values = [SIMD16<Double>](repeating: SIMD16(repeating: -3 * Double(n)), count: candidates.count)
+            values.removeAll(keepingCapacity: true)
+            values.append(contentsOf: repeatElement(SIMD16(repeating: -3 * Double(n)), count: candidates.count))
             for result in results {
                 let codec = candidates[result.candidateIndex]
                 if codec.isVietnamese, !vietnameseEvidence.contains(result.candidateIndex) {

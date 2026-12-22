@@ -385,6 +385,24 @@ final class XZSerialSelectionTests: XCTestCase {
         }
     }
 
+    /// 葉の予約のうち宣言長を除いた分が、native decoder の確保する領域を下回らない。
+    func testPbzxUnitsReserveWhatTheNativeDecoderAllocates() throws {
+        let body = Data(repeating: 0x41, count: 1 << 20), kib = 1_024
+        for arguments in [["--lzma2=preset=1,dict=4KiB"], ["--riscv", "--lzma2=preset=1,dict=4KiB"]] {
+            let packed = try xz(body, arguments)
+            let block = try XCTUnwrap(ParallelXZTestSupport.layout(packed).streams.first?.blocks.first)
+            let units = try PbzxDecompressor.parallelUnits(source: DataByteSource(pbzx(packed, unpacked: body.count)),
+                                                           limits: ReadLimits())
+            let unit = try XCTUnwrap(units.first { $0.outputSize == body.count })
+            let payload = Int(block.payloadSize)
+            // 保留分の ring、辞書、確率表、LZMA の入力、LZMA2 の先読み、非圧縮 chunk、RISC-V の filter。
+            let allocated = 3 * XZDecompressor.chunkSize + Int(block.dictionarySize) + 32 * kib
+                + min(64 * kib, payload) + 64 + min(ByteReader.bufferSize, payload) + 64 * kib
+                + (block.usesRISCVFilter ? 256 * kib + 16 : 0)
+            XCTAssertGreaterThanOrEqual(unit.heldBytes - unit.outputSize - 1, allocated, arguments.joined(separator: " "))
+        }
+    }
+
     // MARK: - xar
 
     /// entry 一つの xar。TOC の checksum は宣言せず、展開後の SHA-256 だけを書く。

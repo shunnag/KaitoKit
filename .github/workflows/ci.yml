@@ -601,24 +601,15 @@ jobs:
       - env:
           RUNTIME_MATRIX: ${{ needs.plan.outputs.runtime-matrix }}
         run: |
-          python3 <<'PYTHON'
-          import json
-          import os
-          from pathlib import Path
-          import sys
-
-          sys.path.insert(0, "Scripts/ci")
-          import test_shards
-
-          expected_os = {row["os"] for row in json.loads(os.environ["RUNTIME_MATRIX"])["include"]}
-          if not expected_os or not expected_os <= test_shards.PLAN.keys():
-              raise ValueError(f"Invalid runtime coverage OS: {expected_os}")
-          test_shards.PLAN = {name: test_shards.PLAN[name] for name in expected_os}
-          temporary = Path(os.environ["RUNNER_TEMP"])
-          test_shards.coverage(
-              test_shards.load_inventory(temporary / "inventory/test-list.txt"), temporary / "summaries"
-          )
-          PYTHON
+          set -euo pipefail
+          # 空の matrix は --os なし(全 OS 必須)と区別できないため、ここで失敗にする。
+          expected_os="$(jq -r '[.include[].os] | unique | if length == 0 then error("empty runtime matrix") else .[] end' <<< "$RUNTIME_MATRIX")"
+          os_arguments=()
+          while IFS= read -r os_name; do
+            os_arguments+=(--os "$os_name")
+          done <<< "$expected_os"
+          python3 Scripts/ci/test_shards.py coverage --inventory "$RUNNER_TEMP/inventory/test-list.txt" \
+            --summaries "$RUNNER_TEMP/summaries" "${os_arguments[@]}"
 
   # 利用側の cooViewer は、このスクリプトが作るフレームワークを組み込む。
   # swift build / swift test が緑でも、ここが壊れると利用側はビルドできない（2026-09 に実際に発生）。

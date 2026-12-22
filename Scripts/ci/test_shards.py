@@ -169,8 +169,12 @@ def verify(inventory, os_name, module, shard, shards, log, output):
     return summary
 
 
-def coverage(inventory, directory):
-    pairs = {(os_name, module): [] for os_name in PLAN for module in ("KaitoKitTests", "KaitoKitCompatTests")}
+def coverage(inventory, directory, os_names=None):
+    # os_names は matrix で予定した OS。省けば PLAN の全 OS を必須にする。予定外の OS の summary は誤りにする。
+    expected_os = set(PLAN) if os_names is None else set(os_names)
+    if not expected_os or not expected_os <= PLAN.keys():
+        raise ShardError(f"Invalid runtime coverage OS: {sorted(expected_os)}")
+    pairs = {(os_name, module): [] for os_name in PLAN if os_name in expected_os for module in ("KaitoKitTests", "KaitoKitCompatTests")}
     for path in sorted(directory.rglob("*.json")):
         summary = json.loads(path.read_text(encoding="utf-8"))
         pair = (summary["os"], summary["module"])
@@ -283,6 +287,20 @@ def self_test():
                     outputs.append(output)
         assert len(outputs) == 5
         coverage(inventory, directory)
+        coverage(inventory, directory, list(PLAN) + ["macos-26"])
+        for os_name in PLAN:
+            # 一つの OS だけを予定した run では、その OS の summary だけで足り、他の OS のものは予定外にする。
+            must_fail(lambda: coverage(inventory, directory, [os_name]))
+            only = root / ("only-" + os_name)
+            only.mkdir()
+            for output in outputs:
+                if json.loads(output.read_text(encoding="utf-8"))["os"] == os_name:
+                    (only / output.name).write_bytes(output.read_bytes())
+            coverage(inventory, only, [os_name])
+            must_fail(lambda: coverage(inventory, only))
+            must_fail(lambda: coverage(inventory, only, list(PLAN)))
+            must_fail(lambda: coverage(inventory, only, [os_name, "macos-27"]))
+            must_fail(lambda: coverage(inventory, only, []))
         selected = first
         count = test_count(inventory, "KaitoKitTests", selected)
         valid_log = sample_log("KaitoKitTests", selected, count, "Selected tests")
@@ -359,6 +377,7 @@ def main():
             subparser.add_argument("--output", type=Path, required=True)
         elif command == "coverage":
             subparser.add_argument("--summaries", type=Path, required=True)
+            subparser.add_argument("--os", action="append")
     try:
         args = parser.parse_args()
         if args.self_test:
@@ -373,7 +392,7 @@ def main():
             elif args.command == "verify":
                 verify(inventory, args.os, args.module, args.shard, args.shards, args.log, args.output)
             elif args.command == "coverage":
-                coverage(inventory, args.summaries)
+                coverage(inventory, args.summaries, args.os)
             else:
                 plan_check(inventory)
         else:

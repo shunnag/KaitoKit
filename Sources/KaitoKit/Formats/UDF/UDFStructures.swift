@@ -68,10 +68,8 @@ enum UDFBytes {
         guard (1...9999).contains(year), (1...12).contains(month), (1...31).contains(day),
               (0...23).contains(hour), (0...59).contains(minute), (0...60).contains(second),
               centiseconds <= 99 else { return nil }
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        let components = DateComponents(year: year, month: month, day: day, hour: hour, minute: minute, second: min(second, 59))
-        guard let date = calendar.date(from: components), calendar.component(.day, from: date) == day else { return nil }
+        guard let date = UTCCivilTime.date(year: year, month: month, day: day, hour: hour, minute: minute, second: min(second, 59))
+        else { return nil }
         return date.addingTimeInterval(Double(centiseconds) / 100 - Double(zone * 60))
     }
 }

@@ -30,12 +30,8 @@ enum ISOBytes {
         guard fields[0] > 0, (1...12).contains(fields[1]), (1...31).contains(fields[2]),
               (0...23).contains(fields[3]), (0...59).contains(fields[4]),
               (0...59).contains(fields[5]), (-48...52).contains(zone) else { return nil }
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        let components = DateComponents(year: fields[0], month: fields[1], day: fields[2],
-                                        hour: fields[3], minute: fields[4], second: fields[5])
-        guard let date = calendar.date(from: components),
-              calendar.component(.day, from: date) == fields[2] else { return nil }
+        guard let date = UTCCivilTime.date(year: fields[0], month: fields[1], day: fields[2],
+                                           hour: fields[3], minute: fields[4], second: fields[5]) else { return nil }
         return date.addingTimeInterval(fraction - Double(zone * 900))
     }
 

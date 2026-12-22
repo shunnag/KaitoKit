@@ -169,7 +169,6 @@ enum TarParser {
                 sparseName = parsed.name
             }
 
-            let ustarName = header.path
             let selectedName: [UInt8]
             let nameIsPAX: Bool
             if let sparseName {
@@ -186,7 +185,7 @@ enum TarParser {
                 selectedName = longName
                 nameIsPAX = false
             } else {
-                selectedName = ustarName
+                selectedName = header.path
                 nameIsPAX = false
             }
             guard !selectedName.isEmpty, !selectedName.contains(0) else {
@@ -473,7 +472,7 @@ enum TarParser {
 
     private static func paxUnsignedOrHeader(
         _ pax: [UInt8]?,
-        header: [UInt8],
+        header: ArraySlice<UInt8>,
         fieldName: String
     ) throws -> UInt64 {
         if let pax { return try TarPAXRecords.unsigned(pax, fieldName: fieldName) }

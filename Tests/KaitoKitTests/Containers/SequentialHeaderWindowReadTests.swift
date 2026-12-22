@@ -426,6 +426,31 @@ final class SequentialHeaderWindowReadTests: XCTestCase {
         XCTAssertLessThan(count.withLock { $0 }, base / 20, "\(kind)")
     }
 
+    func testArHeadersAreReadThroughAWindow() throws {
+        try assertWindowedWalk(.ar)
+        try assertFewerFileReads(.ar, than: 2_000)
+    }
+
+    /// 文字列表は走査位置より前にあるので、窓を巻き戻さずに一度だけ別に読む。
+    func testArStringTableIsReadOnceOutsideTheWindow() throws {
+        var builder = ArArchiveBuilder()
+        let names = (0..<2_000).map { "member-with-a-long-name-\($0).o" }
+        builder.member("//", payload: Array(names.map { $0 + "/\n" }.joined().utf8))
+        var reference = 0
+        for name in names {
+            builder.member("/\(reference)", payload: [1, 2])
+            reference += name.utf8.count + 2
+        }
+        let source = CallCountingByteSource(DataByteSource(data: builder.data))
+        let reader = try ArReader(source: source, options: ReaderOptions())
+        XCTAssertEqual(reader.entries.map(\.name), names)
+        let table = UInt64(68)..<UInt64(68 + reference)
+        XCTAssertEqual(source.readRanges.filter { $0 == table }.count, 1)
+        let reads = source.readRanges.filter { $0 != table }
+        assertDisjoint(reads, maximum: 16 << 10, "ar")
+        XCTAssertLessThanOrEqual(reads.count, builder.bytes.count / (16 << 10) + 1)
+    }
+
     // MARK: - 欠けた member の救済
 
     /// 最後の member の本文が途中で切れた ar と cpio。

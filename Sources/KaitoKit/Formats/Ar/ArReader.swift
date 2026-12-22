@@ -38,13 +38,17 @@ final class ArReader: FormatReader {
 
     init(source: any ByteSource, options: ReaderOptions) throws {
         self.source = source
-        let prefix = try readByteRange(source: source, offset: 0, count: Checked.toInt(min(8, source.length)))
+        let limits = options.limits
+        // 本文を飛び越す header の走査だけを窓に通す。entry の stream は元の source を読む。
+        let window = HeaderWindowByteSource(base: source,
+            planner: HeaderReadPlanner(options.resolvedInputLatency(for: source) == .high ? .adaptive : .fixed(16 << 10)),
+            maximumReadSize: max(1, Int(clamping: limits.maxMetadataSize)))
+        let prefix = try readByteRange(source: window, offset: 0, count: Checked.toInt(min(8, source.length)))
         switch Self.magic(prefix) {
         case nil: throw KaitoError.unsupportedFormat
         case .thin: throw KaitoError.unsupportedMethod("thin ar archive")
         case .normal: break
         }
-        let limits = options.limits
         var offset: UInt64 = 8
         var table: (offset: UInt64, size: UInt64)?
         var tableBytes: [UInt8]?
@@ -63,7 +67,7 @@ final class ArReader: FormatReader {
                 if options.recoverDamagedArchives { break }
                 throw KaitoError.truncated
             }
-            let header = try ArHeader(readByteRange(source: source, offset: offset, count: 60))
+            let header = try ArHeader(readByteRange(source: window, offset: offset, count: 60))
             guard header.size <= limits.maxEntrySize else { throw KaitoError.limitExceeded("ar entry size") }
             let layout = try header.layout(at: offset)
             var dataOffset = layout.data
@@ -79,7 +83,7 @@ final class ArReader: FormatReader {
                     if options.recoverDamagedArchives { break walk }
                     throw KaitoError.truncated
                 }
-                name = try readByteRange(source: source, offset: layout.data, count: Checked.toInt(length))
+                name = try readByteRange(source: window, offset: layout.data, count: Checked.toInt(length))
                 while name.last == 0 { name.removeLast() }
                 nameForm = "bsd-extended"
             case .stringTable:
@@ -98,6 +102,7 @@ final class ArReader: FormatReader {
                 guard let table else { throw KaitoError.malformed("ar string table missing") }
                 guard reference < table.size else { throw KaitoError.malformed("ar string table offset") }
                 if tableBytes == nil {
+                    // 表は走査位置より前にある。窓を巻き戻さず、一度だけ元の source から読む。
                     tableBytes = try readByteRange(source: source, offset: table.offset, count: Checked.toInt(table.size))
                 }
                 let bytes = tableBytes ?? []
@@ -132,6 +137,7 @@ final class ArReader: FormatReader {
                     record: Record(header: header, headerOffset: offset, offset: dataOffset, size: size, incomplete: incomplete)))
             }
             guard layout.next > offset else { throw KaitoError.malformed("ar member does not advance") }
+            window.noteBlock(offset: offset, nextOffset: layout.next)
             // 奇数サイズの pad は ar_size の外。最後の pad だけ欠ける場合は許容する。
             offset = min(layout.next, source.length)
             if incomplete { break }

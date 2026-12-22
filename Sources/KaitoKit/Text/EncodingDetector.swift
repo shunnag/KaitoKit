@@ -448,9 +448,11 @@ public enum EncodingDetector {
         maximumBatchByteCount: Int?,
         metrics: ArchiveEncodingDetectionMetrics?
     ) -> ArchiveNameEncoding {
+        // 全候補の採点と、全名前から取る Foundation の標本は、同じ頻度表を使う。
+        let frequencies = archiveNameFrequencies(names)
         // 設計書「書庫単位」: 重複数を保持した有界 sample の加重和で、先に全候補から選ぶ。
         let multilingual = scoreArchiveNames(
-            names, likelyLanguage: likelyLanguage, fromWindows: fromWindows,
+            frequencies, nameCount: names.count, likelyLanguage: likelyLanguage, fromWindows: fromWindows,
             maximumByteCount: maximumBatchByteCount
         )
         if let multilingual, multilingual != .foundation(.shiftJIS), multilingual != .foundation(.japaneseEUC) {
@@ -517,6 +519,7 @@ public enum EncodingDetector {
         if !calledFoundation {
             let sample = orderStableArchiveNameSample(
                 names,
+                frequencies: frequencies,
                 separator: 0x0A,
                 maximumByteCount: maximumBatchByteCount
                     ?? maximumAutomaticDetectionSampleByteCount,
@@ -536,6 +539,7 @@ public enum EncodingDetector {
     // stable hashes provide a cheap canonical order for distinct names.
     private static func orderStableArchiveNameSample(
         _ names: [[UInt8]],
+        frequencies: [ArchiveNameFrequency]? = nil,
         separator: UInt8,
         maximumByteCount: Int,
         metrics: ArchiveEncodingDetectionMetrics?
@@ -543,7 +547,7 @@ public enum EncodingDetector {
         let byteLimit = max(0, maximumByteCount)
         guard byteLimit > 0, !names.isEmpty else { return [] }
 
-        let frequencies = archiveNameFrequencies(names)
+        let frequencies = frequencies ?? archiveNameFrequencies(names)
         let sampled = sampledArchiveNames(in: frequencies, nameCount: names.count, byteLimit: byteLimit)
         var result: [UInt8] = []
         result.reserveCapacity(byteLimit)
@@ -708,14 +712,13 @@ public enum EncodingDetector {
 
     // 設計書「書庫単位」「性能」: 既存 sample と同じ順序・中点抽出・byte 上限を使う。
     private static func scoreArchiveNames(
-        _ names: [[UInt8]], likelyLanguage: String?, fromWindows: Bool,
+        _ frequencies: [ArchiveNameFrequency], nameCount: Int, likelyLanguage: String?, fromWindows: Bool,
         maximumByteCount: Int?
     ) -> ArchiveNameEncoding? {
-        let frequencies = archiveNameFrequencies(names)
         guard !frequencies.isEmpty else { return nil }
         let byteLimit = min(maximumAutomaticDetectionSampleByteCount, max(0, maximumByteCount ?? maximumAutomaticDetectionSampleByteCount))
         var selected: [Int: Int] = [:]
-        for index in sampledArchiveNames(in: frequencies, nameCount: names.count, byteLimit: byteLimit) {
+        for index in sampledArchiveNames(in: frequencies, nameCount: nameCount, byteLimit: byteLimit) {
             selected[index, default: 0] += 1
         }
         guard !selected.isEmpty else { return .foundation(.isoLatin1) }

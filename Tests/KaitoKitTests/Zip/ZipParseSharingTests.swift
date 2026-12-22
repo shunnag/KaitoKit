@@ -11,7 +11,7 @@ final class ZipParseSharingTests: XCTestCase {
                      String(repeating: "d/", count: 63) + "leaf",
                      "abcdefghijklmnopq/abcdefghijklmnopq", bridged as String,
                      String(repeating: "日本語/", count: 32) + "next-leaf"]
-        var splitter = ZipPathComponentSplitter()
+        var splitter = PathComponentSplitter()
         for name in names {
             let oracle = name.utf8.split(separator: 0x2f, omittingEmptySubsequences: true).map { Array($0) }
             XCTAssertEqual(splitter.split(name).map { Array($0.utf8) }, oracle)

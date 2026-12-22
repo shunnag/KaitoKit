@@ -43,6 +43,3 @@ struct PathComponentSplitter {
             .map { String(decoding: $0, as: UTF8.self) }
     }
 }
-
-// 旧名。ZipParseSharingTests が参照する。
-typealias ZipPathComponentSplitter = PathComponentSplitter

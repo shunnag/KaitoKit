@@ -10,6 +10,7 @@ public typealias EncodingDetection = (
 
 /// Detects and decodes archive entry names without sending valid UTF-8 to a guesser.
 public enum EncodingDetector {
+    // Test hook: 書庫単位の判定に入るたびに呼ぶ。ReopenExecutionOptionsTests が判定の回数を数える。
     @TaskLocal static var testingArchiveDetection: (@Sendable () -> Void)?
     // Archive-wide guessing is a heuristic. Bound both its representative
     // input and per-name scoring so unusually long central-directory names do

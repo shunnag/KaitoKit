@@ -367,6 +367,12 @@ final class SequentialHeaderWindowReadTests: XCTestCase {
         }
     }
 
+    func testCpioHeadersAreReadThroughAWindow() throws {
+        for kind in [Kind.newc, .crc, .odc, .binLittle, .binBig] { try assertWindowedWalk(kind) }
+        // 窓が無ければ record ごとに NUL の確認・magic・固定部・名前の 4 回を読む。
+        for kind in [Kind.newc, .crc, .odc] { try assertFewerFileReads(kind, than: 8_000) }
+    }
+
     /// 窓を通した走査。隣り合う header を一度に読み、どの byte も二度読まず、離れた header には窓を一つずつ使う。
     private func assertWindowedWalk(_ kind: Kind) throws {
         let window = UInt64(16 << 10)

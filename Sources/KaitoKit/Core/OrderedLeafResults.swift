@@ -72,49 +72,94 @@ final class QueuedReservation: @unchecked Sendable {
 
 /// 番号を付けて投入した葉の結果を、完了順に関係なく番号で受け取る。
 /// 待つのは `take` の consumer だけで、葉同士は待たない。放棄した後は結果を公開しない。
-/// 放棄を取消しと直列での再生のどちらとして扱うかは呼出元が決める。
+/// 放棄を取消しと直列での再生のどちらとして扱うかは呼出元が決める。放棄せずに手放した時は、ここで放棄する。
 final class OrderedLeafResults<Value: Sendable>: @unchecked Sendable {
-    private let condition = NSCondition()
+    /// 葉と consumer が共有する状態。可変値は condition の lock 内だけで触る。
+    /// 終わった葉の closure に残るのはこの object だけなので、Dispatch の worker がいつ closure を手放しても、
+    /// 予算の返却は変わらない。
+    private final class State: @unchecked Sendable {
+        let condition = NSCondition()
+        var abandoned = false
+        var tickets: [Int: LeafDecodePool.Ticket] = [:]
+        var results: [Int: Value] = [:]
+        /// 始めた葉のうち、まだ結果を渡していない数。
+        var active = 0
+        /// decoder が確保した予算。放棄後も実行中の葉は decoder より長く残り得るので、最後の葉が終わるまで返さない。
+        private var reservation: ParallelDecodeMemoryReservation?
+
+        init(reservation: ParallelDecodeMemoryReservation) { self.reservation = reservation }
+
+        /// lock 内で呼ぶ。返却が取るのは budget の lock だけで、budget は他の lock を取らない。
+        func returnBudgetIfUnused() {
+            if abandoned, active == 0 { reservation = nil }
+        }
+    }
+
+    /// 実行前の body。葉が一度だけ取り出し、body が持つ入力を実行済みの closure に残さない。
+    /// 可変値に触れるのは実行された葉一つだけ。
+    private final class PendingBody: @unchecked Sendable {
+        private var body: (@Sendable () -> Value)?
+        init(_ body: @escaping @Sendable () -> Value) { self.body = body }
+        func take() -> (@Sendable () -> Value)? {
+            defer { body = nil }
+            return body
+        }
+    }
+
+    private let state: State
     private let pool: LeafDecodePool
     private let group = LeafDecodePool.Group()
     private let diagnostics: LeafDecodeDiagnostics?
-    /// decoder が確保した予算。放棄後も実行中の葉は decoder より長く残り得るので、
-    /// 葉の closure もこの object を保持し、最後の葉が終わるまで返さない。
-    private let reservation: ParallelDecodeMemoryReservation
-    private var abandoned = false
-    private var tickets: [Int: LeafDecodePool.Ticket] = [:]
-    private var results: [Int: Value] = [:]
 
     init(pool: LeafDecodePool = .shared, diagnostics: LeafDecodeDiagnostics?,
          reservation: ParallelDecodeMemoryReservation) {
         self.pool = pool
         self.diagnostics = diagnostics
-        self.reservation = reservation
+        state = State(reservation: reservation)
     }
 
-    /// 長い葉は、この値を進行の区切りごとに見て自分で止まる。
-    var isAbandoned: Bool { condition.withLock { abandoned } }
+    deinit { abandon() }
 
-    /// 未受領の結果と未開始の葉を捨てる。実行中の葉は待たない。
+    /// 長い葉は、この値を進行の区切りごとに見て自分で止まる。
+    var isAbandoned: Bool { state.condition.withLock { state.abandoned } }
+
+    /// 未受領の結果と未開始の葉を捨てる。実行中の葉は待たない。実行中の葉が無ければ、予算もここで返す。
     func abandon() {
-        condition.lock(); abandoned = true; results.removeAll(); tickets.removeAll(); condition.broadcast(); condition.unlock()
+        state.condition.lock()
+        state.abandoned = true; state.results.removeAll()
+        let unfinished = state.tickets
+        state.tickets.removeAll()
+        state.condition.broadcast(); state.condition.unlock()
+        // Dispatch に渡ったまま始まっていない葉も入力を持つ。予算より先に手放す。
+        for ticket in unfinished.values { pool.discard(ticket) }
         pool.cancel(group: group)
+        state.condition.withLock { state.returnBudgetIfUnused() }
     }
 
     /// `body` は葉か、`take` で待つ consumer の thread で高々一度だけ実行する。
     func submit(id: Int, body: @escaping @Sendable () -> Value) {
-        let ticket = pool.submit(group: group) { [self] in
-            guard !isAbandoned else { return }
+        let pending = PendingBody(body)
+        let ticket = pool.submit(group: group) { [state, diagnostics] in
+            var body = pending.take()
+            let starts = state.condition.withLock {
+                if !state.abandoned { state.active += 1 }
+                return !state.abandoned
+            }
+            guard starts else { return }
             diagnostics?.worker(1)
             defer { diagnostics?.worker(-1) }
-            var result: Value? = body()
-            condition.lock()
-            if !abandoned { results[id] = result }
+            var result: Value? = body!()
+            // 入力と、body を通じたこの object への参照を、結果の公開と予算の返却より先に手放す。
+            body = nil
+            state.condition.lock()
+            if !state.abandoned { state.results[id] = result }
             // 結果の所有者を辞書だけにしてから consumer を起こす。
             result = nil
-            condition.broadcast(); condition.unlock()
+            state.active -= 1
+            state.returnBudgetIfUnused()
+            state.condition.broadcast(); state.condition.unlock()
         }
-        condition.withLock { if !abandoned { tickets[id] = ticket } }
+        state.condition.withLock { if !state.abandoned { state.tickets[id] = ticket } }
     }
 
     /// 結果を待って受け取る。放棄済みなら nil。Task の取消しは `CancellationError` で報告する。
@@ -122,12 +167,16 @@ final class OrderedLeafResults<Value: Sendable>: @unchecked Sendable {
         var hasWaited = false
         while true {
             try Task.checkCancellation()
-            condition.lock()
-            if let result = results.removeValue(forKey: id) { tickets.removeValue(forKey: id); condition.unlock(); return result }
-            if abandoned { condition.unlock(); return nil }
-            let ticket = tickets[id]
-            condition.unlock()
-            pool.waitOrRunInline(ticket, hasWaited: &hasWaited, on: condition) { results[id] != nil || abandoned }
+            state.condition.lock()
+            if let result = state.results.removeValue(forKey: id) {
+                state.tickets.removeValue(forKey: id); state.condition.unlock(); return result
+            }
+            if state.abandoned { state.condition.unlock(); return nil }
+            let ticket = state.tickets[id]
+            state.condition.unlock()
+            pool.waitOrRunInline(ticket, hasWaited: &hasWaited, on: state.condition) {
+                state.results[id] != nil || state.abandoned
+            }
         }
     }
 }

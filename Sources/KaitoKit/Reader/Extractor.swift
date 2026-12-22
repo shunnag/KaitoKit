@@ -1,10 +1,25 @@
 import Darwin
 import Foundation
 
-struct ExtractedFileIdentity: Equatable {
+struct ExtractedFileIdentity: Hashable {
     let device: dev_t
     let inode: ino_t
     let generation: UInt32
+}
+
+/// 展開した file の identity の集合。hard link と resource fork の entry は data file と inode を共有するので、
+/// 入れた回数を数え、同じ回数だけ外すまで含まれ続ける。
+struct ExtractedFileIdentitySet {
+    private var counts: [ExtractedFileIdentity: Int] = [:]
+
+    func contains(_ identity: ExtractedFileIdentity) -> Bool { counts[identity] != nil }
+
+    mutating func insert(_ identity: ExtractedFileIdentity) { counts[identity, default: 0] += 1 }
+
+    mutating func remove(_ identity: ExtractedFileIdentity) {
+        guard let count = counts[identity] else { return }
+        counts[identity] = count > 1 ? count - 1 : nil
+    }
 }
 
 struct ExtractionResult {
@@ -35,13 +50,16 @@ package enum Extractor {
         }
     }
 
+    /// `trustedTargets` は同じ reader が同じ root へ展開した file を entry の index で引く。`trustedIdentities` はその値の集合で、
+    /// 省けば `trustedTargets` を線形に調べる。
     static func extract(
         _ entry: ArchiveEntry,
         from reader: ArchiveReader,
         to directory: URL,
         options: ExtractionOptions,
         directoryCache: ExtractionDirectoryCache = ExtractionDirectoryCache(),
-        trustedTargets: [Int: ExtractedFileIdentity]
+        trustedTargets: [Int: ExtractedFileIdentity],
+        trustedIdentities: ExtractedFileIdentitySet? = nil
     ) throws -> ExtractionResult {
         let fileManager = FileManager.default
         let root = directory.standardizedFileURL
@@ -83,7 +101,7 @@ package enum Extractor {
                     from: reader,
                     options: options,
                     directoryCache: directoryCache,
-                    trustedTargets: trustedTargets
+                    isTrusted: { trustedIdentities?.contains($0) ?? trustedTargets.values.contains($0) }
                 )
             } else {
                 extractedIdentity = try extractRegularFile(
@@ -329,7 +347,7 @@ package enum Extractor {
         from reader: ArchiveReader,
         options: ExtractionOptions,
         directoryCache: ExtractionDirectoryCache,
-        trustedTargets: [Int: ExtractedFileIdentity]
+        isTrusted: (ExtractedFileIdentity) -> Bool
     ) throws -> ExtractedFileIdentity? {
         guard let leaf = components.last else {
             throw KaitoError.malformed("resource fork has no data file")
@@ -367,7 +385,7 @@ package enum Extractor {
             if createsDataInode && !completed { _ = Darwin.unlinkat(parent.descriptor, leaf, 0) }
         }
         let extractedIdentity = try regularIdentity(descriptor: dataDescriptor)
-        let ownsDataInode = createsDataInode || trustedTargets.values.contains(extractedIdentity)
+        let ownsDataInode = createsDataInode || isTrusted(extractedIdentity)
         // leaf は検査済みの通常ファイル。呼出側は展開ルートを排他的に所有する。
         let forkPath = "\(leaf)/..namedfork/rsrc"
         if !options.overwriteExisting {

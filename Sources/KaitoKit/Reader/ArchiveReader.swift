@@ -23,6 +23,8 @@ public final class ArchiveReader {
     private var extractionRootKey: String?
     private let extractionDirectories = ExtractionDirectoryCache()
     private var extractedFiles: [Int: ExtractedFileIdentity] = [:]
+    // extractedFiles の値の集合。inode だけから信用できるかを、entry の数によらない時間で決める。
+    private var extractedIdentities = ExtractedFileIdentitySet()
 
     /// The detected archive format.
     public let format: ArchiveFormat
@@ -309,6 +311,7 @@ public final class ArchiveReader {
             extractionRootKey = rootKey
             extractionDirectories.reset()
             extractedFiles.removeAll(keepingCapacity: false)
+            extractedIdentities = ExtractedFileIdentitySet()
         }
         let result = try Extractor.extract(
             entry,
@@ -316,10 +319,15 @@ public final class ArchiveReader {
             to: directory,
             options: extractionOptions,
             directoryCache: extractionDirectories,
-            trustedTargets: extractedFiles
+            trustedTargets: extractedFiles,
+            trustedIdentities: extractedIdentities
         )
         if let identity = result.fileIdentity {
-            extractedFiles[entry.index] = identity
+            // 上書きで置き換えた inode は、他の entry が持たなければ信用しない。
+            if let replaced = extractedFiles.updateValue(identity, forKey: entry.index) {
+                extractedIdentities.remove(replaced)
+            }
+            extractedIdentities.insert(identity)
         }
         return result.url
     }

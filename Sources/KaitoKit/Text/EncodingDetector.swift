@@ -669,7 +669,7 @@ public enum EncodingDetector {
                 // Mac Arabic / Farsi の方向制御の除去は採点専用。返す名前は CF 復号を通す
                 // （Documentation/verification/2026-09-14-name-encoding-languages.md）。
                 let string: String
-                if let encoding = candidate.encoding, candidate.name == "x-mac-arabic" || candidate.name == "x-mac-farsi" {
+                if let encoding = candidate.encoding, candidate.stripsDirectionControls {
                     string = decode(bytes: bytes, as: encoding) ?? replacementDecode(bytes, encoding: encoding)
                 } else { string = winner.string }
                 return ArchiveNameDetection(candidate.nameEncoding, string, NameEncodingScorer.confidence(ranked))
@@ -746,7 +746,7 @@ public enum EncodingDetector {
                     let eligible = codec.nameEncoding == .tcvn3
                         ? NameEncodingScorer.tcvn3Evidence(result.string, likelyVietnamese: likelyVietnamese)
                         : NameEncodingScorer.vietnameseEvidence(result.string, minimumSyllableLength:
-                            codec.name == "viscii" ? minimumVISCIISyllableLength : 1)
+                            result.candidateIndex == NameEncodingCandidates.visciiIndex ? minimumVISCIISyllableLength : 1)
                     if eligible { vietnameseEvidence.insert(result.candidateIndex) }
                 }
                 values[result.candidateIndex] = result.languageScores * Double(n)
@@ -761,7 +761,7 @@ public enum EncodingDetector {
         let results = candidates.indices.compactMap { i -> NameEncodingScorer.Result? in
             guard decoded[i] > 0 else { return nil }
             if candidates[i].isVietnamese, !vietnameseEvidence.contains(i) { return nil }
-            if candidates[i].name == "big5-hkscs", decoded[NameEncodingCandidates.cp950Index] == weight { return nil }
+            if i == NameEncodingCandidates.hkscsIndex, decoded[NameEncodingCandidates.cp950Index] == weight { return nil }
             // 名前ごとの最大ではなく、同じ言語の証拠を全 sample で合算してから選ぶ（Documentation/verification/2026-09-14-name-encoding-multilingual.md）。
             let best = candidates[i].languages.indices.reduce(-Double.infinity) { max($0, totals[i][$1]) }
             return NameEncodingScorer.Result(candidateIndex: i, string: "", score: best / Double(max(1, evidenceCounts[i])), hanOnly: hanOnly[i], byteCount: evidenceCounts[i])

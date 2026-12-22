@@ -16,6 +16,26 @@ final class NameEncodingTraitsTableTests: XCTestCase {
         XCTAssertEqual(mismatches, [])
     }
 
+    func testPrecomputedCandidateFieldsMatchTheValuesByName() throws {
+        for candidate in NameEncodingCandidates.all {
+            let prior = try XCTUnwrap(NameEncodingScorer.Tuning.priors[candidate.name], candidate.name)
+            XCTAssertEqual(candidate.prior.bitPattern, prior.bitPattern, candidate.name)
+            XCTAssertEqual(NameEncodingScorer.prior(for: candidate).bitPattern, prior.bitPattern, candidate.name)
+            XCTAssertEqual(candidate.isMac, candidate.name.contains("mac"), candidate.name)
+            XCTAssertEqual(candidate.stripsDirectionControls, ["x-mac-arabic", "x-mac-farsi"].contains(candidate.name), candidate.name)
+        }
+        let indices = [
+            ("cp950", NameEncodingCandidates.cp950Index), ("big5-hkscs", NameEncodingCandidates.hkscsIndex),
+            ("windows-1251", NameEncodingCandidates.windows1251Index), ("x-mac-cyrillic", NameEncodingCandidates.macCyrillicIndex),
+            ("windows-1252", NameEncodingCandidates.windows1252Index), ("iso-8859-15", NameEncodingCandidates.latin9Index),
+            ("cp874", NameEncodingCandidates.cp874Index), ("windows-1254", NameEncodingCandidates.windows1254Index),
+            ("windows-1255", NameEncodingCandidates.windows1255Index), ("viscii", NameEncodingCandidates.visciiIndex),
+        ]
+        for (name, index) in indices {
+            XCTAssertEqual(NameEncodingCandidates.all.indices.filter { NameEncodingCandidates.all[$0].name == name }, [index], name)
+        }
+    }
+
     private func sameTraits(_ a: NameEncodingScorer.Traits, _ b: NameEncodingScorer.Traits) -> Bool {
         a.scalar == b.scalar && a.category == b.category && a.script == b.script
             && a.mainMask == b.mainMask && a.auxiliaryMask == b.auxiliaryMask

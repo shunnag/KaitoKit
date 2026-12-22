@@ -6,9 +6,9 @@ enum NameEncodingHebrewLanguageModel {
     static func preferredIndex(in ranked: [NameEncodingScorer.Result], language: String?) -> Int? {
         guard let top = ranked.first, top.byteCount >= 4, !top.string.isEmpty else { return nil }
         let leadingCodec = NameEncodingCandidates.all[top.candidateIndex]
-        guard leadingCodec.name == "windows-1251",
+        guard top.candidateIndex == NameEncodingCandidates.windows1251Index,
               language.map({ !leadingCodec.languages.contains($0) }) ?? true,
-              let index = ranked.firstIndex(where: { NameEncodingCandidates.all[$0.candidateIndex].name == "windows-1255" }),
+              let index = ranked.firstIndex(where: { $0.candidateIndex == NameEncodingCandidates.windows1255Index }),
               top.score - ranked[index].score <= NameEncodingScorer.Tuning.cyrillicAlphabetTieThreshold,
               stronglyFavorsHebrew(ranked[index].string) else { return nil }
         return index

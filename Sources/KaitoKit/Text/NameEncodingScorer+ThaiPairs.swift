@@ -3,7 +3,7 @@ extension NameEncodingScorer {
     /// transitions and require them to explain at least half of all Thai pairs.
     static func chineseOverThai(_ ranked: [Result], sample: () -> [UInt8]?) -> Int? {
         guard let first = ranked.first,
-              NameEncodingCandidates.all[first.candidateIndex].name == "cp874",
+              first.candidateIndex == NameEncodingCandidates.cp874Index,
               let index = ranked.firstIndex(where: { NameEncodingCandidates.all[$0.candidateIndex].form == .gb18030 }),
               first.score - ranked[index].score < Tuning.hanTieThreshold,
               let bytes = sample(), (8...256).contains(bytes.count) else { return nil }

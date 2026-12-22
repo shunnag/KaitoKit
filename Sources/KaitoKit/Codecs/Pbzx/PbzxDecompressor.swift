@@ -32,6 +32,7 @@ final class PbzxDecompressor: Decompressor {
     private let source: any ByteSource
     private let limits: ReadLimits
     private let header: PbzxHeader
+    private let serialTesting: XZDecompressor.SerialTesting?
     private var cursor: UInt64 = UInt64(PbzxHeader.size)
     private var current: (any Decompressor)?
     private var currentExpected: UInt64 = 0
@@ -40,9 +41,12 @@ final class PbzxDecompressor: Decompressor {
     private var terminalError: (any Error)?
     private(set) var isFinished = false
 
-    init(source: any ByteSource, limits: ReadLimits) throws {
+    /// - Parameter serialTesting: XZ の経路の選択を固定・観測する値。生成時に読み、葉の decoder にも引き継ぐ。
+    init(source: any ByteSource, limits: ReadLimits,
+         serialTesting: XZDecompressor.SerialTesting? = XZDecompressor.testingSerialSelection) throws {
         self.source = source
         self.limits = limits
+        self.serialTesting = serialTesting
         let count = try Checked.toInt(min(UInt64(PbzxHeader.size), source.length))
         header = try PbzxHeader(prefix: readByteRange(source: source, offset: 0, count: count), limits: limits)
     }
@@ -76,6 +80,7 @@ final class PbzxDecompressor: Decompressor {
 
     static func parallelUnits(source: any ByteSource, limits: ReadLimits) throws -> [ParallelIndependentDecompressor.Unit] {
         let decoder = try PbzxDecompressor(source: source, limits: limits)
+        let serialTesting = decoder.serialTesting
         var cursor = UInt64(PbzxHeader.size), total: UInt64 = 0
         var units: [ParallelIndependentDecompressor.Unit] = []
         while cursor < source.length {
@@ -102,7 +107,7 @@ final class PbzxDecompressor: Decompressor {
                     SourceSegment(source: source, offset: 0, length: UInt64(PbzxHeader.size)),
                     SourceSegment(source: source, offset: offset, length: chunkLength)
                 ], maximumLength: source.length, label: "pbzx chunk")
-                return try PbzxDecompressor(source: single, limits: limits)
+                return try PbzxDecompressor(source: single, limits: limits, serialTesting: serialTesting)
             })
         }
         return units
@@ -161,7 +166,8 @@ final class PbzxDecompressor: Decompressor {
                 }
                 let probe = try readByteRange(source: source, offset: body, count: Int(min(6, stored)))
                 if probe == [0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00] {
-                    current = try XZDecompressor(source: source, offset: body, compressedSize: stored, limits: limits)
+                    current = try XZDecompressor.makeSerial(source: source, offset: body, compressedSize: stored,
+                                                            limits: limits, expectedSize: unpacked, testing: serialTesting)
                 } else {
                     guard stored == unpacked else {
                         throw KaitoError.malformed("pbzx raw chunk sizes differ")

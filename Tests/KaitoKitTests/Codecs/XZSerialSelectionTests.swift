@@ -370,7 +370,8 @@ final class XZSerialSelectionTests: XCTestCase {
         let tally = try compareContainer(threads: [1, 3, nil], wrap: { pbzx($0, unpacked: size) }, expected: {
             Data(repeating: 0x72, count: 70_001) + $0 + Data("end".utf8)
         })
-        XCTAssertEqual(tally.native, 0)
+        XCTAssertGreaterThan(tally.native, 0)
+        XCTAssertGreaterThan(tally.replays, 0)
         // 宣言と違う長さは Compression に残し、外側の層がエラーを返すまでの byte 数も変えない。
         let packed = try xz(Self.body, ["-1"])
         for unpacked in [size - 100_000, size - 1, size + 1] {

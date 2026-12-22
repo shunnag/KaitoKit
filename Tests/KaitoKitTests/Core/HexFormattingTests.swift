@@ -41,6 +41,55 @@ final class HexFormattingTests: XCTestCase {
         """)
     }
 
+    // MARK: - HexEncoding
+
+    func testByteSequencesMatchStringFormat() {
+        for byte in UInt8.min...UInt8.max {
+            XCTAssertEqual(HexEncoding.lowercase([byte]), String(format: "%02x", byte))
+            XCTAssertEqual(HexEncoding.uppercase([byte]), String(format: "%02X", byte))
+        }
+        let bytes = Array(UInt8.min...UInt8.max)
+        let lower = bytes.map { String(format: "%02x", $0) }.joined()
+        let upper = bytes.map { String(format: "%02X", $0) }.joined()
+        XCTAssertEqual(HexEncoding.lowercase(bytes), lower)
+        XCTAssertEqual(HexEncoding.uppercase(bytes), upper)
+        XCTAssertEqual(HexEncoding.lowercase(Data(bytes)), lower)
+        // 先頭が 0 でない slice は、その範囲だけを表記する。
+        XCTAssertEqual(HexEncoding.lowercase(bytes[200...]), String(lower.dropFirst(400)))
+        XCTAssertEqual(HexEncoding.uppercase(Data(bytes)[200...]), String(upper.dropFirst(400)))
+        let digest = SHA512.hash(data: Data(bytes))
+        XCTAssertEqual(HexEncoding.lowercase(digest), digest.map { String(format: "%02x", $0) }.joined())
+        XCTAssertEqual(HexEncoding.lowercase([UInt8]()), "")
+        XCTAssertEqual(HexEncoding.uppercase(Data()), "")
+    }
+
+    func testIntegersMatchStringFormatAtEveryWidth() {
+        var values: [UInt64] = [0, .max, 0xE8, 0x202A, 0x0123_4567_89AB_CDEF]
+        for shift in 0..<64 {
+            let power = UInt64(1) << UInt64(shift)
+            values += [power, power - 1, power + 1]
+        }
+        // 幅は最小の桁数なので、超える値もそのまま全桁を出す。
+        for width in 0...20 {
+            let format = width == 0 ? "%llx" : "%0\(width)llx"
+            for value in values {
+                let expected = String(format: format, value)
+                XCTAssertEqual(HexEncoding.lowercase(value, minimumWidth: width), expected)
+                XCTAssertEqual(HexEncoding.lowercase(value, minimumWidth: width, prefixed: true), "0x" + expected)
+            }
+        }
+        for value in UInt8.min...UInt8.max {
+            XCTAssertEqual(HexEncoding.lowercase(value, minimumWidth: 2), String(format: "%02x", value))
+            XCTAssertEqual(HexEncoding.lowercase(value, minimumWidth: 1), String(value, radix: 16))
+        }
+        XCTAssertEqual(HexEncoding.lowercase(UInt16(0x1FF), minimumWidth: 4, prefixed: true), "0x01ff")
+        XCTAssertEqual(HexEncoding.lowercase(UInt32(0x8000_0010), minimumWidth: 8, prefixed: true), "0x80000010")
+        XCTAssertEqual(HexEncoding.lowercase(UInt32(0x202E), minimumWidth: 2), "202e")
+        XCTAssertEqual(HexEncoding.lowercase(UInt128.max, minimumWidth: 2), String(repeating: "f", count: 32))
+    }
+
+    // MARK: - 補助
+
     private static func copy(_ text: String) throws -> CopyDecompressor {
         try CopyDecompressor(source: DataByteSource(data: Data(text.utf8)), offset: 0, compressedSize: UInt64(text.utf8.count))
     }

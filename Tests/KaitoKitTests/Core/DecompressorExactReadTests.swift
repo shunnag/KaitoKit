@@ -2,8 +2,8 @@ import Foundation
 @testable import KaitoKit
 import XCTest
 
-/// decoder の出力を宣言長で打ち切る側の読み方と終端検査（7z の filter が入力に対して行う）と、終端で見つかる誤りの
-/// 読み替え。
+/// decoder の出力を宣言長で打ち切る側の読み方と終端検査（7z の filter が入力に対して行う）と、形式の reader が共有する
+/// 小さな helper（誤りの読み替え、一覧の index、metadata の見積り）。
 final class DecompressorExactReadTests: XCTestCase {
     // MARK: - 7z filter の終端検査
 
@@ -128,6 +128,36 @@ final class DecompressorExactReadTests: XCTestCase {
             XCTAssertEqual(KaitoError.wrongPasswordIfStructural(error) as? KaitoError, error, "\(error)")
         }
         XCTAssertTrue(KaitoError.wrongPasswordIfStructural(CancellationError()) is CancellationError)
+    }
+
+    // MARK: - 一覧の index と metadata の見積り
+
+    /// 同じ index でも、別の一覧の entry は受け付けない。
+    func testRecordIndexAcceptsOnlyEntriesOfTheList() throws {
+        func entries(_ names: [String]) throws -> [ArchiveEntry] {
+            try ArchiveReader.open(data: TarTestSupport.makeTar(entries: names.map { HandTarEntry(name: $0) })).entries
+        }
+        let list = try entries(["a", "b"]), other = try entries(["a", "c", "d"])
+        XCTAssertEqual(try list.map { try list.recordIndex(of: $0, label: "udf") }, [0, 1])
+        for foreign in other.dropFirst() {
+            XCTAssertEqual(Self.failure { try list.recordIndex(of: foreign, label: "udf") },
+                           .notFound("udf entry index \(foreign.index)"))
+        }
+        XCTAssertEqual(Self.failure { try [ArchiveEntry]().recordIndex(of: list[0], label: "hfs+") }, .notFound("hfs+ entry index 0"))
+    }
+
+    func testEntryChargeMatchesTheCpioAndXarFormula() throws {
+        let name = "dir/é", components = ["dir", "é"], specific = ["uid": "501", "linkPath": "日本"]
+        // 固定分 256 + 元の名前 5 + 名前 6 + String 2 × 16 + component 3 + 2 + key と値 (3 + 3) + (8 + 6)。
+        XCTAssertEqual(MemoryLayout<String>.stride, 16)
+        let budget = MetadataBudget(ReadLimits(maxTotalMetadataSize: 648))
+        for total: UInt64 in [324, 648] {
+            try budget.chargeEntry(rawNameByteCount: 5, name: name, pathComponents: components, formatSpecific: specific)
+            XCTAssertEqual(budget.total, total)
+        }
+        XCTAssertEqual(Self.failure {
+            try budget.chargeEntry(rawNameByteCount: 0, name: "", pathComponents: [], formatSpecific: [:])
+        }, .limitExceeded("size 904 exceeds limit 648"))
     }
 
     // MARK: - 補助

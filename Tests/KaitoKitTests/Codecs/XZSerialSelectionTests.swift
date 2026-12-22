@@ -190,6 +190,45 @@ final class XZSerialSelectionTests: XCTestCase {
         return tally
     }
 
+    /// task の間で reader を渡す入れ物。reader は一度に一つの task だけが使う。
+    private struct Transfer: @unchecked Sendable { let reader: ArchiveReader }
+
+    /// 取消済みの task の中で最初の entry の stream を作り、0 byte かエラーになるまで読む。
+    private static func readInCancelledTask(_ reader: ArchiveReader, allowsNative: Bool) async -> Outcome {
+        let shared = Transfer(reader: reader), testing = Probe().testing(allowsNative: allowsNative)
+        return await Task.detached { () -> Outcome in
+            withUnsafeCurrentTask { $0?.cancel() }
+            // detached task は task-local を引き継がないので、ここで設定する。
+            return XZDecompressor.$testingSerialSelection.withValue(testing) { () -> Outcome in
+                var outcome = Outcome(), buffer = [UInt8](repeating: 0, count: 4_099)
+                do {
+                    let stream = try shared.reader.stream(shared.reader.entries[0])
+                    while true {
+                        let count = try buffer.withUnsafeMutableBytes { try stream.read(into: $0) }
+                        if count == 0 { return outcome }
+                        outcome.bytes.append(contentsOf: buffer.prefix(count))
+                    }
+                } catch { outcome.error = String(reflecting: error) }
+                return outcome
+            }
+        }.value
+    }
+
+    /// 取消済みの task での一本の thread の読取。native は byte を返さず `CancellationError` を投げ、Compression は全体を返す。
+    /// エラーが残るのはその stream だけで、同じ reader の新しい stream は取消されていない task で全体を返す。
+    private func assertCancelledTaskReadsNothing(_ fixture: String, password: String? = nil,
+                                                 file: StaticString = #filePath, line: UInt = #line) async throws {
+        let reader = try ArchiveReader.open(data: TestFixtures.base64(fixture),
+                                            options: ReaderOptions(password: password, decodeThreads: 1))
+        let body = try reader.read(reader.entries[0])
+        XCTAssertFalse(body.isEmpty, file: file, line: line)
+        let native = await Self.readInCancelledTask(reader, allowsNative: true)
+        XCTAssertEqual(native, Outcome(error: String(reflecting: CancellationError())), file: file, line: line)
+        XCTAssertEqual(try reader.stream(reader.entries[0]).readAll(), body, file: file, line: line)
+        let compression = await Self.readInCancelledTask(reader, allowsNative: false)
+        XCTAssertEqual(compression, Outcome(bytes: body), file: file, line: line)
+    }
+
     // MARK: - factory
 
     func testFactorySelectsNativeForEligibleLayoutsAndCompressionOtherwise() throws {
@@ -353,33 +392,51 @@ final class XZSerialSelectionTests: XCTestCase {
 
     // MARK: - checked-in fixture
 
-    func testFixtureMutationsGiveTheSameOutcomeOnBothPaths() throws {
-        let password = ZipModernFixtures.password
-        let fixtures: [(name: String, password: String?)] = [
-            ("pbzx/payload-xz.pbzx", nil), ("pbzx/payload-raw-xz.pbzx", nil), ("pbzx/text.pbzx", nil),
-            ("container/xar-xz.xar", nil), ("zip-modern/xz.zip", nil),
-            ("zip-modern/xz-aes.zip", password), ("zip-modern/xz-zipcrypto.zip", password)
-        ]
+    /// checked-in の書庫と、その切断・bit 反転を両経路で読み比べる。
+    /// `serialNative` は一本の thread で元の書庫を読んで native を選んだ回数、`replays` は変異を Compression で再生した回数。
+    @discardableResult
+    private func compareFixture(_ name: String, password: String? = nil) throws -> (serialNative: Int, replays: Int) {
         let widths = [1, 37, 4_099, 65_536]
-        for fixture in fixtures {
-            let original = try TestFixtures.base64(fixture.name)
-            var mutants = [(name: "original", bytes: original)] + outcomeMutations(original)
-            for offset in stride(from: 5, to: original.count, by: max(1, original.count / 40)) {
-                var bytes = original
-                bytes[offset] ^= UInt8(1 << (offset % 8))
-                mutants.append(("flip-\(offset)", bytes))
+        let original = try TestFixtures.base64(name)
+        var mutants = outcomeMutations(original)
+        for offset in stride(from: 5, to: original.count, by: max(1, original.count / 40)) {
+            var bytes = original
+            bytes[offset] ^= UInt8(1 << (offset % 8))
+            mutants.append(("flip-\(offset)", bytes))
+        }
+        var serialNative = 0, damaged = Tally()
+        for threads in [1, nil] as [Int?] {
+            let options = ReaderOptions(password: password, decodeThreads: threads)
+            var valid = Tally()
+            for bufferSize in widths {
+                let entries = assertSameOutcome(original, bufferSize: bufferSize, options: options, tally: &valid,
+                                                "\(name) original buffer=\(bufferSize)")
+                XCTAssertTrue(entries.allSatisfy { $0.error == nil }, name)
             }
-            var tally = Tally()
-            for threads in [1, nil] as [Int?] {
-                for (index, mutant) in mutants.enumerated() {
-                    let options = ReaderOptions(password: fixture.password, decodeThreads: threads)
-                    for bufferSize in index == 0 ? widths : [widths[index % widths.count]] {
-                        let entries = assertSameOutcome(mutant.bytes, bufferSize: bufferSize, options: options, tally: &tally,
-                                                        "\(fixture.name) \(mutant.name) buffer=\(bufferSize)")
-                        if index == 0 { XCTAssertTrue(entries.allSatisfy { $0.error == nil }, fixture.name) }
-                    }
-                }
+            XCTAssertEqual(valid.replays, 0, name)
+            if threads == 1 { serialNative = valid.native }
+            for (index, mutant) in mutants.enumerated() {
+                let bufferSize = widths[(index + 1) % widths.count]
+                assertSameOutcome(mutant.bytes, bufferSize: bufferSize, options: options, tally: &damaged,
+                                  "\(name) \(mutant.name) buffer=\(bufferSize)")
             }
+        }
+        return (serialNative, damaged.replays)
+    }
+
+    func testPbzxFixtureMutationsGiveTheSameOutcomeOnBothPaths() throws {
+        for name in ["pbzx/payload-xz.pbzx", "pbzx/payload-raw-xz.pbzx", "pbzx/text.pbzx"] {
+            try compareFixture(name)
+        }
+    }
+
+    func testXarFixtureMutationsGiveTheSameOutcomeOnBothPaths() throws {
+        try compareFixture("container/xar-xz.xar")
+    }
+
+    func testZipFixtureMutationsGiveTheSameOutcomeOnBothPaths() throws {
+        for name in ["zip-modern/xz.zip", "zip-modern/xz-aes.zip", "zip-modern/xz-zipcrypto.zip"] {
+            try compareFixture(name, password: name == "zip-modern/xz.zip" ? nil : ZipModernFixtures.password)
         }
     }
 

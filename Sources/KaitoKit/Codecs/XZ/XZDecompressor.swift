@@ -21,7 +21,9 @@ final class XZDecompressor: Decompressor {
 
     /// 検証済みの入力範囲。枠全体を歩く検証を、経路の選択と decoder の初期化で共有する。
     private struct Prepared {
-        let input: ChunkedSourceInput
+        let source: any ByteSource
+        let offset: UInt64
+        let end: UInt64
         let window: BoundedByteSource
         let layout: XZStreamLayout
     }
@@ -96,19 +98,21 @@ final class XZDecompressor: Decompressor {
         }
         let end = try Checked.add(offset, size)
         guard end <= source.length else { throw KaitoError.truncated }
-        let input = ChunkedSourceInput(
-            source: source, offset: offset, endOffset: end, chunkSize: Self.chunkSize
-        )
+        // 入力の buffer は Compression の経路だけが確保する。先読みの通知は native の経路でも要るので、
+        // `ChunkedSourceInput` の生成に任せず、ここで検証より先に行う（同じ範囲の二度目の通知は無視される）。
+        hintByteRange(source: source, offset: offset, count: min(size, 16 << 20))
         let window = try BoundedByteSource(source: source, baseOffset: offset, length: size)
         let layout = try XZResourceValidator.validate(
             source: window, dictionaryLimit: limits.maxDictionarySize, recorder: recorder
         )
-        return Prepared(input: input, window: window, layout: layout)
+        return Prepared(source: source, offset: offset, end: end, window: window, layout: layout)
     }
 
     private init(_ prepared: Prepared, limits: ReadLimits, recorder: CompressedTarMapRecorder?) throws {
         self.recorder = recorder
-        self.input = prepared.input
+        self.input = ChunkedSourceInput(
+            source: prepared.source, offset: prepared.offset, endOffset: prepared.end, chunkSize: Self.chunkSize
+        )
         if prepared.layout.hasRISCVFilter {
             guard XZNativeDecompressor.isEligible(prepared.layout) else {
                 throw KaitoError.unsupportedMethod("XZ RISC-V filter chain")

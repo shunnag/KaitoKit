@@ -1,5 +1,6 @@
 internal import Foundation
 @_spi(TarEditLayout) @testable internal import KaitoKit
+internal import Synchronization
 internal import XCTest
 internal import zlib
 
@@ -252,6 +253,38 @@ final class XZSerialSelectionTests: XCTestCase {
             XCTAssertEqual(try drain(decoder, bufferSize: 65_536), body)
         }
     }
+
+    #if os(macOS)
+    /// memory map した書庫の先読みは、選んだ経路によらず、圧縮範囲に一度だけ通知される。
+    func testFactoryAnnouncesTheCompressedRangeOnBothPaths() throws {
+        final class Advice: Sendable { let ranges = Mutex<[Range<UInt>]>([]) }
+        let packed = try xz(Self.body, ["-1"])
+        let padding = Data(repeating: 0xa5, count: 100_000)
+        let directory = try TestFixtures.makeTemporaryDirectory(label: "xz-serial-read-ahead")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("archive.bin")
+        try (padding + packed + padding).write(to: url)
+        let mapped = try Data(contentsOf: url, options: .alwaysMapped)
+        for allowsNative in [true, false] {
+            let advice = Advice(), probe = Probe()
+            let source = DataByteSource.$testingDidAdvise.withValue({ range in advice.ranges.withLock { $0.append(range) } }) {
+                DataByteSource(mapped)
+            }
+            let decoder = try XZDecompressor.makeSerial(source: source, offset: UInt64(padding.count),
+                                                        compressedSize: UInt64(packed.count), limits: ReadLimits(),
+                                                        expectedSize: UInt64(Self.body.count),
+                                                        testing: probe.testing(allowsNative: allowsNative))
+            XCTAssertEqual(probe.nativeCount, allowsNative ? 1 : 0)
+            let page = UInt(getpagesize())
+            let lower = source.data.withUnsafeBytes { UInt(bitPattern: $0.baseAddress!) } + UInt(padding.count)
+            let upper = lower + UInt(packed.count)
+            let expected = [(lower - lower % page)..<(((upper - 1) / page + 1) * page)]
+            XCTAssertEqual(advice.ranges.withLock { $0 }, expected, "native=\(allowsNative)")
+            XCTAssertEqual(try drain(decoder, bufferSize: 65_536), Self.body)
+            XCTAssertEqual(advice.ranges.withLock { $0 }, expected, "native=\(allowsNative)")
+        }
+    }
+    #endif
 
     func testFactoryReportsInvalidInputLikeTheCompressionDecoder() throws {
         let packed = try xz(Self.text(40_000), ["-1"])

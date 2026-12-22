@@ -6,6 +6,26 @@ import Foundation
 
 /// Apple Compression による streaming XZ decoder。RISC-V は native decoder に委譲する。
 final class XZDecompressor: Decompressor {
+    /// `makeSerial` の選択を固定・観測する。試験だけが設定する。
+    struct SerialTesting: Sendable {
+        /// false なら適格な配置も Compression で復号する。
+        var allowsNative = true
+        /// native decoder が Compression で再生した回数の記録先。
+        var diagnostics: ParallelXZDecompressor.Diagnostics?
+        /// 選んだ経路（native なら true）を受け取る。
+        var didSelect: (@Sendable (_ native: Bool) -> Void)?
+    }
+    /// task-local なので `LeafDecodePool` の worker からは見えない。worker の中で decoder を作る呼出元は、
+    /// 仕事を作る時点で読み、引数で渡す。
+    @TaskLocal static var testingSerialSelection: SerialTesting?
+
+    /// 検証済みの入力範囲。枠全体を歩く検証を、経路の選択と decoder の初期化で共有する。
+    private struct Prepared {
+        let input: ChunkedSourceInput
+        let window: BoundedByteSource
+        let layout: XZStreamLayout
+    }
+
     /// 入力の補充単位と、一回の read で返す出力の上限。`XZNativeDecompressor.holdback` はこの値に合わせる。
     static let chunkSize = 256 * 1_024
     private static let signature: [UInt8] = [0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00]
@@ -23,9 +43,51 @@ final class XZDecompressor: Decompressor {
     private let recorder: CompressedTarMapRecorder?
     private var nativeRISCV: XZNativeDecompressor?
 
-    init(source: any ByteSource, offset: UInt64 = 0, compressedSize: UInt64? = nil,
-         limits: ReadLimits, recorder: CompressedTarMapRecorder? = nil) throws {
-        self.recorder = recorder
+    convenience init(source: any ByteSource, offset: UInt64 = 0, compressedSize: UInt64? = nil,
+                     limits: ReadLimits, recorder: CompressedTarMapRecorder? = nil) throws {
+        try self.init(
+            Self.prepare(source: source, offset: offset, compressedSize: compressedSize, limits: limits, recorder: recorder),
+            limits: limits, recorder: recorder
+        )
+    }
+
+    /// 入力を一度だけ検証し、直列の decoder を選ぶ。規則は `ParallelXZDecompressor` の直列の枝と同じで、
+    /// LZMA2 だけの chain は KaitoKit の decoder、それ以外は Compression で復号する。
+    ///
+    /// 出力の合計が `maxEntrySize` を超える入力と、`expectedSize` と違う入力は Compression に残す。
+    /// 長さの誤りは外側の層が復号の途中で見つけるので、それまでに返す byte 数が read の区切りで変わるため。
+    /// - Parameter expectedSize: container が宣言する展開後の長さ。無ければ nil。
+    static func makeSerial(source: any ByteSource, offset: UInt64 = 0, compressedSize: UInt64? = nil,
+                           limits: ReadLimits, expectedSize: UInt64?,
+                           recorder: CompressedTarMapRecorder? = nil,
+                           testing: SerialTesting? = testingSerialSelection) throws -> any Decompressor {
+        let prepared = try prepare(source: source, offset: offset, compressedSize: compressedSize,
+                                   limits: limits, recorder: recorder)
+        let native = testing?.allowsNative != false
+            && selectsNative(prepared.layout, limits: limits, expectedSize: expectedSize)
+        testing?.didSelect?(native)
+        guard native else { return try XZDecompressor(prepared, limits: limits, recorder: recorder) }
+        return NativeXZSerialDecompressor(XZNativeDecompressor(
+            source: prepared.window, layout: prepared.layout, limits: limits, recorder: recorder,
+            diagnostics: testing?.diagnostics
+        ))
+    }
+
+    private static func selectsNative(_ layout: XZStreamLayout, limits: ReadLimits, expectedSize: UInt64?) -> Bool {
+        guard XZNativeDecompressor.isEligible(layout) else { return false }
+        var total: UInt64 = 0
+        for stream in layout.streams {
+            for block in stream.blocks {
+                let (sum, overflow) = total.addingReportingOverflow(block.outputSize)
+                guard !overflow, sum <= limits.maxEntrySize else { return false }
+                total = sum
+            }
+        }
+        return expectedSize == nil || expectedSize == total
+    }
+
+    private static func prepare(source: any ByteSource, offset: UInt64, compressedSize: UInt64?,
+                                limits: ReadLimits, recorder: CompressedTarMapRecorder?) throws -> Prepared {
         let size: UInt64
         if let compressedSize {
             size = compressedSize
@@ -34,19 +96,25 @@ final class XZDecompressor: Decompressor {
         }
         let end = try Checked.add(offset, size)
         guard end <= source.length else { throw KaitoError.truncated }
-        self.input = ChunkedSourceInput(
+        let input = ChunkedSourceInput(
             source: source, offset: offset, endOffset: end, chunkSize: Self.chunkSize
         )
         let window = try BoundedByteSource(source: source, baseOffset: offset, length: size)
         let layout = try XZResourceValidator.validate(
             source: window, dictionaryLimit: limits.maxDictionarySize, recorder: recorder
         )
-        if layout.hasRISCVFilter {
-            guard XZNativeDecompressor.isEligible(layout) else {
+        return Prepared(input: input, window: window, layout: layout)
+    }
+
+    private init(_ prepared: Prepared, limits: ReadLimits, recorder: CompressedTarMapRecorder?) throws {
+        self.recorder = recorder
+        self.input = prepared.input
+        if prepared.layout.hasRISCVFilter {
+            guard XZNativeDecompressor.isEligible(prepared.layout) else {
                 throw KaitoError.unsupportedMethod("XZ RISC-V filter chain")
             }
             nativeRISCV = XZNativeDecompressor(
-                source: window, layout: layout, limits: limits, recorder: recorder
+                source: prepared.window, layout: prepared.layout, limits: limits, recorder: recorder
             )
             return
         }
@@ -203,5 +271,23 @@ final class XZDecompressor: Decompressor {
             throw KaitoError.malformed("XZ stream has trailing bytes")
         }
         return cursor
+    }
+}
+
+/// `XZNativeDecompressor` へ渡す buffer を、両経路が一回の read で返す上限（256 KiB）で区切る。
+///
+/// native decoder は失敗を Compression で再生する間、渡された buffer と同じ長さの領域を read ごとに確保する。
+/// entry 全体の長さの buffer（`EntryStream.readAll`）をそのまま渡すと、壊れた入力の費用が entry 長の二乗で増える。
+/// どちらの経路も 256 KiB を超えて返さないので、返す byte 列は変わらない。
+private final class NativeXZSerialDecompressor: Decompressor {
+    private let native: XZNativeDecompressor
+
+    init(_ native: XZNativeDecompressor) { self.native = native }
+
+    var isFinished: Bool { native.isFinished }
+
+    func read(into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
+        try native.read(into: UnsafeMutableRawBufferPointer(
+            rebasing: buffer[..<min(buffer.count, XZDecompressor.chunkSize)]))
     }
 }

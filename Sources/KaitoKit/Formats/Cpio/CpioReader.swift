@@ -118,14 +118,14 @@ final class CpioReader: FormatReader {
             let parts = try ArchivePath.components(of: name, limit: limits.maxPathComponentCount, label: "cpio path component count")
             var specific = ["variant": header.variant.rawValue, "uid": String(header.uid), "gid": String(header.gid),
                 "nlink": String(header.nlink), "ino": String(header.ino), "dev": String(header.dev)]
-            if header.variant == .crc { specific["check"] = String(format: "%08x", header.check) }
+            if header.variant == .crc { specific["check"] = HexEncoding.lowercase(header.check, minimumWidth: 8) }
             if concatenated { specific["archiveIndex"] = String(item.archiveIndex) }
             if header.nlink > 1, record.kind == .file || record.kind == .symlink {
                 specific["hardLinkGroup"] = "\(item.archiveIndex):\(header.dev):\(header.ino)"
             }
             if record.kind == .other {
                 // HP-UX sentinel は解釈せず、元 field bytes の hex 表示だけを保持する。
-                specific["rdev"] = header.rawRdev.map { String(format: "%02x", $0) }.joined()
+                specific["rdev"] = HexEncoding.lowercase(header.rawRdev)
             }
             if let link = item.link {
                 let target = names.resolve(link)

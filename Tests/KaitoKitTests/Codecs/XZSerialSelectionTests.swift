@@ -489,7 +489,8 @@ final class XZSerialSelectionTests: XCTestCase {
             // 一本の thread では葉を呼出元で復号するので、task-local の設定が届く。
             assertSameOutcome(bytes, bufferSize: 65_536, options: ReaderOptions(decodeThreads: 1), tally: &tally, "mutant \(index)")
         }
-        XCTAssertEqual(tally.native, 0)
+        XCTAssertGreaterThan(tally.native, 0)
+        XCTAssertGreaterThan(tally.replays, 0)
     }
 
     // MARK: - XZ の外側の checksum

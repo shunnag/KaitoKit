@@ -49,8 +49,11 @@ enum TarParser {
             }
 
             try byteReader.seek(to: offset)
-            let headerBytes = Array(try byteReader.readBytes(TarHeaderBlock.size))
-            guard headerBytes.count == TarHeaderBlock.size else { throw KaitoError.truncated }
+            // read(into:) は 512 byte を満たすか、readBytes と同じ条件で投げる。
+            let headerBytes = try [UInt8](unsafeUninitializedCapacity: TarHeaderBlock.size) { storage, count in
+                try byteReader.read(into: UnsafeMutableRawBufferPointer(storage))
+                count = TarHeaderBlock.size
+            }
             if headerBytes.allSatisfy({ $0 == 0 }) {
                 foundTerminator = true
                 break

@@ -58,6 +58,14 @@ final class XZDecompressor: Decompressor {
     ///
     /// 出力の合計が `maxEntrySize` を超える入力と、`expectedSize` と違う入力は Compression に残す。
     /// 長さの誤りは外側の層が復号の途中で見つけるので、それまでに返す byte 数が read の区切りで変わるため。
+    ///
+    /// XZ 自身の誤りでは、どちらを選んでも同じ byte 列の後に同じエラーになる。選択で結果が変わるのは次の二つ。
+    /// - container の checksum（ZIP の CRC-32、xar の `extracted-checksum`）だけが合わない入力。エラーは同じだが、
+    ///   それまでに返す byte 数が違うことがある。外側の層は照合に失敗した最後の read の分を返さず、Compression は
+    ///   圧縮入力の窓（256 KiB）の境目で短く返すので、窓を越える入力では最後の read の長さが変わるため。
+    /// - 取消済みの task での read。native は復号の途中で取消しを確かめて `CancellationError` を投げ、
+    ///   Compression は確かめずに復号を続ける。
+    ///
     /// - Parameter expectedSize: container が宣言する展開後の長さ。無ければ nil。
     static func makeSerial(source: any ByteSource, offset: UInt64 = 0, compressedSize: UInt64? = nil,
                            limits: ReadLimits, expectedSize: UInt64?,

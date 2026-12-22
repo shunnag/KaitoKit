@@ -22,11 +22,8 @@ final class LZ4LegacyTests: XCTestCase {
         return output
     }
     private func lz4() throws -> String {
-        guard let path = ["/opt/homebrew/bin/lz4", "/usr/local/bin/lz4", "/usr/bin/lz4"]
-            .first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
-            throw XCTSkip("The independent LZ4 CLI is required for this comparison")
-        }
-        return path
+        try ExternalTool.lz4.require(reason: "The independent LZ4 CLI is required for this comparison")
+        return ExternalTool.lz4.path
     }
 
     func testLegacyAndModernConcatenationWithEverySkippableMagic() throws {

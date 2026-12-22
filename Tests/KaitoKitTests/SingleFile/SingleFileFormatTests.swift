@@ -216,10 +216,8 @@ final class SingleFileFormatTests: XCTestCase {
     }
 
     func testXZStreamingConcatenationPaddingAndFooterCompletion() throws {
-        let tool = "/opt/homebrew/bin/xz"
-        guard FileManager.default.isExecutableFile(atPath: tool) else {
-            throw XCTSkip("xz command is not installed")
-        }
+        try ExternalTool.xz.require(reason: "xz command is not installed")
+        let tool = ExternalTool.xz.path
         let first = Data("xz member one\n".utf8)
         let second = Data((0..<70_000).map { UInt8(truncatingIfNeeded: $0 * 17) })
         let firstStream = try compress(executable: tool, input: first)
@@ -421,9 +419,9 @@ final class SingleFileFormatTests: XCTestCase {
             (.gzip, try compress(executable: "/usr/bin/gzip", input: plaintext)),
             (.bzip2, try compress(executable: "/usr/bin/bzip2", input: plaintext))
         ]
-        if FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/xz") {
+        if let xz = try ExternalTool.xz.optionalPath() {
             seeds.append((.xz, try compress(
-                executable: "/opt/homebrew/bin/xz",
+                executable: xz,
                 input: plaintext
             )))
         }

@@ -52,12 +52,8 @@ final class RARMultiVolumeSFXTests: XCTestCase {
     }
 
     func testUnrarAcceptsReferenceSFXSets() throws {
-        let candidates = ["/opt/homebrew/bin/unrar", "/usr/local/bin/unrar"]
-        guard let unrar = candidates.first(where: {
-            FileManager.default.isExecutableFile(atPath: $0)
-        }) else {
-            throw XCTSkip("unrar is unavailable")
-        }
+        try ExternalTool.unrar.require(reason: "unrar is unavailable")
+        let unrar = ExternalTool.unrar.path
         for item in sets {
             let (directory, firstURL) = try writeSet(item)
             defer { try? FileManager.default.removeItem(at: directory) }

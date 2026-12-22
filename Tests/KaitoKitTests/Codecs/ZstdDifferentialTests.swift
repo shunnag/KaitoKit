@@ -12,13 +12,11 @@ extension ZstdTuning {
 }
 
 final class ZstdDifferentialTests: XCTestCase {
-    // ExternalTool.zstd に寄せると KAITO_ZSTD と KAITO_REQUIRE_ZSTD を読み、CI では skip が失敗に変わる。その方針が決まるまで PATH だけを探して skip する。
+    // 場所だけ ExternalTool.zstd と共通にする。require() にすると KAITO_REQUIRE_ZSTD=1 の CI で skip が失敗に変わる。
+    // その方針が決まるまで、無ければ必ず skip する。
     private func tool() throws -> String {
-        let paths = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
-            + ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
-        guard let path = paths.map({ $0 + "/zstd" }).first(where: {
-            FileManager.default.isExecutableFile(atPath: $0)
-        }) else { throw XCTSkip("zstd CLI がありません") }
+        guard let path = ExternalTool.zstd.resolvedPath,
+              FileManager.default.isExecutableFile(atPath: path) else { throw XCTSkip("zstd CLI がありません") }
         return path
     }
 

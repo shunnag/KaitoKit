@@ -151,9 +151,9 @@ final class SingleFileParallelDecodeTests: XCTestCase {
         XCTAssertEqual(failed.error, .checksumMismatch(entry: 0))
         XCTAssertTrue(failed.bytes.starts(with: expected))
         _ = try compare(.lzip, good, expectParallel: false)
-        if FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/lzip") {
+        if let lzip = try ExternalTool.lzip.optionalPath() {
             let body = ParallelXZTestSupport.random(65_539)
-            let member = try ZipTestSupport.checkedRun("/opt/homebrew/bin/lzip", arguments: ["-1", "-c"], standardInput: body).standardOutput
+            let member = try ZipTestSupport.checkedRun(lzip, arguments: ["-1", "-c"], standardInput: body).standardOutput
             XCTAssertEqual(try compare(.lzip, member + member + member, chunks: [1_009, 65_537]).bytes, body + body + body)
         }
     }

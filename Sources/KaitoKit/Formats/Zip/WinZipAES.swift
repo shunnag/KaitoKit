@@ -797,18 +797,4 @@ private enum ZipCommonCrypto {
     static func hmacSHA1(data: Data, key: Data) -> Data {
         Data(CommonCryptoPrimitives.hmacSHA1(data: data, key: key))
     }
-
-    /// ECB は CTR の鍵流生成にのみ使う。
-    static func aesECBEncrypt(blocks: [UInt8], key: Data) throws -> [UInt8] {
-        guard !blocks.isEmpty, blocks.count.isMultiple(of: kCCBlockSizeAES128) else {
-            throw KaitoError.malformed("AES-ECB input is not block aligned")
-        }
-        do {
-            return try CommonCryptoPrimitives.aesECBEncrypt(blocks: blocks, key: key)
-        } catch {
-            throw KaitoError.malformed(
-                "CommonCrypto AES-ECB failed (\(error.status), \(error.outputLength) bytes)"
-            )
-        }
-    }
 }

@@ -606,25 +606,23 @@ package enum Extractor {
 
     private static func write(_ stream: EntryStream, to descriptor: Int32, reserve: UInt64?, maximum: UInt64?) throws {
         var remainingFileBytes = maximum
-        let capacity = Int(max(1, min(UInt64(copyBufferSize), stream.remaining)))
-        let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: capacity, alignment: 8)
-        defer { buffer.deallocate() }
-        while true {
-            try Task.checkCancellation()
-            let count = try stream.read(into: buffer)
-            try Task.checkCancellation()
-            if count == 0 { break }
+        try readChunks(of: stream) { chunk in
+            let count = UInt64(chunk.count)
             if let remaining = remainingFileBytes {
-                guard UInt64(count) <= remaining else { throw KaitoError.io(EFBIG) }
-                remainingFileBytes = remaining - UInt64(count)
+                guard count <= remaining else { throw KaitoError.io(EFBIG) }
+                remainingFileBytes = remaining - count
             }
-            try checkSpace(on: descriptor, for: UInt64(count), reserve: reserve)
-            // Only bytes initialized by the immediately preceding read are written.
-            try writeAll(UnsafeRawBufferPointer(rebasing: buffer[..<count]), to: descriptor)
+            try checkSpace(on: descriptor, for: count, reserve: reserve)
+            try writeAll(chunk, to: descriptor)
         }
     }
 
     private static func drain(_ stream: EntryStream) throws {
+        try readChunks(of: stream) { _ in }
+    }
+
+    /// stream を終端まで `copyBufferSize` 以下の塊で読み、読めた分を `consume` へ渡す。取消しは read の前後で調べる。
+    private static func readChunks(of stream: EntryStream, _ consume: (UnsafeRawBufferPointer) throws -> Void) throws {
         let capacity = Int(max(1, min(UInt64(copyBufferSize), stream.remaining)))
         let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: capacity, alignment: 8)
         defer { buffer.deallocate() }
@@ -633,6 +631,8 @@ package enum Extractor {
             let count = try stream.read(into: buffer)
             try Task.checkCancellation()
             if count == 0 { break }
+            // Only bytes initialized by the immediately preceding read are passed on.
+            try consume(UnsafeRawBufferPointer(rebasing: buffer[..<count]))
         }
     }
 

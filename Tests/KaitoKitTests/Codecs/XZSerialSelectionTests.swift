@@ -440,7 +440,12 @@ final class XZSerialSelectionTests: XCTestCase {
 
     func testZipFixtureMutationsGiveTheSameOutcomeOnBothPaths() throws {
         for name in ["zip-modern/xz.zip", "zip-modern/xz-aes.zip", "zip-modern/xz-zipcrypto.zip"] {
-            try compareFixture(name, password: name == "zip-modern/xz.zip" ? nil : ZipModernFixtures.password)
+            let encrypted = name != "zip-modern/xz.zip"
+            let counts = try compareFixture(name, password: encrypted ? ZipModernFixtures.password : nil)
+            XCTAssertGreaterThan(counts.serialNative, 0, name)
+            // 暗号化 entry の変異は HMAC か XZ の枠の検証で拒まれ、decoder まで届かない。
+            // 暗号化 entry での再生は testReplayOverZipCryptoInputMatchesCompression が確かめる。
+            if !encrypted { XCTAssertGreaterThan(counts.replays, 0, name) }
         }
     }
 
@@ -637,6 +642,53 @@ final class XZSerialSelectionTests: XCTestCase {
         }
         XCTAssertEqual(tally.native, 3)
         XCTAssertEqual(tally.replays, 0)
+    }
+
+    /// ZipCrypto で暗号化する。`ZipCryptoKeys` は復号だけを持つので、鍵の写しで鍵列の次の byte を求め、
+    /// できた暗号文を復号させて鍵を平文で進める。
+    private static func zipCrypto(_ packed: Data, crc32: UInt32, password: String) -> Data {
+        var plain = Data(repeating: 0x5a, count: ZipCrypto.headerSize - 1)
+        plain.append(UInt8(crc32 >> 24))
+        plain.append(packed)
+        var keys = ZipCryptoKeys(password: password)
+        plain.withUnsafeMutableBytes { bytes in
+            for index in bytes.indices {
+                var copy = keys, key: UInt8 = 0
+                withUnsafeMutableBytes(of: &key) { copy.decryptInPlace($0) }
+                let encrypted = bytes[index] ^ key
+                bytes[index] = encrypted
+                keys.decryptInPlace(UnsafeMutableRawBufferPointer(rebasing: bytes[index..<(index + 1)]))
+                bytes[index] = encrypted
+            }
+        }
+        return plain
+    }
+
+    /// ZipCrypto の entry は復号しながら読む source を先頭から読み直して再生する。壊れた XZ を暗号化して、
+    /// 復号の途中の失敗でも、エラーとそれまでに返す byte 列が Compression と同じことを確かめる。
+    func testReplayOverZipCryptoInputMatchesCompression() throws {
+        let body = Self.text(600_000)
+        let mutants = try payloadMutations(xz(body, ["-1", "--block-size=200000"]))
+        var tally = Tally(), prefixes = 0
+        for mutant in mutants {
+            let encrypted = Self.zipCrypto(mutant.bytes, crc32: CRC32.checksum(body), password: "secret")
+            let archive = try ZipTestSupport.makeArchive(entries: [HandZipEntry(name: "body.bin", uncompressedData: body,
+                                                                               compressedData: encrypted, method: 95, flags: 0x0801)])
+            for bufferSize in [4_099, 1 << 20] {
+                let entries = assertSameOutcome(archive, bufferSize: bufferSize, options: ReaderOptions(password: "secret"),
+                                                tally: &tally, "\(mutant.name) buffer=\(bufferSize)")
+                XCTAssertNotNil(entries.first?.error, mutant.name)
+                if entries.first?.bytes.isEmpty == false { prefixes += 1 }
+            }
+        }
+        XCTAssertEqual(tally.replays, 2 * mutants.count)
+        XCTAssertGreaterThan(prefixes, mutants.count)
+    }
+
+    func testSerialZipMethod95ReadInACancelledTaskThrowsCancellation() async throws {
+        try await assertCancelledTaskReadsNothing("zip-modern/xz.zip")
+        // ZipCrypto の entry は thread 数によらずこの経路を通る。
+        try await assertCancelledTaskReadsNothing("zip-modern/xz-zipcrypto.zip", password: ZipModernFixtures.password)
     }
 
     // MARK: - UDIF

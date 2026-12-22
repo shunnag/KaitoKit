@@ -8,8 +8,8 @@ import Foundation
 // input; user. The types document the details.
 //
 // Bit readers
-// - LSBFirstBitReader (public): LSB first; [UInt8]; missing bits read as zero and
-//   set a sticky `overrun`; public API, no user inside KaitoKit.
+// - LSBFirstBitReader (public, deprecated): LSB first; [UInt8]; missing bits read
+//   as zero and set a sticky `overrun`; no user inside KaitoKit.
 // - MSBFirstBitReader (public): MSB first; [UInt8] or a borrowed pointer; missing
 //   bits read as zero and set a sticky `overrun`; RAR15Decoder, RAR20Decoder.
 // - LHAStaticBitCursor: MSB first; pointer plus 8 sentinel bytes; sticky `overrun`
@@ -74,6 +74,7 @@ import Foundation
 /// Reads may request from zero through 32 bits. Reading beyond the supplied
 /// buffer returns zero for missing bits and sets `overrun`; callers must check
 /// that flag before accepting parsed data.
+@available(*, deprecated, message: "KaitoKit does not use this reader. Keep your own copy if you need it.")
 public struct LSBFirstBitReader: Sendable {
     private let bytes: [UInt8]
     private var byteOffset: Int

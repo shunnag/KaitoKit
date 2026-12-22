@@ -38,7 +38,8 @@ final class CpioReader: FormatReader {
         var offset: UInt64 = 0
         var archiveIndex = 0
         var afterTrailer = false
-        var metadata: UInt64 = 0
+        // 解析中の pending と公開する entry を同時に持つので、両方を合算して制限する。
+        let budget = MetadataBudget(limits)
         var pending: [Pending] = []
         var headerCount = 0
         while offset < source.length {
@@ -91,8 +92,7 @@ final class CpioReader: FormatReader {
                         link = target
                     }
                 }
-                metadata = try Checked.add(metadata, UInt64(256 + name.count + (link?.count ?? 0)))
-                try Checked.size(metadata, limit: limits.maxTotalMetadataSize)
+                try budget.charge(UInt64(256 + name.count + (link?.count ?? 0)))
                 let size = kind == .file || kind == .symlink ? storedSize : 0
                 pending.append(Pending(name: name, link: link, archiveIndex: archiveIndex,
                     record: Record(header: header, offset: layout.data, size: size, incomplete: incomplete, kind: kind)))
@@ -132,11 +132,7 @@ final class CpioReader: FormatReader {
                 try ArchivePath.validateComponentCount(of: target, limit: limits.maxPathComponentCount, label: "cpio path component count")
                 specific["linkPath"] = target
             }
-            var cost = UInt64(256 + item.name.count + name.utf8.count + parts.count * MemoryLayout<String>.stride)
-            for part in parts { cost = try Checked.add(cost, UInt64(part.utf8.count)) }
-            for (key, value) in specific { cost = try Checked.add(cost, UInt64(key.utf8.count + value.utf8.count)) }
-            metadata = try Checked.add(metadata, cost)
-            try Checked.size(metadata, limit: limits.maxTotalMetadataSize)
+            try budget.chargeEntry(rawNameByteCount: item.name.count, name: name, pathComponents: parts, formatSpecific: specific)
             entries.append(ArchiveEntry(index: entries.count,
                 rawName: RawName(bytes: item.name, declaredEncoding: nil, isDirectoryHint: record.kind == .directory),
                 name: name, pathComponents: parts, kind: record.kind, uncompressedSize: record.size, compressedSize: record.size,

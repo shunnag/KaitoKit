@@ -52,7 +52,7 @@ final class ArReader: FormatReader {
         var offset: UInt64 = 8
         var table: (offset: UInt64, size: UInt64)?
         var tableBytes: [UInt8]?
-        var metadata: UInt64 = 0
+        let budget = MetadataBudget(limits)
         var pending: [Pending] = []
         func checkNameSize(_ size: UInt64) throws {
             guard size <= Self.maximumNameSize, size <= limits.maxMetadataSize else {
@@ -91,8 +91,7 @@ final class ArReader: FormatReader {
                 guard header.size <= limits.maxMetadataSize else { throw KaitoError.limitExceeded("ar string table size") }
                 // 名前を決める metadata の欠損は recovery でも受理しない。
                 guard layout.end <= source.length else { throw KaitoError.truncated }
-                metadata = try Checked.add(metadata, header.size)
-                try Checked.size(metadata, limit: limits.maxTotalMetadataSize)
+                try budget.charge(header.size)
                 table = (layout.data, header.size)
                 hidden = true
             case .symbolTable:
@@ -130,8 +129,7 @@ final class ArReader: FormatReader {
             guard !incomplete || options.recoverDamagedArchives else { throw KaitoError.truncated }
             if !hidden {
                 guard pending.count < limits.maxEntryCount else { throw KaitoError.limitExceeded("ar entry count") }
-                metadata = try Checked.add(metadata, UInt64(256 + name.count))
-                try Checked.size(metadata, limit: limits.maxTotalMetadataSize)
+                try budget.charge(UInt64(256 + name.count))
                 let size = try Checked.sub(min(layout.end, source.length), dataOffset)
                 pending.append(Pending(name: name, nameForm: nameForm,
                     record: Record(header: header, headerOffset: offset, offset: dataOffset, size: size, incomplete: incomplete)))
@@ -153,11 +151,11 @@ final class ArReader: FormatReader {
             var specific = ["nameForm": item.nameForm, "headerOffset": String(record.headerOffset)]
             if let uid = header.uid { specific["uid"] = String(uid) }
             if let gid = header.gid { specific["gid"] = String(gid) }
+            // 固定分の 256 byte と元の名前は pending で足したので、chargeEntry は使わず復号後の分だけを足す。
             var cost = UInt64(name.utf8.count + parts.count * MemoryLayout<String>.stride)
             for part in parts { cost = try Checked.add(cost, UInt64(part.utf8.count)) }
             for (key, value) in specific { cost = try Checked.add(cost, UInt64(key.utf8.count + value.utf8.count)) }
-            metadata = try Checked.add(metadata, cost)
-            try Checked.size(metadata, limit: limits.maxTotalMetadataSize)
+            try budget.charge(cost)
             entries.append(ArchiveEntry(index: entries.count,
                 rawName: RawName(bytes: item.name, declaredEncoding: nil, isDirectoryHint: false),
                 name: name, pathComponents: parts, kind: .file, uncompressedSize: record.size, compressedSize: record.size,

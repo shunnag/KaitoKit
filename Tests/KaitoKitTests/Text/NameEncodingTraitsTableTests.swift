@@ -83,6 +83,41 @@ final class NameEncodingTraitsTableTests: XCTestCase {
         XCTAssertEqual(detected(4_096), .foundation(.japaneseEUC))
     }
 
+    /// 全候補の採点は、名前の間の区切りも上限に数える。標本の順は西欧の 7、10 byte の名前、キリル文字の 12 byte の名前で、
+    /// 三件目は区切り 2 byte を足した 31 byte から入る。順と上限は同じ規則を Python で計算した値。
+    func testArchiveScoringCountsSeparatorsBetweenNames() throws {
+        let western = try ["Été.txt", "Façade.txt"].map { Array(try XCTUnwrap($0.data(using: .windowsCP1252))) }
+        let cyrillic = Array(try XCTUnwrap("Старый город".data(using: .windowsCP1251)))
+        XCTAssertEqual((western + [cyrillic]).map(\.count), [7, 10, 12])
+        func detected(_ limit: Int) -> ArchiveNameEncoding? {
+            EncodingDetector.detectArchiveNameEncoding(names: [cyrillic] + western, policy: .automatic(likelyLanguage: nil),
+                                                       maximumBatchByteCount: limit)
+        }
+        XCTAssertEqual(detected(30), .foundation(.windowsCP1252))
+        XCTAssertEqual(detected(31), .foundation(.windowsCP1251))
+    }
+
+    /// CP932 だけに読める名前と EUC-JP だけに読める名前が同数なら、曖昧な名前がなくても全名前の標本を Foundation に渡す。
+    /// 票は名前の数、全候補の採点は byte 数で重み付けるので、CP932 の名前を長くして日本語の候補を先に勝たせる。
+    /// 標本は重複の件数を保つ。空の名前は厳密 UTF-8 なので、標本にも件数にも入らない。期待値は同じ規則を Python で計算した値。
+    func testTiedJapaneseArchiveSamplesAllLegacyNames() throws {
+        let distinct = try (0..<3).flatMap { i -> [[UInt8]] in
+            let suffix = String(repeating: "0", count: i * 7) + ".txt"
+            return [Array(try XCTUnwrap(("日本語の資料をまとめた長い名前" + suffix).data(using: .shiftJIS))),
+                    Array(try XCTUnwrap(("語" + suffix).data(using: .japaneseEUC)))]
+        }
+        let names = distinct.flatMap { Array(repeating: $0, count: 100) }
+        for input in [names, Array(repeating: [], count: 50) + names] {
+            let (encoding, metrics) = EncodingDetector.detectArchiveEncodingWithMetrics(
+                names: input, policy: .automatic(likelyLanguage: "ja"))
+            XCTAssertEqual(encoding, .shiftJIS)
+            XCTAssertEqual(metrics.ambiguousNameCount, 0)
+            XCTAssertEqual(metrics.foundationSampleCandidateCount, 512)
+            XCTAssertEqual(metrics.foundationSampleNameCount, 512)
+            XCTAssertEqual(metrics.foundationSampleByteCount, 14_307)
+        }
+    }
+
     // MARK: - 最初の判定の時間（KAITOKIT_NAME_COLD_START_PROBE）
 
     /// 表は process で一度だけ作るので、測定のたびに新しい process を起こす。

@@ -404,6 +404,11 @@ final class SequentialHeaderWindowReadTests: XCTestCase {
         for read in reads { XCTAssertLessThanOrEqual(read.upperBound - read.lowerBound, maximum, label) }
     }
 
+    func testARJHeadersAreReadThroughAWindow() throws {
+        try assertWindowedWalk(.arj)
+        try assertFewerFileReads(.arj, than: 2_000)
+    }
+
     /// file から開いたときの pread を、形式の判定を含めて数える。
     private func assertFewerFileReads(_ kind: Kind, than base: Int) throws {
         let bytes = try XCTUnwrap(probeArchives(count: 2_000, payload: Array(repeating: 0x5A, count: 64)).first {

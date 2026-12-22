@@ -47,11 +47,16 @@ final class ARJReader: FormatReader {
         }
         var offset = start
         var metadata: UInt64 = 0
+        // 本文を飛び越す header の走査だけを窓に通す。entry の stream は元の source を読む。
+        let window = HeaderWindowByteSource(base: source,
+            planner: HeaderReadPlanner(options.resolvedInputLatency(for: source) == .high ? .adaptive : .fixed(16 << 10)),
+            maximumReadSize: max(1, Int(clamping: limits.maxMetadataSize)))
         func readHeader(at position: UInt64) throws -> ARJHeader {
-            let available = Int(min(source.length - position, UInt64(ARJHeader.maximumBasicSize + 8 + 16 * (ARJHeader.maximumBasicSize + 6))))
+            let available = Int(min(source.length - position, UInt64(ARJHeader.maximumTotalSize)))
             guard available >= 4 else { throw KaitoError.truncated }
-            let bytes = try readByteRange(source: source, offset: position, count: available)
-            guard let header = try ARJHeader.parse(bytes) else { throw KaitoError.malformed("arj header id") }
+            guard let header = try ARJHeader.parse(source: window, at: position, available: available) else {
+                throw KaitoError.malformed("arj header id")
+            }
             metadata = try Checked.add(metadata, UInt64(header.totalSize))
             try Checked.size(metadata, limit: limits.maxTotalMetadataSize)
             return header
@@ -65,13 +70,15 @@ final class ARJReader: FormatReader {
         while true {
             try checkCancellation(every: headers.count)
             guard offset < source.length else { throw KaitoError.truncated }
-            let header = try readHeader(at: offset)
+            let headerOffset = offset
+            let header = try readHeader(at: headerOffset)
             offset += UInt64(header.totalSize)
             if header.isEndMarker { break }
             guard headers.count < limits.maxEntryCount else { throw KaitoError.limitExceeded("arj entry count") }
             let dataOffset = offset
             offset = try Checked.add(offset, UInt64(header.compressedSize))
             guard offset <= source.length else { throw KaitoError.truncated }
+            window.noteBlock(offset: headerOffset, nextOffset: offset)
             headers.append(Record(header: header, dataOffset: dataOffset))
             rawNames.append(header.rawName)
         }

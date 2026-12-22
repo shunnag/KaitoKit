@@ -12,8 +12,8 @@ import XCTest
 ///
 /// `extract` は空の directory への展開全体の時間。残りの区分は、展開し終えた木に対して本番と同じ関数を entry の順に
 /// 呼び直した時間で、展開の経路に計測用の分岐を入れない。`share` は区分の時間を同じ回の `extract` で割った値の中央値。
-/// - `root_key`: `stableExtractionRootKey`
-/// - `url`: root の標準化、entry 名の分解、展開先 URL の組み立てと検査
+/// - `root_key`: root の標準化と `stableExtractionRootKey`
+/// - `url`: entry 名の分解、展開先 URL の組み立てと検査
 /// - `create_root`・`open_root`: root の `createDirectory` と、`openRoot` から close まで
 /// - `open_parent`: `ExtractionDirectoryCache` を通した親 directory の open と解放
 /// - `volume_limit`・`free_space`: `destinationFreeSpaceReserve` を指定したときだけ走る問い合わせ 1 回分（`extract_reserve` に含まれる）
@@ -126,9 +126,9 @@ final class ExtractionScaleProbeTests: XCTestCase {
                 times[phase]! += end - last
                 last = now()
             }
-            _ = ArchiveReader.stableExtractionRootKey(output)
-            finish(.rootKey)
             let root = output.standardizedFileURL
+            _ = ArchiveReader.stableExtractionRootKey(root)
+            finish(.rootKey)
             let components = try Extractor.safeComponents(for: entry.name, allowArchiveRoot: false)
             _ = try Extractor.destination(of: entry, components: components, below: root)
             finish(.url)

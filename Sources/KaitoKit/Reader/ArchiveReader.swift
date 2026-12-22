@@ -311,7 +311,8 @@ public final class ArchiveReader {
         options extractionOptions: ExtractionOptions = ExtractionOptions()
     ) throws -> URL {
         try validate(entry)
-        let rootKey = Self.stableExtractionRootKey(directory)
+        let root = directory.standardizedFileURL
+        let rootKey = Self.stableExtractionRootKey(root)
         if extractionRootKey != rootKey {
             extractionRootKey = rootKey
             extractionDirectories.reset()
@@ -322,6 +323,7 @@ public final class ArchiveReader {
             entry,
             from: self,
             to: directory,
+            standardizedRoot: root,
             options: extractionOptions,
             directoryCache: extractionDirectories,
             trustedTargets: extractedFiles,
@@ -502,16 +504,16 @@ public final class ArchiveReader {
     /// Resolves the nearest existing ancestor before adding any missing path
     /// suffix. This gives an uncreated `/private/tmp` path and its later
     /// `/tmp` spelling the same key without creating the extraction root before
-    /// the entry stream has been validated.
-    static func stableExtractionRootKey(_ directory: URL) -> String {
+    /// the entry stream has been validated. `root` must already be standardized.
+    static func stableExtractionRootKey(_ root: URL) -> String {
         let manager = FileManager.default
-        var ancestor = directory.standardizedFileURL
+        var ancestor = root
         var missingComponents: [String] = []
 
         while !manager.fileExists(atPath: ancestor.path) {
             let parent = ancestor.deletingLastPathComponent()
             guard parent.path != ancestor.path else {
-                return directory.standardizedFileURL.path
+                return root.path
             }
             let component = ancestor.lastPathComponent
             if !component.isEmpty { missingComponents.append(component) }

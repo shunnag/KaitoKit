@@ -51,18 +51,19 @@ package enum Extractor {
     }
 
     /// `trustedTargets` は同じ reader が同じ root へ展開した file を entry の index で引く。`trustedIdentities` はその値の集合で、
-    /// 省けば `trustedTargets` を線形に調べる。
+    /// 省けば `trustedTargets` を線形に調べる。`standardizedRoot` は呼出側が求めた `directory.standardizedFileURL`。
     static func extract(
         _ entry: ArchiveEntry,
         from reader: ArchiveReader,
         to directory: URL,
+        standardizedRoot: URL? = nil,
         options: ExtractionOptions,
         directoryCache: ExtractionDirectoryCache = ExtractionDirectoryCache(),
         trustedTargets: [Int: ExtractedFileIdentity],
         trustedIdentities: ExtractedFileIdentitySet? = nil
     ) throws -> ExtractionResult {
         let fileManager = FileManager.default
-        let root = directory.standardizedFileURL
+        let root = standardizedRoot ?? directory.standardizedFileURL
         let components = try safeComponents(
             for: entry.name,
             allowArchiveRoot: entry.kind == .directory

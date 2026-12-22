@@ -98,12 +98,27 @@ final class CivilTimeDifferentialTests: XCTestCase {
 
     // MARK: - ARJ と RAR 1.3
 
-    func testARJDatesMatchThePerCallCalendar() {
-        for date in UInt32.min...UInt32(UInt16.max) {
-            for time in Self.dosTimes {
-                guard isSameDOSDate(date << 16 | time) else { return }
+    func testLenientDOSDatesMatchThePerCallCalendar() throws {
+        for identifier in ["America/New_York", "Asia/Tokyo"] {
+            let zone = try XCTUnwrap(TimeZone(identifier: identifier))
+            let decoder = LenientDOSTimestampDecoder(timeZone: zone)
+            // 全 128 年 × 16 月 × 32 日。2 月 30 日などは翌月へ繰り越し、範囲外の field は nil。
+            for date in UInt32.min...UInt32(UInt16.max) {
+                for time in Self.dosTimes {
+                    guard isSameDOSDate(date << 16 | time, decoder, zone) else { return }
+                }
+            }
+            // 夏時間の切替え日は全時刻を調べる。
+            for date: UInt32 in [44 << 9 | 3 << 5 | 10, 44 << 9 | 11 << 5 | 3] {
+                for time in UInt32.min...UInt32(UInt16.max) {
+                    guard isSameDOSDate(date << 16 | time, decoder, zone) else { return }
+                }
             }
         }
+        // 2024-02-30 は 2024-03-01 になる。
+        let utc = LenientDOSTimestampDecoder(timeZone: try XCTUnwrap(TimeZone(identifier: "UTC")))
+        XCTAssertEqual(utc.modificationDate(packed: (44 << 9 | 2 << 5 | 30) << 16), Date(timeIntervalSince1970: 1_709_251_200))
+        XCTAssertNil(utc.modificationDate(packed: 0))
     }
 
     func testRAR13EntryDatesMatchThePerCallCalendar() throws {
@@ -198,10 +213,10 @@ final class CivilTimeDifferentialTests: XCTestCase {
         return false
     }
 
-    private func isSameDOSDate(_ packed: UInt32) -> Bool {
-        let actual = ARJReader.dosDate(packed), expected = legacyDOSDate(packed, timeZone: .current)
+    private func isSameDOSDate(_ packed: UInt32, _ decoder: LenientDOSTimestampDecoder, _ zone: TimeZone) -> Bool {
+        let actual = decoder.modificationDate(packed: packed), expected = legacyDOSDate(packed, timeZone: zone)
         guard actual != expected else { return true }
-        XCTFail("DOS \(String(packed, radix: 16)): \(Self.text(actual)) != \(Self.text(expected))")
+        XCTFail("DOS \(zone.identifier) \(String(packed, radix: 16)): \(Self.text(actual)) != \(Self.text(expected))")
         return false
     }
 
@@ -260,7 +275,7 @@ final class CivilTimeDifferentialTests: XCTestCase {
         return date.addingTimeInterval(Double(centiseconds) / 100 - Double(zone * 60))
     }
 
-    /// ARJReader.dosDate の写し。timezone だけを引数にした。
+    /// 変更前の ARJReader.dosDate。timezone だけを引数にした。
     private func legacyDOSDate(_ packed: UInt32, timeZone: TimeZone) -> Date? {
         guard packed != 0 else { return nil }
         let day = Int(packed >> 16 & 0x1F), month = Int(packed >> 21 & 0x0F), year = Int(packed >> 25 & 0x7F) + 1980

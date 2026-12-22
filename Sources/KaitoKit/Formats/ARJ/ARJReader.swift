@@ -82,6 +82,8 @@ final class ARJReader: FormatReader {
         let archiveEncoding = EncodingDetector.detectArchiveNameEncoding(names: rawNames, policy: policy, fromWindows: fromWindows)
         nameCodec = archiveEncoding
 
+        // technote の time stamp: 上位 word が日付（1980 起点）、下位 word が時刻（2 秒単位）。
+        let timestamps = LenientDOSTimestampDecoder()
         var entries: [ArchiveEntry] = []
         var records: [Record] = []
         for (index, record) in headers.enumerated() {
@@ -129,7 +131,7 @@ final class ARJReader: FormatReader {
                 name: path, pathComponents: components, kind: isDirectory ? .directory : .file,
                 uncompressedSize: isDirectory ? 0 : UInt64(header.originalSize),
                 compressedSize: isDirectory ? 0 : UInt64(header.compressedSize),
-                modificationDate: Self.dosDate(header.dateTime), posixPermissions: permissions,
+                modificationDate: timestamps.modificationDate(packed: header.dateTime), posixPermissions: permissions,
                 isEncrypted: header.flags & ARJHeader.flagGarbled != 0, solidGroup: -1,
                 crc32: isDirectory ? nil : header.crc32, methodDescription: method, formatSpecific: specific))
             records.append(record)
@@ -165,17 +167,5 @@ final class ARJReader: FormatReader {
         default:
             throw KaitoError.unsupportedMethod("ARJ method \(header.method)")
         }
-    }
-
-    /// technote の time stamp: 上位 word が日付（1980 起点）、下位 word が時刻（2 秒単位）。
-    static func dosDate(_ packed: UInt32) -> Date? {
-        guard packed != 0 else { return nil }
-        let dos = DOSDateTime(packed: packed)
-        let year = dos.year, month = dos.month, day = dos.day
-        let hour = dos.hour, minute = dos.minute, second = dos.second
-        guard (1...31).contains(day), (1...12).contains(month), second <= 59, minute <= 59, hour <= 23 else { return nil }
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone.current
-        return calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute, second: second))
     }
 }

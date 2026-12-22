@@ -134,11 +134,12 @@ final class ARJReaderTests: XCTestCase {
 
     func testDOSDates() {
         // 2001-09-18 12:34:56 = (21 << 25) | (9 << 21) | (18 << 16) | (12 << 11) | (34 << 5) | 28
-        let date = ARJReader.dosDate((21 << 25) | (9 << 21) | (18 << 16) | (12 << 11) | (34 << 5) | 28)
+        let decoder = LenientDOSTimestampDecoder()
+        let date = decoder.modificationDate(packed: (21 << 25) | (9 << 21) | (18 << 16) | (12 << 11) | (34 << 5) | 28)
         var calendar = Calendar(identifier: .gregorian); calendar.timeZone = TimeZone.current
         let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date ?? Date(timeIntervalSince1970: 0))
         XCTAssertEqual([parts.year, parts.month, parts.day, parts.hour, parts.minute, parts.second], [2001, 9, 18, 12, 34, 56])
-        XCTAssertNil(ARJReader.dosDate(0))
-        XCTAssertNil(ARJReader.dosDate(13 << 21))
+        XCTAssertNil(decoder.modificationDate(packed: 0))
+        XCTAssertNil(decoder.modificationDate(packed: 13 << 21))
     }
 }

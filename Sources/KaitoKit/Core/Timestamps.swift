@@ -31,7 +31,7 @@ enum MacEpoch {
 }
 
 /// MS-DOS の日時 field の bit 配置。date は year(7) month(4) day(5)、time は hour(5) minute(6) second/2(5)。
-/// 月日の範囲や 0 の扱いは呼出側が検査する（`DOSTimestampDecoder`、LHA、ARJ）。
+/// 月日の範囲や 0 の扱いは呼出側が検査する（`DOSTimestampDecoder`、`LenientDOSTimestampDecoder`、LHA）。
 struct DOSDateTime {
     /// 1980 起点の値に 1980 を足した西暦。
     let year: Int

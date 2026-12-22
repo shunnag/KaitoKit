@@ -12,10 +12,14 @@ final class PPMdDifferentialTests: XCTestCase {
         var parameter: UInt16? = nil
     }
 
-    private struct Outcome: Equatable {
-        var bytes = Data()
+    private struct Outcome: Equatable, CustomStringConvertible {
+        var bytes: [UInt8] = []
         var error: KaitoError?
         var finished = false
+        // 不一致の報告に全 byte を並べない。
+        var description: String {
+            "\(bytes.count) bytes, error: \(String(describing: error)), finished: \(finished)"
+        }
     }
 
     func testExistingStreamsAndCorruptionMatchFrozenDecoder() throws {
@@ -102,7 +106,7 @@ final class PPMdDifferentialTests: XCTestCase {
                         let archive = try Data(contentsOf: url)
                         let stream = try variantI ? zipStream(archive) : sevenZipStream(archive)
                         let decoded = try compare(stream, chunkSize: 4096, label: name)
-                        XCTAssertEqual(decoded.bytes, input, name)
+                        XCTAssertEqual(Data(decoded.bytes), input, name)
                         XCTAssertNil(decoded.error, name)
                         // Every generated configuration exercises both truncation and bit flips.
                         try compareMutations(stream, label: name, thorough: false)
@@ -124,7 +128,7 @@ final class PPMdDifferentialTests: XCTestCase {
             ], currentDirectory: directory)
             let stream = try sevenZipStream(Data(contentsOf: url))
             let decoded = try compare(stream, chunkSize: 4096, label: name)
-            XCTAssertEqual(decoded.bytes, input, name)
+            XCTAssertEqual(Data(decoded.bytes), input, name)
             XCTAssertNil(decoded.error, name)
             try compareMutations(stream, label: name, thorough: false)
             cases += 1
@@ -181,6 +185,7 @@ final class PPMdDifferentialTests: XCTestCase {
                         properties: stream.properties, expectedSize: stream.size, memorySizeLimit: 256 << 20)
             }
             var bytes = [UInt8](repeating: 0, count: chunkSize)
+            result.bytes.reserveCapacity(Int(stream.size))
             while true {
                 let count = try bytes.withUnsafeMutableBytes { try decoder.read(into: $0) }
                 if count == 0 { break }

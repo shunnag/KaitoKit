@@ -201,8 +201,7 @@ jobs:
         run: |
           set -euo pipefail
           swift test --skip-build --filter 'LHARawLayout|LHAPublicValueGolden' 2>&1 | tee "$RUNNER_TEMP/lha-golden.log"
-          grep -q 'LHA-GOLDEN Step0=31 TZ=Asia/Tokyo' "$RUNNER_TEMP/lha-golden.log"
-          grep -q 'LHA-GOLDEN existing=3 TZ=Asia/Tokyo' "$RUNNER_TEMP/lha-golden.log"
+          Scripts/ci/check_lha_golden.sh "$RUNNER_TEMP/lha-golden.log"
           grep -Eq "Executed [1-9][0-9]* tests?, with 0 failures" "$RUNNER_TEMP/lha-golden.log"
 
   build-for-macos-26:
@@ -348,8 +347,7 @@ jobs:
             export TZ=Asia/Tokyo KAITO_REQUIRE_LHA_GOLDEN=1
             run_tests lha-golden "$kaitokit_bundle" \
               -XCTest KaitoKitTests.LHARawLayoutTests,KaitoKitTests.LHARawLayoutSPIImportTests,KaitoKitTests.LHAPublicValueGoldenTests
-            grep -q 'LHA-GOLDEN Step0=31 TZ=Asia/Tokyo' "$RUNNER_TEMP/lha-golden-bundled.log"
-            grep -q 'LHA-GOLDEN existing=3 TZ=Asia/Tokyo' "$RUNNER_TEMP/lha-golden-bundled.log"
+            Scripts/ci/check_lha_golden.sh "$RUNNER_TEMP/lha-golden-bundled.log"
           fi
       - name: Remove build checkout alias
         if: always()

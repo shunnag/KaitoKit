@@ -6,7 +6,7 @@ extension NameEncodingScorer {
               first.candidateIndex == NameEncodingCandidates.cp874Index,
               let index = ranked.firstIndex(where: { NameEncodingCandidates.all[$0.candidateIndex].form == .gb18030 }),
               first.score - ranked[index].score < Tuning.hanTieThreshold,
-              let bytes = sample(), (8...256).contains(bytes.count) else { return nil }
+              let bytes = sample(), (8...Tuning.scoringScalarLimit).contains(bytes.count) else { return nil }
         let alternative = ranked[index]
         let thai = first.string.isEmpty ? NameEncodingCandidates.all[first.candidateIndex].decode(bytes) : first.string
         let chinese = alternative.string.isEmpty ? NameEncodingCandidates.all[alternative.candidateIndex].decode(bytes) : alternative.string

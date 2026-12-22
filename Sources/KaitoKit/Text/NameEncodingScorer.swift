@@ -36,7 +36,7 @@ enum NameEncodingScorer {
             "cp855": 0.15, "x-mac-ukrainian": 0.05, "x-mac-thai": 0.05,
             "cp861": 0.15, "viscii": 0.15, "tcvn3": 0.15,
         ]
-        /// 採点で読む先頭の scalar 数（1 byte 候補では byte 数）。EncodingDetector の日本語経路の上限と同じ値。
+        /// 採点で読む先頭の scalar 数（1 byte 候補では byte 数）。日本語の二候補の採点と、近い候補を語や文字の並びで見分ける規則も同じ上限を使う。
         static let scoringScalarLimit = 256
     }
 

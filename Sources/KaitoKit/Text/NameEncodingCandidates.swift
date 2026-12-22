@@ -124,7 +124,7 @@ enum NameEncodingCandidates {
             var index = 0
             var previousASCII = false
             func asciiLetter(_ byte: Int) -> Bool { (65...90).contains(byte) || (97...122).contains(byte) }
-            while index < bytes.count, result.count < 256 {
+            while index < bytes.count, result.count < NameEncodingScorer.Tuning.scoringScalarLimit {
                 let lead = Int(bytes[index])
                 if lead < 128 { result.append(Zone(score: 0, vendorIdeograph: false)); previousASCII = asciiLetter(lead); index += 1; continue }
                 if form == .cp932, (0xA1...0xDF).contains(lead) {

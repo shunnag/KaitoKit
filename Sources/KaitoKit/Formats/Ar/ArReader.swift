@@ -186,8 +186,9 @@ final class ArReader: FormatReader {
         try recordIndex(of: entry, label: "ar")
         let record = records[entry.index]
         if record.incomplete {
-            let copy = try CopyDecompressor(source: source, offset: record.offset, compressedSize: record.size)
-            return try EntryStream(decompressor: RecoveryDecompressor(copy, maximumOutputSize: record.size),
+            // record.size は実在する byte 数なので、ZIP・LHA・RAR5 の無圧縮と同じく RecoveryDecompressor で包まずに一括で読む。
+            return try EntryStream(
+                decompressor: CopyDecompressor(source: source, offset: record.offset, compressedSize: record.size),
                 length: nil, expectedCRC32: nil, entryIndex: entry.index, limits: limits)
         }
         return try EntryStream(source: source, offset: record.offset, length: record.size, limits: limits)

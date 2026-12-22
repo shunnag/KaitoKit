@@ -535,6 +535,19 @@ final class SequentialHeaderWindowReadTests: XCTestCase {
         }
     }
 
+    /// 宣言した長さより手前で 0 byte を返す source は、読めた分を渡した後に truncated（ZIP・LHA・RAR5 の無圧縮と同じ）。
+    func testIncompleteMembersReportASourceThatEndsEarly() throws {
+        let payload = [UInt8](repeating: 7, count: 10_000)
+        for (kind, bytes) in cutArchives(payload: payload, keeping: 6_000) {
+            let source = EndingByteSource(DataByteSource(data: bytes))
+            let reader = try kind.open(source, ReaderOptions(recoverDamagedArchives: true))
+            source.end(at: bytes.count - 2_500)
+            let result = read(try reader.stream(for: reader.entries[1], limits: ReadLimits()), chunk: 1_000)
+            XCTAssertEqual(result.data, Data(payload.prefix(3_500)), "\(kind)")
+            XCTAssertEqual(result.error, .truncated, "\(kind)")
+        }
+    }
+
     // MARK: - cpio の sum
 
     func testCpioSumMatchesTheByteLoop() throws {
@@ -699,6 +712,24 @@ private final class FailingByteSource: ByteSource, @unchecked Sendable {
         let failure = lock.withLock { failure }
         guard failure < offset || failure - offset >= UInt64(buffer.count) else { throw KaitoError.io(EIO) }
         return try base.read(into: buffer, at: offset)
+    }
+}
+
+/// 長さを変えずに、指定した位置から先で 0 byte を返す source。
+private final class EndingByteSource: ByteSource, @unchecked Sendable {
+    private let base: any ByteSource
+    private let lock = NSLock()
+    private var end = UInt64.max
+    var length: UInt64 { base.length }
+
+    init(_ base: any ByteSource) { self.base = base }
+    func end(at offset: Int) { lock.withLock { end = UInt64(offset) } }
+
+    func read(into buffer: UnsafeMutableRawBufferPointer, at offset: UInt64) throws -> Int {
+        let end = lock.withLock { end }
+        guard offset < end else { return 0 }
+        let count = Int(min(UInt64(buffer.count), end - offset))
+        return try base.read(into: UnsafeMutableRawBufferPointer(rebasing: buffer[..<count]), at: offset)
     }
 }
 

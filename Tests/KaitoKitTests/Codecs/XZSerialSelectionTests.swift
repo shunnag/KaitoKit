@@ -433,7 +433,9 @@ final class XZSerialSelectionTests: XCTestCase {
     }
 
     func testXarFixtureMutationsGiveTheSameOutcomeOnBothPaths() throws {
-        try compareFixture("container/xar-xz.xar")
+        let counts = try compareFixture("container/xar-xz.xar")
+        XCTAssertGreaterThan(counts.serialNative, 0)
+        XCTAssertGreaterThan(counts.replays, 0)
     }
 
     func testZipFixtureMutationsGiveTheSameOutcomeOnBothPaths() throws {
@@ -592,6 +594,10 @@ final class XZSerialSelectionTests: XCTestCase {
             XCTAssertNotNil(entries.first?.error)
             XCTAssertEqual(mismatch.native, 0)
         }
+    }
+
+    func testXarReadInACancelledTaskThrowsCancellation() async throws {
+        try await assertCancelledTaskReadsNothing("container/xar-xz.xar")
     }
 
     // MARK: - ZIP method 95

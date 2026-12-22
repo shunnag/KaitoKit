@@ -4,6 +4,7 @@
 (補集合)なので、新しい class や改名した class も必ずどこかで走る。
 Intel は 2 shard にして定常時の macOS job を最大 4 個にする。
 予測: 37.1–46.4 分 / shard。運ぶ bundle の一覧と実行 log から全件実行を検査する。
+PLAN の所要秒は timings --log <shard の log> の出力から作り直せる(--class で method 別)。
 """
 
 import argparse
@@ -227,6 +228,64 @@ def plan_check(inventory):
     print("plan OK")
 
 
+def timings(log, class_name=None):
+    # shard の log と、GitHub Actions の job の log(行頭に時刻が付く)のどちらも読む。
+    prefix = re.compile(r"^\d{4}-\d{2}-\d{2}T[\d:.]+Z ")
+    module = current = finished = None
+    seconds, tests, runs = Counter(), Counter(), Counter()
+    methods = {}
+    for line in log.read_text(encoding="utf-8").splitlines():
+        line = prefix.sub("", line)
+        suite = re.match(r"Test Suite '([^']+)' (started|passed|failed) at", line)
+        if suite:
+            name, event = suite.groups()
+            if finished:
+                raise ShardError("log has no execution time for " + finished)
+            if name in ("All tests", "Selected tests") or name.endswith(".xctest"):
+                if current:
+                    raise ShardError("log has an unfinished class: " + current)
+                module = name[:-len(".xctest")] if name.endswith(".xctest") else module
+            elif event == "started":
+                if current or not module:
+                    raise ShardError(f"unexpected class start: {name} (unfinished: {current})")
+                current = f"{module}.{name}"
+            else:
+                if current != f"{module}.{name}":
+                    raise ShardError(f"unexpected class end: {name} (unfinished: {current})")
+                current, finished = None, current
+            continue
+        executed = re.match(r"\s*Executed (\d+) tests?, with .* in ([\d.]+) \([\d.]+\) seconds", line)
+        if executed and finished:
+            tests[finished] += int(executed.group(1))
+            seconds[finished] += float(executed.group(2))
+            runs[finished] += 1
+            finished = None
+            continue
+        case = re.match(r"Test Case '-\[(\S+) (\S+)\]' (passed|failed|skipped) \(([\d.]+) seconds\)", line)
+        if case:
+            methods.setdefault(case.group(1), Counter())[case.group(2)] += float(case.group(4))
+    if current or finished:
+        raise ShardError("log has an unfinished class: " + (current or finished))
+    if not runs:
+        raise ShardError("log has zero classes")
+    if class_name is not None:
+        # inventory と同じ module 付きの名前と、PLAN と同じ短い名前を受け付ける。
+        matches = [name for name in runs if class_name in (name, name.split(".", 1)[1])]
+        if len(matches) != 1:
+            raise ShardError(f"class is not in the log exactly once: {class_name} {sorted(matches)}")
+        rows = methods.get(matches[0], Counter())
+        print(f" seconds  {matches[0]}")
+        for name, value in sorted(rows.items(), key=lambda item: (-item[1], item[0])):
+            print(f"{value:8.1f}  {name}")
+        print(f"{seconds[matches[0]]:8.1f}  total ({len(rows)} methods, {runs[matches[0]]} runs)")
+        return
+    # 同じ class を二度走らせた job の log(LHA golden)では、秒と件数を合計して runs に回数を出す。
+    print(" seconds  tests  runs  class")
+    for name, value in sorted(seconds.items(), key=lambda item: (-item[1], item[0])):
+        print(f"{value:8.1f}  {tests[name]:5}  {runs[name]:4}  {name}")
+    print(f"{sum(seconds.values()):8.1f}  {sum(tests.values()):5}  {sum(runs.values()):4}  total ({len(runs)} classes)")
+
+
 def sample_log(module, classes, count, outer):
     lines = [f"Test Suite '{outer}' started at 2026-10-12 01:59:57.123.",
              f"Test Suite '{module}.xctest' started at 2026-10-12 01:59:57.123."]
@@ -349,6 +408,44 @@ def self_test():
         duplicate.unlink()
         target.unlink()
         must_fail(lambda: coverage(inventory, directory))
+        def timing_log(text, class_name=None):
+            log.write_text(text, encoding="utf-8")
+            with redirect_stdout(io.StringIO()) as output:
+                timings(log, class_name)
+            return output.getvalue().splitlines()
+        def timing_class(name, cases, module="KaitoKitTests"):
+            total = sum(value for _, value in cases)
+            noun = "test" if len(cases) == 1 else "tests"
+            return "".join([f"Test Suite '{name}' started at 2026-12-21 16:31:16.670.\n",
+                            *(f"Test Case '-[{module}.{name} {method}]' started.\noutput of {method}\n"
+                              f"Test Case '-[{module}.{name} {method}]' passed ({value:.3f} seconds).\n" for method, value in cases),
+                            f"Test Suite '{name}' passed at 2026-12-21 16:48:29.542.\n",
+                            f"\t Executed {len(cases)} {noun}, with 0 failures (0 unexpected) in {total:.3f} ({total + 9:.3f}) seconds\n"])
+        def timing_run(body, module="KaitoKitTests"):
+            return (f"Test Suite 'Selected tests' started at 2026-12-21 16:29:01.134.\nTest Suite '{module}.xctest' started at 2026-12-21 16:29:01.159.\n"
+                    f"{body}Test Suite '{module}.xctest' passed at 2026-12-21 17:08:55.586.\n\t Executed 9 tests, with 0 failures (0 unexpected) in 999.000 (999.000) seconds\n"
+                    "Test Suite 'Selected tests' passed at 2026-12-21 17:08:55.586.\n\t Executed 9 tests, with 0 failures (0 unexpected) in 999.000 (999.000) seconds\n")
+        fast, slow = [("testOnly", 0.25)], [("testShort", 1.5), ("testLong", 100.0)]
+        text = timing_run(timing_class("FastTests", fast) + timing_class("SlowTests", slow))
+        table = [" seconds  tests  runs  class",
+                 "   101.5      2     1  KaitoKitTests.SlowTests",
+                 "     0.2      1     1  KaitoKitTests.FastTests",
+                 "   101.8      3     2  total (2 classes)"]
+        assert timing_log(text) == table
+        assert timing_log("".join("2026-12-21T16:29:01.1596180Z " + line for line in text.splitlines(keepends=True))) == table
+        for name in ("SlowTests", "KaitoKitTests.SlowTests"):
+            assert timing_log(text, name) == [" seconds  KaitoKitTests.SlowTests", "   100.0  testLong", "     1.5  testShort", "   101.5  total (2 methods, 1 runs)"]
+        compat = timing_run(timing_class("FastTests", fast, "KaitoKitCompatTests"), "KaitoKitCompatTests")
+        rerun = timing_log(text + compat + timing_run(timing_class("SlowTests", slow)))
+        assert rerun[1:] == ["   203.0      4     2  KaitoKitTests.SlowTests", "     0.2      1     1  KaitoKitCompatTests.FastTests",
+                             "     0.2      1     1  KaitoKitTests.FastTests", "   203.5      6     4  total (3 classes)"]
+        must_fail(lambda: timing_log(text + compat, "FastTests"))
+        must_fail(lambda: timing_log(text, "MissingTests"))
+        must_fail(lambda: timing_log("no tests\n"))
+        unfinished = "Test Suite 'SlowTests' passed at"
+        must_fail(lambda: timing_log(text[:text.index(unfinished)]))
+        must_fail(lambda: timing_log(text[:text.index("\n", text.index(unfinished)) + 1]))
+        must_fail(lambda: timing_log(text.replace(unfinished, "Test Suite 'OtherTests' passed at")))
         data["tests"][0]["tests"][-1]["tests"].append({"name": "testOne"})
         helper.write_text(json.dumps(data), encoding="utf-8")
         must_fail(lambda: inventory_from_helpers([helper], root / "bad-inventory.txt"))
@@ -378,12 +475,17 @@ def main():
         elif command == "coverage":
             subparser.add_argument("--summaries", type=Path, required=True)
             subparser.add_argument("--os", action="append")
+    timings_parser = subparsers.add_parser("timings")
+    timings_parser.add_argument("--log", type=Path, required=True)
+    timings_parser.add_argument("--class", dest="class_name")
     try:
         args = parser.parse_args()
         if args.self_test:
             self_test()
         elif args.command == "inventory":
             inventory_from_helpers(args.helpers, args.output)
+        elif args.command == "timings":
+            timings(args.log, args.class_name)
         elif args.command:
             inventory = load_inventory(args.inventory)
             if args.command == "select":

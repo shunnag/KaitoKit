@@ -51,23 +51,6 @@ final class RAR5Decoder: Decompressor {
             + lowDistanceSymbolCount + repeatLengthSymbolCount
     }
 
-    private static let lengthBase: [Int] = [
-        0, 1, 2, 3, 4, 5, 6, 7,
-        8, 10, 12, 14, 16, 20, 24, 28,
-        32, 40, 48, 56, 64, 80, 96, 112,
-        128, 160, 192, 224, 256, 320, 384, 448,
-        512, 640, 768, 896, 1_024, 1_280, 1_536, 1_792,
-        2_048, 2_560, 3_072, 3_584,
-    ]
-    private static let lengthBits: [Int] = [
-        0, 0, 0, 0, 0, 0, 0, 0,
-        1, 1, 1, 1, 2, 2, 2, 2,
-        3, 3, 3, 3, 4, 4, 4, 4,
-        5, 5, 5, 5, 6, 6, 6, 6,
-        7, 7, 7, 7, 8, 8, 8, 8,
-        9, 9, 9, 9,
-    ]
-
     private struct ScheduledFilter {
         let start: UInt64
         let length: Int
@@ -256,12 +239,13 @@ final class RAR5Decoder: Decompressor {
         var valid = false
 
         init?(input: UnsafePointer<UInt8>, count: Int, start: Int, budget: Int) {
+            // block header の文法は readNextBlock と対。変えるときは両方を直す。
             guard start < count, count - start >= 3 else { return nil }
             let flags = input[start]
             guard flags & 0x80 != 0 else { return nil }
             let sizeBytes = Int((flags >> 3) & 3) + 1
             guard sizeBytes <= 3, count - start >= 2 + sizeBytes else { return nil }
-            var checksum: UInt8 = 0x5a ^ flags
+            var checksum: UInt8 = RAR5Decoder.blockHeaderChecksumSeed ^ flags
             var size = 0
             for i in 0..<sizeBytes {
                 checksum ^= input[start + 2 + i]
@@ -290,6 +274,7 @@ final class RAR5Decoder: Decompressor {
             var cursor = 0
             var literalHeader = 0
             var literals = 0
+            // match の文法は decodeRawSerial の symbol loop と対。変えるときは両方を直す。
             while !bits.isAtEnd {
                 guard let symbol = state.mainTable.decode(from: &bits) else { return }
                 if symbol < 256 {
@@ -987,6 +972,7 @@ final class RAR5Decoder: Decompressor {
                 continue
             }
 
+            // TokenBlock.decode repeats this match grammar; change both together.
             guard let symbol = mainTable.decode(from: &bitReader) else {
                 failure = .mainCodeOverrun
                 break
@@ -1502,6 +1488,7 @@ final class RAR5Decoder: Decompressor {
     }
 
     private func readNextBlock() throws {
+        // TokenBlock.init repeats this block-header grammar; change both together.
         guard nextBlockOffset < inputCount else { throw KaitoError.truncated }
         let start = nextBlockOffset
         activeBlockOffset = start
@@ -1670,7 +1657,7 @@ final class RAR5Decoder: Decompressor {
         )
     }
 
-    /// Length slot decoding by arithmetic instead of the two static tables:
+    /// Length slot decoding by arithmetic instead of base and extra-bit tables:
     /// slots 0-7 are literal lengths, later slots carry (slot / 4 - 1) extra
     /// bits above a base of (4 + slot % 4) << extra.
     @inline(__always)

@@ -48,12 +48,22 @@ final class RAR5Reader: FormatReader {
     }
     private let solidPriming = SolidPriming()
     // Decodes later independent members on the leaf pool; nil below two workers.
-    private lazy var prefetcher: IndependentEntryPrefetcher? = makePrefetcher()
+    private var prefetcherInitialized = false
+    private lazy var prefetcher: IndependentEntryPrefetcher? = {
+        prefetcherInitialized = true
+        return makePrefetcher()
+    }()
     // Test hook: creates the prefetcher if the first stream has not yet.
     var prefetcherForTesting: IndependentEntryPrefetcher? { prefetcher }
     var pooledScratchByteCount: Int { scratchPool.heldByteCount }
 
     var resolvedPassword: String? { password }
+
+    deinit {
+        // An in-flight job retains the scheduler, so reader teardown must
+        // explicitly stop it without creating an otherwise unused scheduler.
+        if prefetcherInitialized { prefetcher?.abandon() }
+    }
 
     init(
         source: any ByteSource,

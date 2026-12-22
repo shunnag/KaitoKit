@@ -45,7 +45,21 @@ enum ZipGoldenCorpus {
         XCTAssertEqual(bytes.sha256Hex, expectedHash, "decompressed public golden SHA-256")
         return bytes
     }
-    static func decoded(_ file: File) throws -> Data {
+    /// manifest と、SHA-256 を照合した入力の byte 列（key は manifest の SHA-256）。
+    private struct Validated { let inputs: [Input]; let bytes: [String: Data] }
+    /// 読み込み・生成・SHA-256 の照合は process で一度だけ行う。失敗も保持し、入力を使う全ての test を失敗にする。
+    private static let validated: Result<Validated, ZipTestSupportError> = Result { try validate() }
+        .mapError { ZipTestSupportError.fixture("zip-golden inputs: \($0)") }
+    /// 入力を書き直す実行では、生成の前に読んだ内容を返さないよう、毎回 file から読んで照合する。
+    private static let rewritesInputs = ProcessInfo.processInfo.environment["KAITOKIT_WRITE_ZIP_GOLDEN_INPUTS"] == "1"
+
+    private static func validate() throws -> Validated {
+        let inputs = try JSONDecoder().decode([Input].self, from: Data(contentsOf: root.appendingPathComponent("manifest.json")))
+        var bytes: [String: Data] = [:]
+        for input in inputs { for file in input.files { bytes[file.sha256] = try load(file) } }
+        return Validated(inputs: inputs, bytes: bytes)
+    }
+    private static func load(_ file: File) throws -> Data {
         let bytes: Data
         if let generator = file.generator {
             bytes = try generated(generator)
@@ -53,8 +67,23 @@ enum ZipGoldenCorpus {
             let encoded = try String(contentsOf: root.appendingPathComponent(file.path), encoding: .utf8)
             bytes = try XCTUnwrap(Data(base64Encoded: encoded, options: .ignoreUnknownCharacters))
         }
-        XCTAssertEqual(bytes.sha256Hex, file.sha256, file.path)
+        let actual = bytes.sha256Hex
+        guard actual == file.sha256 else {
+            throw ZipTestSupportError.fixture("\(file.path) SHA-256 \(actual) != manifest \(file.sha256)")
+        }
         return bytes
+    }
+    static func inputs() throws -> [Input] {
+        try (rewritesInputs ? validate() : validated.get()).inputs
+    }
+    static func decoded(_ file: File) throws -> Data {
+        if !rewritesInputs, let bytes = try validated.get().bytes[file.sha256] { return bytes }
+        return try load(file)
+    }
+    /// 分割していない入力の byte 列を id で読む。
+    static func bytes(id: String) throws -> Data {
+        let input = try XCTUnwrap(inputs().first { $0.id == id }, id)
+        return try decoded(input.files[0])
     }
     static func generated(_ generator: Generator) throws -> Data {
         switch generator.kind {
@@ -75,11 +104,6 @@ enum ZipGoldenCorpus {
                 return entry
             })
         }
-    }
-    static func inputs() throws -> [Input] {
-        let inputs = try JSONDecoder().decode([Input].self, from: Data(contentsOf: root.appendingPathComponent("manifest.json")))
-        for input in inputs { for file in input.files { _ = try decoded(file) } }
-        return inputs
     }
     static func withReader<T>(_ input: Input, options: ReaderOptions, body: (ArchiveReader) throws -> T) throws -> T {
         if input.files.count == 1 {

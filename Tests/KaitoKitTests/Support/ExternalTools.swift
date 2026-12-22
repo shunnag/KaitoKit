@@ -3,11 +3,11 @@ import XCTest
 
 /// 差分試験の相手（oracle）や fixture の生成に使う外部コマンド。
 ///
-/// 場所は環境変数 → `PATH` → Homebrew の既定の場所の順に探し、プロセスの中で一度だけ決める。
+/// 場所は環境変数（ある道具だけ）→ `PATH` → Homebrew の既定の場所の順に探し、プロセスの中で一度だけ決める。
 /// `requireVariable` がある道具は、その環境変数が `1` のとき見つからなければ skip せず失敗にする
 /// （CI は `KAITO_REQUIRE_7ZZ` / `_XZ` / `_BROTLI` / `_ZSTD` を立てる）。
 enum ExternalTool: CaseIterable {
-    case sevenZip, xz, brotli, zstd, rar, lha
+    case sevenZip, xz, brotli, zstd, rar, lha, lz4, lzip, unrar, cabextract
 
     /// 実行ファイルの名前。
     var executableName: String {
@@ -18,11 +18,15 @@ enum ExternalTool: CaseIterable {
         case .zstd: "zstd"
         case .rar: "rar"
         case .lha: "lha"
+        case .lz4: "lz4"
+        case .lzip: "lzip"
+        case .unrar: "unrar"
+        case .cabextract: "cabextract"
         }
     }
 
     /// 場所を直接指定する環境変数。
-    var environmentVariable: String {
+    var environmentVariable: String? {
         switch self {
         case .sevenZip: "KAITO_7ZZ"
         case .xz: "KAITO_XZ"
@@ -30,6 +34,7 @@ enum ExternalTool: CaseIterable {
         case .zstd: "KAITO_ZSTD"
         case .rar: "KAITOKIT_RAR_EXECUTABLE"
         case .lha: "KAITOKIT_LHA_EXECUTABLE"
+        case .lz4, .lzip, .unrar, .cabextract: nil
         }
     }
 
@@ -40,7 +45,7 @@ enum ExternalTool: CaseIterable {
         case .xz: "KAITO_REQUIRE_XZ"
         case .brotli: "KAITO_REQUIRE_BROTLI"
         case .zstd: "KAITO_REQUIRE_ZSTD"
-        case .rar, .lha: nil
+        case .rar, .lha, .lz4, .lzip, .unrar, .cabextract: nil
         }
     }
 
@@ -64,6 +69,16 @@ enum ExternalTool: CaseIterable {
         try Self.requireExecutable(path, requireVariable: requireVariable, reason: reason)
     }
 
+    /// 道具が無くても残りを続ける試験で使う場所。`require()` が skip にする場合だけ nil を返す。
+    func optionalPath() throws -> String? {
+        do {
+            try require()
+            return path
+        } catch is XCTSkip {
+            return nil
+        }
+    }
+
     static func requireExecutable(_ path: String, requireVariable: String?, reason: String?) throws {
         guard FileManager.default.isExecutableFile(atPath: path) else {
             let message = reason ?? "required fixture tool is unavailable: \(path)"
@@ -85,7 +100,7 @@ enum ExternalTool: CaseIterable {
 
     private func resolve() -> String? {
         let environment = ProcessInfo.processInfo.environment
-        if let configured = environment[environmentVariable], !configured.isEmpty {
+        if let environmentVariable, let configured = environment[environmentVariable], !configured.isEmpty {
             return configured
         }
         if let path = environment["PATH"] {

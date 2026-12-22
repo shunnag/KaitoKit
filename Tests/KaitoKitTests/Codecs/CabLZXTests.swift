@@ -76,7 +76,12 @@ final class CabLZXTests: XCTestCase {
         }
     }
 
-    // cabextract と python3 は ExternalTool に無い。ExternalTool へ寄せて CI で必須にするかは未決定なので、ここで探して無ければ skip する。
+    private func cabextract() throws -> URL {
+        try ExternalTool.cabextract.require(reason: "cabextract is unavailable")
+        return URL(fileURLWithPath: ExternalTool.cabextract.path)
+    }
+
+    // python3 は ExternalTool に無い。ExternalTool へ寄せるかは未決定なので、ここで探して無ければ skip する。
     private func executable(_ name: String) throws -> URL {
         let directories = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
             + (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
@@ -129,7 +134,7 @@ final class CabLZXTests: XCTestCase {
     }
 
     func testTwentyGeneratedArchivesAgainstCabextract() throws {
-        let python = try executable("python3"), oracle = try executable("cabextract")
+        let python = try executable("python3"), oracle = try cabextract()
         let directory = try TestFixtures.makeTemporaryDirectory(label: "lzx")
         defer { try? FileManager.default.removeItem(at: directory) }
         let log = directory.appendingPathComponent("generator.log")
@@ -149,7 +154,7 @@ final class CabLZXTests: XCTestCase {
         guard let path = ProcessInfo.processInfo.environment["KAITOKIT_CAB_CORPUS"], !path.isEmpty else {
             throw XCTSkip("KAITOKIT_CAB_CORPUS is not configured")
         }
-        let oracle = try executable("cabextract")
+        let oracle = try cabextract()
         let corpus = URL(fileURLWithPath: path, isDirectory: true)
         let contents = try XCTUnwrap(FileManager.default.enumerator(at: corpus, includingPropertiesForKeys: nil))
         let archives = contents.compactMap { $0 as? URL }.filter { $0.pathExtension.lowercased() == "cab" }
@@ -223,7 +228,7 @@ final class CabLZXTests: XCTestCase {
     }
 
     func testContinuedFolderContainedFilesAgainstCabextract() throws {
-        let oracle = try executable("cabextract"), python = try executable("python3")
+        let oracle = try cabextract(), python = try executable("python3")
         let directory = try TestFixtures.makeTemporaryDirectory(label: "lzx")
         defer { try? FileManager.default.removeItem(at: directory) }
         // 小型標本では cabextract 1.11 が末尾 split の次巻不足で先頭側も失敗する。

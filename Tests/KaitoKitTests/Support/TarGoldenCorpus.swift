@@ -52,12 +52,21 @@ enum TarGoldenCorpus {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try json(values).write(to: dir.appendingPathComponent("all-rows.json"))
     }
-    static func inputs() throws -> [Input] {
+    /// manifest と、SHA-256 を照合した入力の byte 列（key は manifest の SHA-256）。
+    private struct Validated { let inputs: [Input]; let bytes: [String: Data] }
+    /// 読み込み・生成・SHA-256 の照合は process で一度だけ行う。失敗も保持し、入力を使う全ての test を失敗にする。
+    private static let validated: Result<Validated, ZipTestSupportError> = Result { try validate() }
+        .mapError { ZipTestSupportError.fixture("tar-golden inputs: \($0)") }
+    /// 入力を書き直す実行では、生成の前に読んだ内容を返さないよう、毎回 file から読んで照合する。
+    private static let rewritesInputs = ProcessInfo.processInfo.environment["KAITOKIT_WRITE_TAR_GOLDEN_INPUTS"] == "1"
+
+    private static func validate() throws -> Validated {
         let inputs = try JSONDecoder().decode([Input].self, from: Data(contentsOf: root.appendingPathComponent("manifest.json")))
-        for input in inputs { _ = try decoded(input) }
-        return inputs
+        var bytes: [String: Data] = [:]
+        for input in inputs { bytes[input.sha256] = try load(input) }
+        return Validated(inputs: inputs, bytes: bytes)
     }
-    static func decoded(_ input: Input) throws -> Data {
+    private static func load(_ input: Input) throws -> Data {
         let bytes: Data
         if let generator = input.generator {
             bytes = try generated(generator)
@@ -65,8 +74,18 @@ enum TarGoldenCorpus {
             let text = try String(contentsOf: root.appendingPathComponent(input.path), encoding: .utf8)
             bytes = try XCTUnwrap(Data(base64Encoded: text, options: .ignoreUnknownCharacters))
         }
-        XCTAssertEqual(bytes.sha256Hex, input.sha256, input.id)
+        let actual = bytes.sha256Hex
+        guard actual == input.sha256 else {
+            throw ZipTestSupportError.fixture("\(input.id) SHA-256 \(actual) != manifest \(input.sha256)")
+        }
         return bytes
+    }
+    static func inputs() throws -> [Input] {
+        try (rewritesInputs ? validate() : validated.get()).inputs
+    }
+    static func decoded(_ input: Input) throws -> Data {
+        if !rewritesInputs, let bytes = try validated.get().bytes[input.sha256] { return bytes }
+        return try load(input)
     }
     static func generated(_ generator: Generator) throws -> Data {
         switch generator.kind {

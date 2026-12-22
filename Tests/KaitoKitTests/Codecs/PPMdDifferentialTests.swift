@@ -12,14 +12,18 @@ final class PPMdDifferentialTests: XCTestCase {
         var parameter: UInt16? = nil
     }
 
-    private struct Outcome: Equatable {
-        var bytes = Data()
+    private struct Outcome: Equatable, CustomStringConvertible {
+        var bytes: [UInt8] = []
         var error: KaitoError?
         var finished = false
+        // 不一致の報告に全 byte を並べない。
+        var description: String {
+            "\(bytes.count) bytes, error: \(String(describing: error)), finished: \(finished)"
+        }
     }
 
     func testExistingStreamsAndCorruptionMatchFrozenDecoder() throws {
-        let h = Stream(bytes: hex(
+        let h = try Stream(bytes: Hex.data(
             "00620279778de882efeeaedc2f74e42e003a0d19919ed570d672bc71e6c3ce82ee"),
             size: UInt64("banana bandana banana bandana\n".utf8.count * 20))
         try compareMutations(h)
@@ -50,7 +54,7 @@ final class PPMdDifferentialTests: XCTestCase {
     }
 
     func testCorruptionPreservesReturnedPrefixAcrossBatchSizes() throws {
-        let h = Stream(bytes: hex(
+        let h = try Stream(bytes: Hex.data(
             "00620279778de882efeeaedc2f74e42e003a0d19919ed570d672bc71e6c3ce82ee"),
             size: UInt64("banana bandana banana bandana\n".utf8.count * 20))
         let encoded = try Data(contentsOf: TestFixtures.url("zip-ppmd/binary-o6-mem4m.zip.b64"))
@@ -102,7 +106,7 @@ final class PPMdDifferentialTests: XCTestCase {
                         let archive = try Data(contentsOf: url)
                         let stream = try variantI ? zipStream(archive) : sevenZipStream(archive)
                         let decoded = try compare(stream, chunkSize: 4096, label: name)
-                        XCTAssertEqual(decoded.bytes, input, name)
+                        XCTAssertEqual(Data(decoded.bytes), input, name)
                         XCTAssertNil(decoded.error, name)
                         // Every generated configuration exercises both truncation and bit flips.
                         try compareMutations(stream, label: name, thorough: false)
@@ -124,7 +128,7 @@ final class PPMdDifferentialTests: XCTestCase {
             ], currentDirectory: directory)
             let stream = try sevenZipStream(Data(contentsOf: url))
             let decoded = try compare(stream, chunkSize: 4096, label: name)
-            XCTAssertEqual(decoded.bytes, input, name)
+            XCTAssertEqual(Data(decoded.bytes), input, name)
             XCTAssertNil(decoded.error, name)
             try compareMutations(stream, label: name, thorough: false)
             cases += 1
@@ -181,6 +185,7 @@ final class PPMdDifferentialTests: XCTestCase {
                         properties: stream.properties, expectedSize: stream.size, memorySizeLimit: 256 << 20)
             }
             var bytes = [UInt8](repeating: 0, count: chunkSize)
+            result.bytes.reserveCapacity(Int(stream.size))
             while true {
                 let count = try bytes.withUnsafeMutableBytes { try decoder.read(into: $0) }
                 if count == 0 { break }
@@ -238,12 +243,6 @@ final class PPMdDifferentialTests: XCTestCase {
     private func nextByte(_ seed: inout UInt64) -> UInt8 {
         seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17
         return UInt8(truncatingIfNeeded: seed)
-    }
-    private func hex(_ value: String) -> Data {
-        let chars = Array(value)
-        return Data(stride(from: 0, to: chars.count, by: 2).map {
-            UInt8(String(chars[$0...($0 + 1)]), radix: 16)!
-        })
     }
     private func u16(_ data: Data, _ i: Int) -> UInt16 { UInt16(data[i]) | UInt16(data[i + 1]) << 8 }
     private func u32(_ data: Data, _ i: Int) -> UInt32 { UInt32(u16(data, i)) | UInt32(u16(data, i + 2)) << 16 }

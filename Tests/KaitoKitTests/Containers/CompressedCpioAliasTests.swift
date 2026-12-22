@@ -80,9 +80,9 @@ final class CompressedCpioAliasTests: XCTestCase {
             let reader = try ArchiveReader.open(url: url)
             try assertCpio(reader, sample, suffix)
         }
-        if FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/zstd") {
+        if let zstd = try ExternalTool.zstd.optionalPath() {
             let url = sample.directory.appendingPathComponent("x.cpio.zst")
-            try ZipTestSupport.checkedRun("/opt/homebrew/bin/zstd", arguments: ["-q", "-o", url.path, "x.cpio"], currentDirectory: sample.directory)
+            try ZipTestSupport.checkedRun(zstd, arguments: ["-q", "-o", url.path, "x.cpio"], currentDirectory: sample.directory)
             try assertCpio(try ArchiveReader.open(url: url), sample, "zst")
         }
 

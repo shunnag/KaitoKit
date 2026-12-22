@@ -149,11 +149,11 @@ final class SingleFileArchiveReaderIntegrationTests: XCTestCase {
             (.gzip, "gz", try filter("/usr/bin/gzip", input: payload)),
             (.bzip2, "bz2", try filter("/usr/bin/bzip2", input: payload)),
         ]
-        if FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/xz") {
+        if let xz = try ExternalTool.xz.optionalPath() {
             fixtures.append((
                 .xz,
                 "xz",
-                try filter("/opt/homebrew/bin/xz", input: payload)
+                try filter(xz, input: payload)
             ))
         }
         if FileManager.default.isExecutableFile(atPath: "/usr/bin/compress") {

@@ -92,10 +92,8 @@ final class LZ4DifferentialTests: XCTestCase {
     }
 
     func testRandomCLIFramesBitFlipsAndTruncationsMatchSwift() throws {
-        guard let cli = ["/opt/homebrew/bin/lz4", "/usr/local/bin/lz4", "/usr/bin/lz4"]
-            .first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
-            throw XCTSkip("lz4 CLI is not installed")
-        }
+        try ExternalTool.lz4.require(reason: "lz4 CLI is not installed")
+        let cli = ExternalTool.lz4.path
         let temporary = try TestFixtures.makeTemporaryDirectory(label: "lz4-wave2")
         defer { try? FileManager.default.removeItem(at: temporary) }
         var random = Generator(state: 0x2026_1029_1a4)

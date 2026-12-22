@@ -109,15 +109,7 @@ final class DeltaFilterDecompressor: Decompressor {
 
     private func verifyInputCompletion() throws {
         guard !completionVerified else { return }
-        if !input.isFinished {
-            var extra: UInt8 = 0
-            let count = try withUnsafeMutableBytes(of: &extra) { storage in
-                try input.read(into: storage)
-            }
-            guard count == 0, input.isFinished else {
-                throw KaitoError.malformed("Delta input exceeds its declared size")
-            }
-        }
+        try input.requireEnd(orThrow: .malformed("Delta input exceeds its declared size"))
         completionVerified = true
     }
 }

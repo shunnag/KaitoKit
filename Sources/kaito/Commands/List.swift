@@ -54,7 +54,7 @@ func runList(_ arguments: [String]) throws {
         }
         if reader.format == .stuffItX { fields.append("solid=\(entry.solidGroup)") }
         if printRaw {
-            fields.append(hexadecimal(entry.rawName.bytes))
+            fields.append(HexEncoding.lowercase(entry.rawName.bytes))
         }
         print(fields.joined(separator: "\t"))
     }

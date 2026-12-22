@@ -8,7 +8,7 @@ protocol DigestDecompressor: Decompressor {
 
 extension DigestDecompressor {
     /// 小文字 16 進の digest。TOC や header の文字列と比較する。
-    var hexDigest: String { digest.map { String(format: "%02x", $0) }.joined() }
+    var hexDigest: String { HexEncoding.lowercase(digest) }
 }
 
 /// 内側の decoder の出力を読みながら hash を更新し、完了時に digest を照合できるようにする。

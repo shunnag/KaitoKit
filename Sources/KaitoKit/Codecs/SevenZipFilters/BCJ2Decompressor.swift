@@ -256,13 +256,6 @@ private final class FilterByteInput {
         guard offset == count else {
             throw KaitoError.malformed("BCJ2 \(label) stream has unused bytes")
         }
-        if input.isFinished { return }
-        var extra: UInt8 = 0
-        let actual = try withUnsafeMutableBytes(of: &extra) { storage in
-            try input.read(into: storage)
-        }
-        guard actual == 0, input.isFinished else {
-            throw KaitoError.malformed("BCJ2 \(label) stream exceeds its declared size")
-        }
+        try input.requireEnd(orThrow: .malformed("BCJ2 \(label) stream exceeds its declared size"))
     }
 }

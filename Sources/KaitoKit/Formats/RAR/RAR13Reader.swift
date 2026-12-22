@@ -108,6 +108,7 @@ final class RAR13Reader: FormatReader {
         var metadata = UInt64(mainSize)
         try Checked.size(metadata, limit: limits.maxTotalMetadataSize)
 
+        let timestamps = LenientDOSTimestampDecoder()
         var records: [Record] = []
         var rawNames: [[UInt8]] = []
         var solidGroups: [Int] = []
@@ -226,7 +227,7 @@ final class RAR13Reader: FormatReader {
                     packedSize: packedSize, unpackedSize: unpackedSize,
                     checksum: LittleEndian.uint16(header, at: 8), method: method,
                     unpackVersion: rawVersion, isSolid: isSolid, kind: kind,
-                    modificationDate: ARJReader.dosDate(LittleEndian.uint32(header, at: 12)),
+                    modificationDate: timestamps.modificationDate(packed: LittleEndian.uint32(header, at: 12)),
                     attributes: header[16], comment: comment, firstFlags: flags, lastFlags: flags
                 ))
                 rawNames.append(rawName)

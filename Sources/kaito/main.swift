@@ -23,10 +23,6 @@ usage:
   kaito bench [--data] [--random] <archive> [reps] [-p <password> | --password-stdin] [--threads <N|auto>] [--input-latency <auto|low|high>]
 """
 
-func hexadecimal<S: Sequence>(_ bytes: S) -> String where S.Element == UInt8 {
-    bytes.map { String(format: "%02x", $0) }.joined()
-}
-
 // entry 名・method・error 文を一行の表示にする。list / sha / extract の stdout と stderr が使う。
 // detect-encoding の nameDetectionEscape とは書式が異なる（こちらは制御文字を 2 桁以上の `\u{%02x}` にし、
 // `|` を素通しする）。両者の出力は CLISmokeTests がそれぞれ固定しているため、一つにしない。
@@ -45,7 +41,7 @@ func oneLine(_ value: String) -> String {
             result.append("\\r")
         case 0x00...0x1f, 0x7f...0x9f, 0x2028, 0x2029, 0x202a...0x202e, 0x2066...0x2069:
             // 制御列・Unicode 改行・bidi 制御を可視化し、端末状態や名前の表示順を変更させない。
-            result.append(String(format: "\\u{%02x}", scalar.value))
+            result.append("\\u{\(HexEncoding.lowercase(scalar.value, minimumWidth: 2))}")
         default:
             result.unicodeScalars.append(scalar)
         }

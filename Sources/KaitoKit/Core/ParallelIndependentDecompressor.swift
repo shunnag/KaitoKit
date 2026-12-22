@@ -20,62 +20,28 @@ final class ParallelIndependentDecompressor: Decompressor {
         }
     }
 
-    final class Diagnostics: @unchecked Sendable {
-        private let lock = NSLock()
-        private var live = 0, peak = 0, held = 0, peakHeld = 0
-        var liveWorkers: Int { lock.withLock { live } }
-        var peakWorkers: Int { lock.withLock { peak } }
-        var heldBytes: Int { lock.withLock { held } }
-        var peakHeldBytes: Int { lock.withLock { peakHeld } }
-        fileprivate func worker(_ delta: Int) { lock.withLock { live += delta; peak = max(peak, live) } }
-        fileprivate func bytes(_ delta: Int) { lock.withLock { held += delta; peakHeld = max(peakHeld, held) } }
-        func serialFallback() { lock.withLock { peak = max(peak, 1) } }
-    }
-    private final class Reservation: Sendable {
-        let diagnostics: Diagnostics?
-        let bytes: Int
-        init(_ bytes: Int, _ diagnostics: Diagnostics?) {
-            self.bytes = bytes; self.diagnostics = diagnostics; diagnostics?.bytes(bytes)
-        }
-        deinit { diagnostics?.bytes(-bytes) }
-    }
+    typealias Diagnostics = LeafDecodeDiagnostics
+
     private struct Decoded: Sendable {
         let bytes: Data
-        let reservation: Reservation
+        let reservation: HeldBytesReservation
     }
-    /// queue の予約を実行された leaf だけが結果へ移す。返却済みの予約を closure に残さない。
-    private final class PendingJob: @unchecked Sendable {
-        var reservation: Reservation?
-        init(_ reservation: Reservation) { self.reservation = reservation }
-    }
-    private final class Workers: @unchecked Sendable {
-        private let condition = NSCondition()
-        private let group = LeafDecodePool.Group()
+    /// 一単位を復号する葉。結果の受渡し・放棄・予算の保持は OrderedLeafResults が受け持つ。
+    private struct Workers: Sendable {
         let diagnostics: Diagnostics?
-        private var abandoned = false
-        private var tickets: [Int: LeafDecodePool.Ticket] = [:]
-        private var results: [Int: Result<Decoded, any Error>] = [:]
+        private let leaves: OrderedLeafResults<Result<Decoded, any Error>>
 
-        // Running jobs can outlive their decoder after abandon().
-        private let reservation: ParallelDecodeMemoryReservation
         init(_ diagnostics: Diagnostics?, reservation: ParallelDecodeMemoryReservation) {
             self.diagnostics = diagnostics
-            self.reservation = reservation
+            leaves = OrderedLeafResults(diagnostics: diagnostics, reservation: reservation)
         }
-        var isAbandoned: Bool { condition.withLock { abandoned } }
-        func abandon() {
-            condition.lock(); abandoned = true; results.removeAll(); tickets.removeAll(); condition.broadcast(); condition.unlock()
-            LeafDecodePool.shared.cancel(group: group)
-        }
+        var isAbandoned: Bool { leaves.isAbandoned }
+        func abandon() { leaves.abandon() }
         func submit(_ unit: Unit, id: Int) {
-            let pending = PendingJob(Reservation(unit.heldBytes, diagnostics))
-            let ticket = LeafDecodePool.shared.submit(group: group) { [self] in
-                guard !isAbandoned else { return }
-                diagnostics?.worker(1)
-                defer { diagnostics?.worker(-1) }
-                var result: Result<Decoded, any Error>? = Result {
-                    let reservation = pending.reservation!
-                    pending.reservation = nil
+            let queued = QueuedReservation(unit.heldBytes, diagnostics: diagnostics)
+            leaves.submit(id: id) { [self] in
+                Result {
+                    let reservation = queued.take()
                     let decoder = try unit.makeDecoder()
                     if let direct = decoder as? DirectIndependentDataDecoding {
                         let output = try direct.decodeDirect()
@@ -106,26 +72,12 @@ final class ParallelIndependentDecompressor: Decompressor {
                     output.removeLast()
                     return Decoded(bytes: output, reservation: reservation)
                 }
-                condition.lock()
-                if !abandoned { results[id] = result }
-                result = nil
-                condition.broadcast(); condition.unlock()
             }
-            condition.withLock { if !abandoned { tickets[id] = ticket } }
         }
+        /// 放棄は取消しとして報告する。
         func take(_ id: Int) throws -> Result<Decoded, any Error> {
-            var hasWaited = false
-            while true {
-                try Task.checkCancellation()
-                condition.lock()
-                if let result = results.removeValue(forKey: id) { tickets.removeValue(forKey: id); condition.unlock(); return result }
-                if abandoned { condition.unlock(); throw CancellationError() }
-                let ticket = tickets[id]
-                condition.unlock()
-                LeafDecodePool.shared.waitOrRunInline(ticket, hasWaited: &hasWaited, on: condition) {
-                    results[id] != nil || abandoned
-                }
-            }
+            guard let result = try leaves.take(id) else { throw CancellationError() }
+            return result
         }
     }
 
@@ -135,8 +87,8 @@ final class ParallelIndependentDecompressor: Decompressor {
     private let coalescingReads: Bool
     private let streamsFirstUnit: Bool
     private let workers: Workers
-    private var spare: Reservation?
-    private var firstReservation: Reservation?
+    private var spare: HeldBytesReservation?
+    private var firstReservation: HeldBytesReservation?
     private var firstOutputCount = 0
     private var submitted = 0, emitted = 0, currentOffset = 0
     private var current: Decoded?
@@ -166,7 +118,7 @@ final class ParallelIndependentDecompressor: Decompressor {
         workerCount = count; self.workers = Workers(diagnostics, reservation: reservation)
         self.coalescingReads = coalescingReads
         self.streamsFirstUnit = streamsFirstUnit
-        spare = Reservation(maximum, diagnostics)
+        spare = HeldBytesReservation(maximum, diagnostics: diagnostics)
     }
     deinit { workers.abandon() }
 
@@ -184,7 +136,7 @@ final class ParallelIndependentDecompressor: Decompressor {
                     if submitted == firstUnit {
                         // consumer も一つの実行枠と予約を使う。後続の worker は count - 1
                         // 個までで、予算と失敗時の spare は従来と同じ上限を守る。
-                        firstReservation = Reservation(units[firstUnit].heldBytes, workers.diagnostics)
+                        firstReservation = HeldBytesReservation(units[firstUnit].heldBytes, diagnostics: workers.diagnostics)
                         submitted = firstUnit + 1
                     }
                     while submitted < units.count, submitted - emitted < workerCount {

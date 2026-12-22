@@ -565,7 +565,7 @@ public enum EncodingDetector {
     /// 書庫の代表として読む名前を `frequencies` の添字で返す。全候補の採点と Foundation の標本が同じ規則を使う。
     ///
     /// `nameCount`（count の合計）件の出現を最大 512 の区間に等分し、各区間の中点にある名前を取る。何度も現れる名前は
-    /// その回数だけ同じ添字が続き、添字は減らない。名前の間の区切り 1 byte を含めて `byteLimit` に収まらない名前は飛ばし、
+    /// 選ばれた回数だけ同じ添字が続き、添字は減らない。名前の間の区切り 1 byte を含めて `byteLimit` に収まらない名前は飛ばし、
     /// 後の短い名前は続けて調べる。どの名前も空でないこと（厳密 UTF-8 でない名前だけを渡す）を前提とする。
     private static func sampledArchiveNames(
         in frequencies: [ArchiveNameFrequency],

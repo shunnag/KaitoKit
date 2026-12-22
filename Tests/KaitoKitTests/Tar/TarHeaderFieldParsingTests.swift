@@ -346,6 +346,27 @@ final class TarHeaderFieldParsingTests: XCTestCase {
         }
     }
 
+    func testSparseVersionsWithTheSameShapeKeepTheirOwnFormatSpecific() throws {
+        // 所有者・型・fragment の数がすべて同じで、sparse の版だけが違う member を並べる。
+        let map = ascii("1\n0\n1\n")
+        let versions: [String: ([(String, [UInt8])], Data)] = [
+            "GNU.sparse 0.0": ([("GNU.sparse.size", ascii("4")), ("GNU.sparse.numblocks", ascii("1")),
+                                ("GNU.sparse.offset", ascii("0")), ("GNU.sparse.numbytes", ascii("1"))], Data([0x41])),
+            "GNU.sparse 0.1": ([("GNU.sparse.size", ascii("4")), ("GNU.sparse.map", ascii("0,1"))], Data([0x41])),
+            "GNU.sparse 1.0": ([("GNU.sparse.major", ascii("1")), ("GNU.sparse.minor", ascii("0")),
+                                ("GNU.sparse.realsize", ascii("4"))], Data(map + zeros(512 - map.count) + [0x41])),
+        ]
+        let order = ["GNU.sparse 0.0", "GNU.sparse 0.1", "GNU.sparse 1.0", "GNU.sparse 0.1", "GNU.sparse 0.0"]
+        let entries = try open(tar(order.flatMap { version -> [Data] in
+            let (records, body) = versions[version]!
+            return [pax("x", records), member(body: body)]
+        }))
+        XCTAssertEqual(entries.map(\.formatSpecific), order.map {
+            ["typeFlag": "0", "uid": "0", "gid": "0", "sparse": $0, "sparseFragmentCount": "1"]
+        })
+        XCTAssertEqual(entries.map(\.uncompressedSize), order.map { _ in 4 })
+    }
+
     func testTotalMetadataBoundaryCountsEveryFormatSpecificByte() throws {
         let archive = tar([
             member(name: "dir/plain") { $0.put(ascii("7777777"), at: Offset.uid) },

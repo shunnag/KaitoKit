@@ -12,8 +12,6 @@ final class ParallelBzip2Decompressor: Decompressor {
     private static let maximumIntervalOutputSize = 16 * 1_048_576
     /// 一回の `read(into:)` で返す byte 数の上限。
     private static let outputChunkSize = 256 * 1_024
-    /// worker の完了を待つ間に Task の取消を確かめる間隔（秒）。
-    private static let resultPollInterval: TimeInterval = 0.05
 
     /// Test hook: worker 数、保持 byte 数、直列への切替回数を観測する。本番の呼出元は渡さない。
     final class Diagnostics: @unchecked Sendable {
@@ -102,14 +100,9 @@ final class ParallelBzip2Decompressor: Decompressor {
                 if abandoned { condition.unlock(); return .invalid }
                 let ticket = tickets[id]
                 condition.unlock()
-                // まず Dispatch に譲り、1 poll 待っても未開始の葉だけを lock の外で実行する。
-                if hasWaited, let ticket, LeafDecodePool.shared.runInline(ticket) { continue }
-                condition.lock()
-                if results[id] != nil || abandoned { condition.unlock(); continue }
-                _ = condition.wait(until: Date(timeIntervalSinceNow: ParallelBzip2Decompressor.resultPollInterval))
-                condition.unlock()
-                hasWaited = true
-                try Task.checkCancellation()
+                LeafDecodePool.shared.waitOrRunInline(ticket, hasWaited: &hasWaited, on: condition) {
+                    results[id] != nil || abandoned
+                }
             }
         }
 

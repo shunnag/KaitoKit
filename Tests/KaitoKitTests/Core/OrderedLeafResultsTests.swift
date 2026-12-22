@@ -102,6 +102,44 @@ final class OrderedLeafResultsTests: XCTestCase {
         XCTAssertEqual(bzip2Diagnostics.liveWorkers, 0)
     }
 
+    // MARK: - LeafDecodePool.waitOrRunInline
+
+    /// 最初の一巡は Dispatch に譲って待つだけで、未開始のままなら次の一巡で caller が実行する。
+    func testWaitStepYieldsOnceBeforeRunningAnUnstartedLeafInline() {
+        // 受け取った block を実行しない executor で、投入済みのまま動かない葉を作る。
+        let pool = LeafDecodePool(capacity: 1, executor: { _ in })
+        let condition = NSCondition(), threads = Mutex<[ObjectIdentifier]>([])
+        let ticket = pool.submit(group: LeafDecodePool.Group()) {
+            // 葉は公開のために condition を lock する。呼出元が持ったままなら、ここで止まる。
+            condition.withLock { threads.withLock { $0.append(ObjectIdentifier(Thread.current)) } }
+        }
+        var hasWaited = false
+        pool.waitOrRunInline(ticket, hasWaited: &hasWaited, on: condition, pollInterval: 0.001) { false }
+        XCTAssertTrue(hasWaited)
+        XCTAssertEqual(threads.withLock { $0 }, [], "the first pass only yields to Dispatch")
+        pool.waitOrRunInline(ticket, hasWaited: &hasWaited, on: condition, pollInterval: 60) {
+            XCTFail("a pass that ran the leaf must not wait"); return true
+        }
+        XCTAssertEqual(threads.withLock { $0 }, [ObjectIdentifier(Thread.current)])
+        pool.waitOrRunInline(ticket, hasWaited: &hasWaited, on: condition, pollInterval: 0.001) { false }
+        XCTAssertEqual(threads.withLock { $0.count }, 1, "a claimed leaf runs once")
+    }
+
+    func testWaitStepReturnsWhenTheResultIsReadyOrPublished() {
+        let pool = LeafDecodePool(capacity: 1, executor: { _ in })
+        let condition = NSCondition(), start = Date()
+        var hasWaited = false
+        pool.waitOrRunInline(nil, hasWaited: &hasWaited, on: condition, pollInterval: 60) { true }
+        XCTAssertFalse(hasWaited, "a ready result needs no wait")
+        pool.waitOrRunInline(nil, hasWaited: &hasWaited, on: condition, pollInterval: 60) {
+            // lock 内で頼むので、broadcast は必ず待機を始めた後になる。
+            DispatchQueue.global().async { condition.lock(); condition.broadcast(); condition.unlock() }
+            return false
+        }
+        XCTAssertTrue(hasWaited)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 30)
+    }
+
     // MARK: - support
 
     private struct UnitOutcome: Sendable {

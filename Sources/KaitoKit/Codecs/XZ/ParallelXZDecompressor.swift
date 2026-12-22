@@ -8,7 +8,6 @@ final class ParallelXZDecompressor: Decompressor {
     private static let defaultTargetJobOutput = 16 * 1_048_576
     private static let outputChunkSize = 256 * 1_024
     private static let abandonmentCheckInterval = 1_048_576
-    private static let resultPollInterval: TimeInterval = 0.05
     private static let spareJobCount = 2
 
     /// worker と保持領域の観測先。本番の呼出元は渡さない。
@@ -152,13 +151,9 @@ final class ParallelXZDecompressor: Decompressor {
                 if abandoned { condition.unlock(); throw CancellationError() }
                 let ticket = tickets[id]
                 condition.unlock()
-                // まず Dispatch に譲り、1 poll 待っても未開始の葉だけを lock の外で実行する。
-                if hasWaited, let ticket, LeafDecodePool.shared.runInline(ticket) { continue }
-                condition.lock()
-                if results[id] != nil || abandoned { condition.unlock(); continue }
-                _ = condition.wait(until: Date(timeIntervalSinceNow: ParallelXZDecompressor.resultPollInterval))
-                condition.unlock()
-                hasWaited = true
+                LeafDecodePool.shared.waitOrRunInline(ticket, hasWaited: &hasWaited, on: condition) {
+                    results[id] != nil || abandoned
+                }
             }
         }
         private func validateIndex(source: any ByteSource, range: Range<UInt64>) throws {

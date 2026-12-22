@@ -206,13 +206,9 @@ final class SevenZipFolderPrefetcher: @unchecked Sendable {
             }
             let ticket = state.ticket
             condition.unlock()
-            // まず Dispatch に譲り、1 poll 待っても未開始の葉だけを lock の外で実行する。
-            if hasWaited, let ticket, LeafDecodePool.shared.runInline(ticket) { continue }
-            condition.lock()
-            if batches[id]?.result != nil || batches[id] == nil { condition.unlock(); continue }
-            _ = condition.wait(until: Date(timeIntervalSinceNow: 0.05))
-            condition.unlock()
-            hasWaited = true
+            LeafDecodePool.shared.waitOrRunInline(ticket, hasWaited: &hasWaited, on: condition) {
+                batches[id]?.result != nil || batches[id] == nil
+            }
         }
     }
 

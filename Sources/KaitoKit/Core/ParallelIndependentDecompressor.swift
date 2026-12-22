@@ -122,13 +122,9 @@ final class ParallelIndependentDecompressor: Decompressor {
                 if abandoned { condition.unlock(); throw CancellationError() }
                 let ticket = tickets[id]
                 condition.unlock()
-                // まず Dispatch に譲り、1 poll 待っても未開始の葉だけを lock の外で実行する。
-                if hasWaited, let ticket, LeafDecodePool.shared.runInline(ticket) { continue }
-                condition.lock()
-                if results[id] != nil || abandoned { condition.unlock(); continue }
-                _ = condition.wait(until: Date(timeIntervalSinceNow: 0.05))
-                condition.unlock()
-                hasWaited = true
+                LeafDecodePool.shared.waitOrRunInline(ticket, hasWaited: &hasWaited, on: condition) {
+                    results[id] != nil || abandoned
+                }
             }
         }
     }

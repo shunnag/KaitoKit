@@ -177,15 +177,11 @@ final class IndependentEntryPrefetcher: @unchecked Sendable {
             let ticket = batch.ticket
             condition.unlock()
             drop(dropped)
-            // Yield to Dispatch once; a batch that still has not started then
+            // Yields to Dispatch once; a batch that still has not started then
             // runs on this thread, outside every lock.
-            if hasWaited, let ticket, LeafDecodePool.shared.runInline(ticket) { continue }
-            condition.lock()
-            if !batch.finished, !abandoned {
-                _ = condition.wait(until: Date(timeIntervalSinceNow: 0.05))
+            LeafDecodePool.shared.waitOrRunInline(ticket, hasWaited: &hasWaited, on: condition) {
+                batch.finished || abandoned
             }
-            condition.unlock()
-            hasWaited = true
         }
     }
 

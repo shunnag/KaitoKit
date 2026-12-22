@@ -168,6 +168,12 @@ jobs:
     runs-on: ${{ fromJSON(needs.plan.outputs.xcode-runner) }}
     # hang は 6 時間待たず、通常の所要時間の約2倍で失敗させる。
     timeout-minutes: 80
+    # oracle を全て揃える 2 job だけで、oracle がないときの skip を失敗にする。
+    env: &required-oracles
+      KAITO_REQUIRE_7ZZ: "1"
+      KAITO_REQUIRE_XZ: "1"
+      KAITO_REQUIRE_BROTLI: "1"
+      KAITO_REQUIRE_ZSTD: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install differential-test oracles
@@ -186,11 +192,6 @@ jobs:
           swift build --triple arm64-apple-ios26.0-simulator --product KaitoKitCompat
           swift build --triple arm64-apple-ios26.0-simulator --product KaitoKitDynamic
       - name: Test
-        env:
-          KAITO_REQUIRE_7ZZ: "1"
-          KAITO_REQUIRE_XZ: "1"
-          KAITO_REQUIRE_BROTLI: "1"
-          KAITO_REQUIRE_ZSTD: "1"
         run: swift test
       # LHA の公開値の golden は日付を Asia/Tokyo で固定しており、UTC の runner では skip される。
       - name: Test LHA golden values in Asia/Tokyo
@@ -270,6 +271,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     needs: [plan, build-for-macos-26]
     if: needs.plan.outputs.full == 'true' || github.event_name != 'pull_request'
+    env: *required-oracles
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install differential-test oracles
@@ -286,10 +288,6 @@ jobs:
           python3 Scripts/ci/checkout_alias.py create
       - name: Run tests and LHA golden without compiling
         env:
-          KAITO_REQUIRE_7ZZ: "1"
-          KAITO_REQUIRE_XZ: "1"
-          KAITO_REQUIRE_BROTLI: "1"
-          KAITO_REQUIRE_ZSTD: "1"
           MATRIX_OS: ${{ matrix.os }}
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ matrix.shards }}

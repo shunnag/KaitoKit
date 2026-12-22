@@ -132,6 +132,109 @@ final class ParallelDecodeLeaseTimingTests: XCTestCase {
         XCTAssertEqual(pool.runningJobs, 0)
     }
 
+    // MARK: - RAR の先行復号
+
+    func testPrefetchedOutputReturnsItsBudgetWhileTheWorkerIsParked() throws {
+        try XCTSkipIf(LeafDecodePool.shared.capacity < 2, "needs two workers")
+        try withParkedWorkers(capacity: 1 << 20) { budget, parking in
+            let prefetcher = try Self.prefetcher(memberCount: 2)
+            defer { prefetcher.abandon() }
+            prefetcher.schedule(after: 0)
+            XCTAssertTrue(parking.waitForParkedWorkers(1))
+            var output = try prefetcher.take(1)
+            XCTAssertEqual(output?.data, Data(repeating: 1, count: 64))
+            XCTAssertEqual(prefetcher.liveBatchCount, 0)
+            XCTAssertGreaterThanOrEqual(prefetcher.heldByteCount, 64, "the consumer still holds the output")
+            XCTAssertEqual(budget.availableBytes, budget.capacity - prefetcher.heldByteCount)
+            output = nil
+            XCTAssertEqual(prefetcher.heldByteCount, 0)
+            XCTAssertEqual(budget.availableBytes, budget.capacity)
+        }
+    }
+
+    /// 通り過ぎた batch の未受領の出力は、worker が closure を持ったままでも解放し、その後で予算を返す。
+    func testPassedBatchFreesItsOutputsBeforeReturningTheirBudget() throws {
+        try XCTSkipIf(LeafDecodePool.shared.capacity < 2, "needs two workers")
+        let members = IndependentEntryPrefetcher.batchMemberLimit
+        try withParkedWorkers(capacity: 1 << 20) { budget, parking in
+            let seen = Mutex<[Int]>([])
+            let prefetcher = try Self.prefetcher(memberCount: 2 * members + 1) { members, _ in
+                members.map { member in
+                    Self.trackedOutput(member) { seen.withLock { $0.append(budget.availableBytes) } }
+                }
+            }
+            defer { prefetcher.abandon() }
+            prefetcher.schedule(after: 0)
+            XCTAssertTrue(parking.waitForParkedWorkers(2))
+            let held = prefetcher.heldByteCount
+            var output = try prefetcher.take(members + 1)
+            XCTAssertEqual(output?.data, Data(repeating: UInt8(truncatingIfNeeded: members + 1), count: 64))
+            XCTAssertEqual(prefetcher.liveBatchCount, 1)
+            XCTAssertEqual(prefetcher.heldByteCount, held / 2)
+            XCTAssertEqual(budget.availableBytes, budget.capacity - held / 2)
+            XCTAssertEqual(seen.withLock { $0 }, Array(repeating: budget.capacity - held, count: members))
+            output = nil
+            XCTAssertEqual(seen.withLock { $0.count }, members + 1)
+            prefetcher.abandon()
+            XCTAssertEqual(seen.withLock { $0.count }, 2 * members)
+            XCTAssertEqual(prefetcher.heldByteCount, 0)
+            XCTAssertEqual(budget.availableBytes, budget.capacity)
+        }
+    }
+
+    func testAbandonedBatchKeepsItsBudgetUntilItsJobEnds() throws {
+        try XCTSkipIf(LeafDecodePool.shared.capacity < 2, "needs two workers")
+        try withParkedWorkers(capacity: 1 << 20) { budget, parking in
+            let started = DispatchSemaphore(value: 0), resume = DispatchSemaphore(value: 0), seen = Mutex<[Int]>([])
+            let prefetcher = try Self.prefetcher(memberCount: 2) { members, _ in
+                started.signal()
+                XCTAssertEqual(resume.wait(timeout: .now() + 10), .success)
+                return members.map { member in
+                    Self.trackedOutput(member) { seen.withLock { $0.append(budget.availableBytes) } }
+                }
+            }
+            prefetcher.schedule(after: 0)
+            XCTAssertEqual(started.wait(timeout: .now() + 10), .success)
+            let held = prefetcher.heldByteCount
+            XCTAssertEqual(held, 64 + 1 + 128)
+            prefetcher.abandon()
+            XCTAssertEqual(prefetcher.heldByteCount, held, "a running job keeps its batch's budget after abandon")
+            XCTAssertEqual(budget.availableBytes, budget.capacity - held)
+            resume.signal()
+            XCTAssertTrue(parking.waitForParkedWorkers(1))
+            XCTAssertEqual(seen.withLock { $0.count }, 1, "nobody takes the late output")
+            XCTAssertLessThan(try XCTUnwrap(seen.withLock { $0.first }), budget.capacity,
+                              "the output is freed before its bytes are returned")
+            XCTAssertEqual(prefetcher.heldByteCount, 0)
+            XCTAssertEqual(budget.availableBytes, budget.capacity)
+        }
+    }
+
+    /// 実行枠を待っている batch は始まらないので、放棄した時点で予算を返す。
+    func testAbandonReturnsAnUnstartedBatchAtOnce() throws {
+        let pool = LeafDecodePool.shared
+        try XCTSkipIf(pool.capacity < 2, "needs two workers")
+        Self.wait { pool.runningJobs == 0 }
+        let started = DispatchSemaphore(value: 0), resume = DispatchSemaphore(value: 0)
+        for _ in 0..<pool.capacity {
+            pool.submit(group: LeafDecodePool.Group()) { started.signal(); _ = resume.wait(timeout: .now() + 10) }
+        }
+        defer { for _ in 0..<pool.capacity { resume.signal() } }
+        for _ in 0..<pool.capacity { XCTAssertEqual(started.wait(timeout: .now() + 10), .success) }
+        let budget = ParallelDecodeMemoryBudget(capacity: 1 << 20)
+        try ParallelDecodeMemoryBudget.$active.withValue(budget) {
+            let prefetcher = try Self.prefetcher(memberCount: 2) { _, _ in
+                XCTFail("an abandoned batch must not run")
+                return []
+            }
+            prefetcher.schedule(after: 0)
+            XCTAssertEqual(prefetcher.heldByteCount, 64 + 1 + 128)
+            prefetcher.abandon()
+            XCTAssertEqual(prefetcher.heldByteCount, 0)
+            XCTAssertEqual(budget.availableBytes, budget.capacity)
+        }
+    }
+
     // MARK: - support
 
     /// worker を止めたまま decoder を読み終えて手放し、その時点で予算が全部戻ることを確かめる。
@@ -166,6 +269,30 @@ final class ParallelDecodeLeaseTimingTests: XCTestCase {
         try .init(outputSize: UInt64(payload.count), scratchBytes: 0) {
             try CopyDecompressor(source: DataByteSource(payload), offset: 0, compressedSize: UInt64(payload.count))
         }
+    }
+
+    /// 出力 64 byte・作業領域 128 byte の entry を先行復号する。
+    private static func prefetcher(
+        memberCount: Int,
+        decodeBatch: @escaping IndependentEntryPrefetcher.BatchDecoder = { members, _ in
+            members.map { Data(repeating: UInt8(truncatingIfNeeded: $0.index), count: $0.outputSize) }
+        }
+    ) throws -> IndependentEntryPrefetcher {
+        try XCTUnwrap(IndependentEntryPrefetcher(
+            workers: 2, memoryBudget: 1 << 20, memberCount: memberCount,
+            candidate: { IndependentEntryPrefetcher.Candidate(index: $0, outputSize: 64, scratchBytes: 128) },
+            decodeBatch: decodeBatch))
+    }
+
+    /// 解放された時に通知する出力。
+    private static func trackedOutput(_ member: IndependentEntryPrefetcher.Candidate,
+                                      onFree: @escaping @Sendable () -> Void) -> Data {
+        let bytes = UnsafeMutableRawPointer.allocate(byteCount: member.outputSize, alignment: 1)
+        bytes.initializeMemory(as: UInt8.self, repeating: UInt8(truncatingIfNeeded: member.index), count: member.outputSize)
+        return Data(bytesNoCopy: bytes, count: member.outputSize, deallocator: .custom { pointer, _ in
+            onFree()
+            pointer.deallocate()
+        })
     }
 
     private static func wait(until condition: () -> Bool) {

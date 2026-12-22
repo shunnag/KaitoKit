@@ -4,6 +4,8 @@ import Foundation
 /// 空き枠ができてから Dispatch に投入する。consumer は未開始の自分の葉を実行でき、葉同士は待たない。
 final class LeafDecodePool: @unchecked Sendable {
     static let shared = LeafDecodePool(capacity: CPUTopology.current.activeLogicalCPUs)
+    /// consumer が結果を一度に待つ長さの既定値（秒）。Task の取消を確かめる間隔にもなる。
+    static let resultPollInterval: TimeInterval = 0.05
     @TaskLocal static var testingSubmission: (@Sendable () -> Void)?
     /// Test hook: Dispatch の worker が葉の body を終えた後、body（とその capture）を手放す前に呼ぶ。
     /// worker がそこで止まる順序（消費側が先に進む）を再現する。
@@ -73,6 +75,24 @@ final class LeafDecodePool: @unchecked Sendable {
         guard let body else { return false }
         body()
         return true
+    }
+
+    /// 結果を待つ consumer の loop の一巡。まず Dispatch に譲って一度待ち、それでも未開始の葉は caller の
+    /// thread で実行する。待つ caller が thread を使い切って worker が動けなくても、処理は進む。
+    /// 取消の確認、結果の受取り、放棄の扱いは呼出元の loop が持つ。
+    /// - Parameters:
+    ///   - ticket: 待っている結果を作る葉。実行先が決まっていれば待つだけになる。
+    ///   - hasWaited: 呼出元の loop の間だけ保つ状態。最初は false を渡す。
+    ///   - condition: 結果の公開時に broadcast される condition。lock せずに呼ぶ。葉の実行中は持たない。
+    ///   - isReady: `condition` の lock 内で呼ぶ。true なら待たずに戻る。
+    func waitOrRunInline(_ ticket: Ticket?, hasWaited: inout Bool, on condition: NSCondition,
+                         pollInterval: TimeInterval = LeafDecodePool.resultPollInterval, isReady: () -> Bool) {
+        if hasWaited, let ticket, runInline(ticket) { return }
+        condition.lock()
+        defer { condition.unlock() }
+        guard !isReady() else { return }
+        _ = condition.wait(until: Date(timeIntervalSinceNow: pollInterval))
+        hasWaited = true
     }
 
     /// 未開始の葉を実行せずに捨てる。既に実行先が決まっていれば false。

@@ -26,7 +26,7 @@ final class ZipAESKeyLookAhead {
         }
 
         func take() throws -> WinZipAESDerivedKeys? {
-            var waited = false
+            var hasWaited = false
             while true {
                 try Task.checkCancellation()
                 condition.lock()
@@ -36,11 +36,10 @@ final class ZipAESKeyLookAhead {
                     return result
                 }
                 condition.unlock()
-                if waited, let ticket, LeafDecodePool.shared.runInline(ticket) { continue }
-                condition.lock()
-                if !finished { _ = condition.wait(until: Date(timeIntervalSinceNow: 0.001)) }
-                condition.unlock()
-                waited = true
+                // A key is short work next to a decoded block, so this consumer polls every millisecond.
+                LeafDecodePool.shared.waitOrRunInline(ticket, hasWaited: &hasWaited, on: condition, pollInterval: 0.001) {
+                    finished
+                }
             }
         }
 

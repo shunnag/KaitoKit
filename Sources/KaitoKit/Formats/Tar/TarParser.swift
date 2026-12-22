@@ -25,6 +25,7 @@ enum TarParser {
         var hasLocalPAX = false
         var longName: [UInt8]?
         var longLink: [UInt8]?
+        var formatSpecificCache = BoundedFIFOCache<TarFormatSpecific.Key, TarFormatSpecific>()
         var pendingMetadataFloor: UInt64 = 0
         var foundTerminator = false
         // Adapt only the header walk on high-latency inputs. Sparse member
@@ -238,19 +239,11 @@ enum TarParser {
                 linkIsPAX = false
             }
 
-            var specific: [String: String] = [
-                "typeFlag": TarHeaderBlock.typeDescription(typeByte),
-                "uid": String(uid),
-                "gid": String(gid)
-            ]
-            if let sparseVersion, let sparse {
-                specific["sparse"] = sparseVersion
-                specific["sparseFragmentCount"] = String(sparse.fragments.count)
-            }
-            if let charset = pax["hdrcharset"],
-               let value = String(bytes: charset, encoding: .utf8) {
-                specific["hdrcharset"] = value
-            }
+            let specificKey = TarFormatSpecific.Key(
+                typeFlag: typeByte, uid: uid, gid: gid, sparseVersion: sparseVersion,
+                sparseFragmentCount: sparse?.fragments.count, headerCharset: pax["hdrcharset"]
+            )
+            let specific = formatSpecificCache.value(for: specificKey) { TarFormatSpecific(specificKey) }
             let pendingLink: TarPendingText?
             if let selectedLink {
                 guard !selectedLink.contains(0) else {
@@ -279,10 +272,7 @@ enum TarParser {
             if let selectedLink {
                 metadataFloor = try Checked.add(metadataFloor, UInt64(selectedLink.count))
             }
-            for (key, value) in specific {
-                metadataFloor = try Checked.add(metadataFloor, UInt64(key.utf8.count))
-                metadataFloor = try Checked.add(metadataFloor, UInt64(value.utf8.count))
-            }
+            metadataFloor = try Checked.add(metadataFloor, specific.byteCount)
             pendingMetadataFloor = try Checked.add(
                 pendingMetadataFloor,
                 metadataFloor
@@ -298,9 +288,9 @@ enum TarParser {
                 ),
                 link: pendingLink,
                 kind: kind,
-                size: sparse?.realSize ?? storedSize,
                 isIncomplete: recoverDamagedArchives
                     && storedSize > source.length - dataOffset,
+                size: sparse?.realSize ?? storedSize,
                 modificationDate: modificationDate,
                 permissions: UInt16(mode & 0o7777),
                 formatSpecific: specific,

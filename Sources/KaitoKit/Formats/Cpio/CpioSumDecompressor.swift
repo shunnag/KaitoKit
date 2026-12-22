@@ -10,7 +10,12 @@ final class CpioSumDecompressor: Decompressor {
     var isFinished: Bool { copy.isFinished }
     func read(into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
         let count = try copy.read(into: buffer)
-        for byte in buffer[..<count] { value &+= UInt32(byte) }
+        // 束縛した byte 列と局所の和で回し、UInt32 へ広げる加算を compiler が vector 化できる形にする。
+        var sum = value
+        for byte in UnsafeBufferPointer(start: buffer.baseAddress?.assumingMemoryBound(to: UInt8.self), count: count) {
+            sum &+= UInt32(byte)
+        }
+        value = sum
         return count
     }
 }

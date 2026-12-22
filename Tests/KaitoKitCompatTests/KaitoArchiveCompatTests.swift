@@ -709,14 +709,12 @@ final class KaitoArchiveCompatTests: XCTestCase {
         )
     }
 
+    // KaitoKitTests の ExternalTool は別 target で使えないため、同じ順（環境変数 → PATH → Homebrew の既定の場所）でここでも探す。
     private func sevenZipExecutable() -> String? {
         let environment = ProcessInfo.processInfo.environment
-        let candidates = [
-            environment["KAITO_7ZZ"],
-            "/opt/homebrew/bin/7zz",
-            "/usr/local/bin/7zz",
-            "/usr/bin/7zz",
-        ].compactMap { $0 }
+        let directories = (environment["PATH"] ?? "").split(separator: ":").map(String.init)
+            + ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
+        let candidates = [environment["KAITO_7ZZ"]].compactMap { $0 } + directories.map { $0 + "/7zz" }
         return candidates.first {
             FileManager.default.isExecutableFile(atPath: $0)
         }

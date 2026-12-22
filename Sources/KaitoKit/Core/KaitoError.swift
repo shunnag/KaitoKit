@@ -33,6 +33,20 @@ public enum KaitoError: Error, Sendable, Equatable {
     case notFound(String)
 }
 
+extension KaitoError {
+    /// 暗号化された入力では、構造の破損（malformed・truncated・CRC 不一致）は誤った password と
+    /// 区別できないので `wrongPassword` にする。それ以外の error はそのまま返す。
+    static func wrongPasswordIfStructural(_ error: any Error) -> any Error {
+        guard let kaito = error as? KaitoError else { return error }
+        switch kaito {
+        case .malformed, .truncated, .checksumMismatch:
+            return KaitoError.wrongPassword
+        default:
+            return error
+        }
+    }
+}
+
 extension KaitoError: LocalizedError {
     /// A human-readable description of the error.
     public var errorDescription: String? {

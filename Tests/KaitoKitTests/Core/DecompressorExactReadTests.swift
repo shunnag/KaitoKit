@@ -2,7 +2,8 @@ import Foundation
 @testable import KaitoKit
 import XCTest
 
-/// decoder の出力を宣言長で打ち切る側の読み方と終端検査。7z の filter（BCJ・Swap・Delta・BCJ2）が入力に対して行う。
+/// decoder の出力を宣言長で打ち切る側の読み方と終端検査（7z の filter が入力に対して行う）と、終端で見つかる誤りの
+/// 読み替え。
 final class DecompressorExactReadTests: XCTestCase {
     // MARK: - 7z filter の終端検査
 
@@ -113,6 +114,20 @@ final class DecompressorExactReadTests: XCTestCase {
                 try decoder.requireEnd(orThrow: .malformed("caller"))
             }, .truncated, "\(end)")
         }
+    }
+
+    // MARK: - 誤りの読み替え
+
+    /// 暗号化された入力の構造の破損だけを、誤った password として報告する。
+    func testOnlyStructuralErrorsBecomeWrongPassword() {
+        for error: KaitoError in [.malformed("x"), .truncated, .checksumMismatch(entry: 3)] {
+            XCTAssertEqual(KaitoError.wrongPasswordIfStructural(error) as? KaitoError, .wrongPassword, "\(error)")
+        }
+        for error: KaitoError in [.unsupportedFormat, .unsupportedMethod("x"), .passwordRequired, .wrongPassword,
+                                  .limitExceeded("x"), .io(5), .notFound("x")] {
+            XCTAssertEqual(KaitoError.wrongPasswordIfStructural(error) as? KaitoError, error, "\(error)")
+        }
+        XCTAssertTrue(KaitoError.wrongPasswordIfStructural(CancellationError()) is CancellationError)
     }
 
     // MARK: - 補助

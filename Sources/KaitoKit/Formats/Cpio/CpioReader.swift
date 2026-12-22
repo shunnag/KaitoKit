@@ -141,6 +141,18 @@ final class CpioReader: FormatReader {
         nameCodec = names.archiveEncoding
     }
 
+    private init(source: any ByteSource, entries: [ArchiveEntry], nameCodec: ArchiveNameEncoding?, records: [Record]) {
+        self.source = source
+        self.entries = entries
+        self.nameCodec = nameCodec
+        self.records = records
+    }
+
+    func reopened(options: ReaderOptions) -> sending (any FormatReader)? {
+        // 一覧と record は不変で、reader ごとの可変状態は無い。圧縮 cpio では source が展開済みの staging になる。
+        CpioReader(source: source, entries: entries, nameCodec: nameCodec, records: records)
+    }
+
     func stream(for entry: ArchiveEntry, limits: ReadLimits) throws -> EntryStream {
         try recordIndex(of: entry, label: "cpio")
         let record = records[entry.index]

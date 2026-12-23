@@ -29,7 +29,7 @@ final class SevenZipReader: FormatReader {
     private let decodeThreads: Int
     private let maximumAESCyclesPower: UInt8
     private let streams: SevenZipStreamsInfo?
-    private let packedRanges: [[Int: SevenZipPackRange]]
+    private let packedRanges: [SevenZipPackRanges]
     private let records: [Record]
     private let editState: SevenZipEditState?
     private let keyCache: SevenZipAESKeyCache
@@ -104,7 +104,7 @@ final class SevenZipReader: FormatReader {
         let decodedHeader = try decoder.decodeNextHeader(nextHeader.bytes)
         let header = try decoder.parseHeader(decodedHeader)
 
-        let ranges: [[Int: SevenZipPackRange]]
+        let ranges: [SevenZipPackRanges]
         if let streams = header.streams {
             ranges = try SevenZipFolderLayout.ranges(
                 for: streams,
@@ -135,7 +135,7 @@ final class SevenZipReader: FormatReader {
     }
 
     private init(source: any ByteSource, options: ReaderOptions, entries: [ArchiveEntry],
-                 streams: SevenZipStreamsInfo?, packedRanges: [[Int: SevenZipPackRange]], records: [Record],
+                 streams: SevenZipStreamsInfo?, packedRanges: [SevenZipPackRanges], records: [Record],
                  editState: SevenZipEditState?, openedWithCredentials: Bool) {
         self.openedWithCredentials = openedWithCredentials
         self.solidHistoryBudget = options.solidHistoryBudget
@@ -417,7 +417,7 @@ final class SevenZipReader: FormatReader {
 
     /// folder の coder 列が出力以外に使う memory の見積り。見積もれない coder（zstd・AES・未対応）は nil。
     private static func prefetchScratchEstimate(
-        folder: SevenZipFolder, packedRanges: [Int: SevenZipPackRange]
+        folder: SevenZipFolder, packedRanges: SevenZipPackRanges
     ) -> UInt64? {
         var total: UInt64 = 0
         var hasCompression = false
@@ -474,7 +474,7 @@ final class SevenZipReader: FormatReader {
     private static func makeEntries(
         files: [SevenZipFileMetadata],
         streams: SevenZipStreamsInfo?,
-        packedRanges: [[Int: SevenZipPackRange]],
+        packedRanges: [SevenZipPackRanges],
         limits: ReadLimits,
         metadataBudget: SevenZipMetadataBudget
     ) throws -> (entries: [ArchiveEntry], records: [Record]) {

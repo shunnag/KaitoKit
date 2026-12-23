@@ -223,8 +223,10 @@ final class SevenZipInputLatencyTests: XCTestCase {
                 XCTAssertThrowsError(try factory.decodeAll(limit: 10), "corrupted=\(corrupted)") {
                     XCTAssertEqual($0 as? KaitoError, .checksumMismatch(entry: -1), "corrupted=\(corrupted)")
                 }
-                // 各 pack stream を一度ずつ検査するところで止まり、復号のためには読まない。
-                XCTAssertLessThanOrEqual(source.reads.count, packs.count, "corrupted=\(corrupted)")
+                // PackInfo の順に検査し、最初に壊れているところで止まる。復号のためには読まない。
+                let offsets = packs.indices.map { 32 + packs[..<$0].reduce(0) { $0 + UInt64($1.count) } }
+                XCTAssertEqual(source.reads.map(\.offset), Array(offsets[...corrupted.trailingZeroBitCount]),
+                               "corrupted=\(corrupted)")
             }
         }
     }

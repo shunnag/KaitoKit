@@ -9,6 +9,44 @@ struct SevenZipPackRange: Sendable, Equatable {
     let digest: SevenZipDigest
 }
 
+/// 一つの folder の pack stream の範囲。coder の入力番号で引き、`values` は PackInfo の順に並ぶ。
+/// ほとんどの folder は pack stream が一つなので、一つ目は値として持ち、folder ごとの割当てを省く。
+struct SevenZipPackRanges: Sendable, ExpressibleByDictionaryLiteral {
+    private struct Element {
+        let input: Int
+        let range: SevenZipPackRange
+    }
+
+    private var first: Element?
+    private var rest: [Element] = []
+
+    init(dictionaryLiteral elements: (Int, SevenZipPackRange)...) {
+        for (input, range) in elements { append(range, forInput: input) }
+    }
+
+    /// 入力番号の重複は header の解析で拒んでいる。
+    mutating func append(_ range: SevenZipPackRange, forInput input: Int) {
+        let element = Element(input: input, range: range)
+        if first == nil { first = element } else { rest.append(element) }
+    }
+
+    subscript(input: Int) -> SevenZipPackRange? {
+        if let first, first.input == input { return first.range }
+        return rest.first { $0.input == input }?.range
+    }
+
+    var values: Values { Values(ranges: self) }
+
+    struct Values: RandomAccessCollection {
+        fileprivate let ranges: SevenZipPackRanges
+        var startIndex: Int { 0 }
+        var endIndex: Int { ranges.first == nil ? 0 : 1 + ranges.rest.count }
+        subscript(position: Int) -> SevenZipPackRange {
+            position == 0 ? ranges.first!.range : ranges.rest[position - 1].range
+        }
+    }
+}
+
 private struct SevenZipVerifiedPackKey: Hashable {
     let offset: UInt64
     let size: UInt64
@@ -29,7 +67,7 @@ final class SevenZipPackedStreamVerifier: @unchecked Sendable {
         self.source = source
     }
 
-    func verify(_ ranges: [Int: SevenZipPackRange]) throws {
+    func verify(_ ranges: SevenZipPackRanges) throws {
         for range in ranges.values {
             guard let expected = range.digest.value else { continue }
             let key = SevenZipVerifiedPackKey(
@@ -76,14 +114,14 @@ enum SevenZipFolderLayout {
         for streams: SevenZipStreamsInfo,
         sourceLength: UInt64,
         packedDataEnd: UInt64
-    ) throws -> [[Int: SevenZipPackRange]] {
+    ) throws -> [SevenZipPackRanges] {
         var absoluteOffset = try Checked.add(32, streams.packInfo.position)
         var packIndex = 0
-        var result: [[Int: SevenZipPackRange]] = []
+        var result: [SevenZipPackRanges] = []
         result.reserveCapacity(streams.folders.count)
 
         for folder in streams.folders {
-            var folderRanges: [Int: SevenZipPackRange] = [:]
+            var folderRanges: SevenZipPackRanges = [:]
             for inputIndex in folder.packedIndices {
                 guard packIndex < streams.packInfo.sizes.count else {
                     throw KaitoError.malformed("missing 7z packed stream")
@@ -97,11 +135,11 @@ enum SevenZipFolderLayout {
                 let digest = packIndex < streams.packInfo.digests.count
                     ? streams.packInfo.digests[packIndex]
                     : SevenZipDigest(value: nil)
-                folderRanges[inputIndex] = SevenZipPackRange(
+                folderRanges.append(SevenZipPackRange(
                     offset: absoluteOffset,
                     size: size,
                     digest: digest
-                )
+                ), forInput: inputIndex)
                 absoluteOffset = end
                 packIndex += 1
             }
@@ -164,7 +202,7 @@ final class SevenZipFolderDecoderFactory {
     let finalSize: UInt64
 
     private let source: any ByteSource
-    private let packedRanges: [Int: SevenZipPackRange]
+    private let packedRanges: SevenZipPackRanges
     private let limits: ReadLimits
     private let password: String?
     private let keyCache: SevenZipAESKeyCache
@@ -190,7 +228,7 @@ final class SevenZipFolderDecoderFactory {
     init(
         source: any ByteSource,
         folder: SevenZipFolder,
-        packedRanges: [Int: SevenZipPackRange],
+        packedRanges: SevenZipPackRanges,
         limits: ReadLimits,
         password: String?,
         keyCache: SevenZipAESKeyCache,

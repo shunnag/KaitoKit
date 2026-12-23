@@ -487,10 +487,10 @@ final class SevenZipReader: FormatReader {
             throw KaitoError.malformed("7z file and substream counts differ")
         }
 
-        var folderSubstreamCounts: [Int: Int] = [:]
+        var folderSubstreamCounts = [Int](repeating: 0, count: streams?.folders.count ?? 0)
         for (index, stream) in substreams.enumerated() {
             try checkCancellation(every: index)
-            folderSubstreamCounts[stream.folderIndex, default: 0] += 1
+            folderSubstreamCounts[stream.folderIndex] += 1
         }
         var folderPackedSizes: [UInt64] = []
         if let streams {
@@ -516,23 +516,39 @@ final class SevenZipReader: FormatReader {
         )
         entries.reserveCapacity(files.count)
         records.reserveCapacity(files.count)
+        // substream は folder の順に並ぶので、直前の folder の値を持てば folder ごとに一度だけ求まる。
+        var folderSummary: (index: Int, isEncrypted: Bool, method: String)?
         var streamIndex = 0
         var specificCache = BoundedFIFOCache<FormatSpecificKey, [String: String]>()
 
         for (index, file) in files.enumerated() {
             try checkCancellation(every: index)
             let substream: SevenZipSubstream?
-            let folder: SevenZipFolder?
+            let encrypted: Bool
+            let method: String
             if file.hasStream {
                 guard streamIndex < substreams.count, let streams else {
                     throw KaitoError.malformed("missing 7z file substream")
                 }
-                substream = substreams[streamIndex]
-                folder = streams.folders[substreams[streamIndex].folderIndex]
+                let current = substreams[streamIndex]
+                let summary: (index: Int, isEncrypted: Bool, method: String)
+                if let folderSummary, folderSummary.index == current.folderIndex {
+                    summary = folderSummary
+                } else {
+                    let coders = streams.folders[current.folderIndex].coders
+                    summary = (current.folderIndex,
+                               coders.contains { SevenZipMethod.kind(for: $0.methodID) == .aes },
+                               SevenZipMethod.description(for: coders))
+                    folderSummary = summary
+                }
+                substream = current
+                encrypted = summary.isEncrypted
+                method = summary.method
                 streamIndex += 1
             } else {
                 substream = nil
-                folder = nil
+                encrypted = false
+                method = "Copy"
             }
             let size = substream?.size ?? 0
             try Checked.size(size, limit: limits.maxEntrySize)
@@ -548,10 +564,6 @@ final class SevenZipReader: FormatReader {
                 throw KaitoError.limitExceeded("7z path component count")
             }
 
-            let encrypted = folder?.coders.contains {
-                SevenZipMethod.kind(for: $0.methodID) == .aes
-            } ?? false
-            let methods = folder?.coders.map(SevenZipMethod.description(for:)) ?? ["Copy"]
             let specific = formatSpecific(for: file, kind: kind, isEncrypted: encrypted, cache: &specificCache)
 
             var entryMetadata = try Checked.add(
@@ -572,8 +584,7 @@ final class SevenZipReader: FormatReader {
 
             let compressedSize = substream.map { folderPackedSizes[$0.folderIndex] }
             let solidGroup: Int
-            if let substream,
-               folderSubstreamCounts[substream.folderIndex, default: 0] > 1 {
+            if let substream, folderSubstreamCounts[substream.folderIndex] > 1 {
                 solidGroup = substream.folderIndex
             } else {
                 solidGroup = -1
@@ -595,7 +606,7 @@ final class SevenZipReader: FormatReader {
                 isEncrypted: encrypted,
                 solidGroup: solidGroup,
                 crc32: substream?.digest.value,
-                methodDescription: methods.joined(separator: "+"),
+                methodDescription: method,
                 formatSpecific: specific
             ))
             records.append(Record(substream: substream, isEncrypted: encrypted))

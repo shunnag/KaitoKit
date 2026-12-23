@@ -388,6 +388,240 @@ final class UDFReaderTests: XCTestCase {
         }
     }
 
+    // MARK: - extent の写像
+
+    /// 1 block ずつ写像して並びを伸ばす算法（区間ごとに求める前の `UDFVolume.physicalSector` と `physicalRanges` の写し）。
+    private struct PerBlockResolver {
+        let partitions: [UDFPartition]
+        let blockSize: UInt64 = 2_048
+
+        func sector(partition reference: Int, block: UInt32) throws -> UInt64 {
+            guard partitions.indices.contains(reference) else { throw KaitoError.malformed("udf partition reference \(reference)") }
+            let partition = partitions[reference]
+            switch partition.kind {
+            case .physical:
+                guard block < partition.length else { throw KaitoError.malformed("udf block \(block) outside partition \(reference)") }
+                return UInt64(partition.start) + UInt64(block)
+            case .metadata(let runs, let mirror):
+                if let run = runs.first(where: { block >= $0.metadataBlock && block - $0.metadataBlock < $0.blocks }) {
+                    return UInt64(partition.start) + UInt64(run.physicalBlock) + UInt64(block - run.metadataBlock)
+                }
+                if let mirror, let run = mirror.first(where: { block >= $0.metadataBlock && block - $0.metadataBlock < $0.blocks }) {
+                    return UInt64(partition.start) + UInt64(run.physicalBlock) + UInt64(block - run.metadataBlock)
+                }
+                throw KaitoError.malformed("udf metadata block \(block) outside the metadata file")
+            case .sparable(let packetLength, let table):
+                guard block < partition.length else { throw KaitoError.malformed("udf block \(block) outside partition \(reference)") }
+                let packet = block - block % packetLength
+                if let entry = table.first(where: { $0.original == packet }) {
+                    return UInt64(entry.mapped) + UInt64(block - packet)
+                }
+                return UInt64(partition.start) + UInt64(block)
+            case .virtual(let table, let physical):
+                guard Int(block) < table.count else { throw KaitoError.malformed("udf virtual block \(block) outside the VAT") }
+                let mapped = table[Int(block)]
+                guard mapped != 0xFFFF_FFFF else { throw KaitoError.malformed("udf virtual block \(block) is unused") }
+                return try sector(partition: physical, block: mapped)
+            }
+        }
+
+        func ranges(partition reference: Int, block: UInt32, length: UInt64) throws -> [ByteRange] {
+            guard length > 0 else { return [] }
+            guard partitions.indices.contains(reference) else { throw KaitoError.malformed("udf partition reference \(reference)") }
+            let partition = partitions[reference]
+            let blocks = (length + blockSize - 1) / blockSize
+            if case .physical = partition.kind {
+                guard block < partition.length, blocks <= UInt64(partition.length - block) else {
+                    throw KaitoError.malformed("udf extent outside partition \(reference)")
+                }
+                return [ByteRange(offset: (UInt64(partition.start) + UInt64(block)) * blockSize, length: length)]
+            }
+            var sections: [ByteRange] = []
+            var current = block
+            var remaining = length
+            while remaining > 0 {
+                let sector = try sector(partition: reference, block: current)
+                var contiguous: UInt64 = 1
+                while contiguous < (remaining + blockSize - 1) / blockSize,
+                      let next = try? self.sector(partition: reference, block: current + UInt32(truncatingIfNeeded: contiguous)),
+                      next == sector + contiguous {
+                    contiguous += 1
+                }
+                let bytes = min(remaining, contiguous * blockSize)
+                sections.append(ByteRange(offset: sector * blockSize, length: bytes))
+                remaining -= bytes
+                current += UInt32(contiguous)
+            }
+            return sections
+        }
+    }
+
+    private enum Resolution: Equatable {
+        case ranges([ByteRange])
+        case failure(KaitoError)
+
+        init(_ body: () throws -> [ByteRange]) throws {
+            do { self = .ranges(try body()) } catch let error as KaitoError { self = .failure(error) }
+        }
+    }
+
+    private static func describe(_ extents: [UDFDataExtent]) -> [String] {
+        extents.map {
+            switch $0 {
+            case .recorded(let range): "\(range.offset)+\(range.length)"
+            case .zero(let count): "zero \(count)"
+            case .inline(let bytes): "inline \(bytes)"
+            }
+        }
+    }
+
+    /// 物理 partition の block を散らした image。packet・run・VAT の並びの切れ目が隣と続く場合と続かない場合、
+    /// 恒等の再配置、同じ packet の二重の再配置、mirror だけが持つ block を含む。
+    private static func scatteredImage(_ name: String, items: [UDFImageBuilder.Item]) throws -> UDFImageBuilder {
+        switch name {
+        case "sparable":
+            // 300 block は packet 16 の倍数でないので、最後の packet は途中で partition が終わる。写す先は partition の
+            // 先頭から数えた sector で書く（300 以上は partition の外の予備）。
+            let moves: [(UInt32, UInt32)] = [
+                (160, 300), (0xFFFF_FFFF, 1_200), (48, 332), (64, 348), (0, 364), (0xFFFF_FFF0, 1_216), (192, 192), (224, 240), (48, 800), (288, 396),
+            ]
+            var table: [(original: UInt32, mapped: UInt32)] = []
+            for (original, target) in moves { table.append((original: original, mapped: UDFImageBuilder.partitionStart + target)) }
+            return UDFImageBuilder(.sparable(packet: 16, table: table), length: 300, items: items)
+        case "sparable-empty":
+            return UDFImageBuilder(.sparable(packet: 16, table: []), length: 300, items: items)
+        case "virtual":
+            var table = [UInt32](0..<280)
+            for index in 100..<120 { table[index] = UInt32(219 - index) }  // 逆順
+            for index in 140..<150 { table[index] = UInt32(index + 60) }   // 飛んだ先で続く
+            for index in 170..<178 { table[index] = UInt32(index + 122) }  // 物理 partition の末尾まで
+            for index in 178..<182 { table[index] = UInt32(index + 122) }  // 値は続くが partition の外
+            table[190] = 0xFFFF_FFFF
+            table[200] = 0xFFFF_FFFE
+            return UDFImageBuilder(.virtual(table), length: 300, items: items)
+        case "metadata":
+            let main: [UDFImageBuilder.Run] = [(10, 40), (50, 30), (200, 16), (100, 64)]
+            // main の終わり（metadata block 150、物理 164）へ続く run と、離れた run。
+            let tail: [UDFImageBuilder.Run] = [(164, 20), (250, 8)]
+            return UDFImageBuilder(.metadata(runs: main, mirror: main + tail), length: 300, items: items)
+        default:
+            throw KaitoError.notFound(name)
+        }
+    }
+
+    func testExtentRangesMatchThePerBlockResolver() throws {
+        let cases: [(name: String, reference: Int, end: UInt32)] = [
+            ("sparable", 0, 300), ("sparable-empty", 0, 300), ("virtual", 1, 280), ("metadata", 1, 178),
+        ]
+        for (name, reference, end) in cases {
+            let image = try Self.scatteredImage(name, items: [])
+            let volume = try UDFVolume(source: image.source, limits: ReadLimits())
+            XCTAssertEqual(volume.partitions.count, reference + 1, name)
+            let resolver = PerBlockResolver(partitions: image.partitions)
+            var split = 0, midExtentFailures = 0
+            for block in 0..<(end + 3) {
+                // partition の終わりまでの長さ。
+                let rest = UInt64(end - min(block, end)) * 2_048
+                let lengths: [UInt64] = [1, 2_048, 2_049, 10_240, 34_815, 143_360, rest, 819_200]
+                for length in lengths {
+                    let expected = try Resolution { try resolver.ranges(partition: reference, block: block, length: length) }
+                    let actual = try Resolution { try volume.physicalRanges(partition: reference, block: block, length: length) }
+                    guard actual == expected else {
+                        return XCTFail("\(name) block \(block) length \(length): \(actual) is not \(expected)")
+                    }
+                    if case .ranges(let ranges) = expected, ranges.count > 1 { split += 1 }
+                    if case .failure = expected, (try? resolver.sector(partition: reference, block: block)) != nil { midExtentFailures += 1 }
+                }
+                XCTAssertEqual(try? volume.physicalSector(partition: reference, block: block),
+                               try? resolver.sector(partition: reference, block: block), "\(name) block \(block)")
+            }
+            XCTAssertEqual(split > 0, name != "sparable-empty", name)
+            XCTAssertGreaterThan(midExtentFailures, 0, name)
+        }
+    }
+
+    /// 40,000 block の partition に、数百の packet・block・run の切れ目を置いた三つの写像。`outside` はその 10 block 後で写像が尽きる block。
+    private static func wideLayouts() -> [(name: String, partition: UDFImageBuilder.Partition, outside: UInt32)] {
+        // 隣り合う三つの packet を移す。前の二つは移した先でも続き、三つ目は離れる。
+        var table: [(original: UInt32, mapped: UInt32)] = []
+        for index in 0..<UInt32(200) {
+            let group = index / 3, member = index % 3
+            let original: UInt32 = (group * 15 + member) * 32
+            let target: UInt32 = group * 4 + (member == 2 ? 3 : member)
+            table.append((original: original, mapped: 41_024 + target * 32))
+        }
+        table.reverse()
+        var blocks: [UInt32] = []
+        for block in 0..<UInt32(20_000) { blocks.append(block % 64 == 63 ? 30_000 + block / 64 : block) }
+        var runs: [UDFImageBuilder.Run] = []
+        for index in 0..<UInt32(210) {
+            let gap: UInt32 = index % 2 == 0 ? 0 : 50
+            runs.append((physical: 2 + index * 150 + gap, blocks: 100))
+        }
+        return [("sparable", .sparable(packet: 32, table: table), 39_990), ("virtual", .virtual(blocks), 19_990),
+                ("metadata", .metadata(runs: Array(runs.prefix(200)), mirror: runs), 20_990)]
+    }
+
+    func testEveryEntryKeepsTheRangesOfThePerBlockResolver() throws {
+        typealias Extent = UDFImageBuilder.Extent
+        for layout in Self.wideLayouts() {
+            let limit = layout.outside
+            // 木は先頭の数十 block に収まる。本文は約 1,000 block ごとに、run と packet の境界をまたぐ長さで置く。
+            var many: [UDFImageBuilder.Item] = []
+            for index in 0..<UInt32(18) {
+                let bytes: UInt32 = (900 + index * 7) * 2_048 - index
+                many.append(.file("extent-\(index)", .extents([Extent(block: 1_000 + index * 997, length: bytes)])))
+            }
+            let mixed: [Extent] = [Extent(block: 3_000, length: 4_096), Extent(length: 6_144, type: 1), Extent(block: 3_031, length: 143_360),
+                                   Extent(length: 2_048, type: 2), Extent(block: limit, length: 18_433)]
+            let items: [UDFImageBuilder.Item] = [
+                .directory("many", many), .file("mixed", .extents(mixed)), .file("inline", .inline(Array("inline body".utf8))), .file("empty", .extents([])),
+            ]
+            let image = UDFImageBuilder(layout.partition, length: 40_000, spareSectors: 20_000, items: items)
+            let fileSystem = try UDFFileSystem(source: image.source, options: ReaderOptions())
+            let resolver = PerBlockResolver(partitions: image.partitions)
+            XCTAssertEqual(fileSystem.entries.count, 22, layout.name)
+            var pieces = 0
+            for entry in fileSystem.entries where entry.kind == .file && entry.name != "inline" {
+                var expected: [UDFDataExtent] = []
+                for extent in try XCTUnwrap(image.extents[entry.name], entry.name) {
+                    if extent.type == 0 {
+                        let ranges = try resolver.ranges(partition: Int(image.reference), block: extent.block, length: UInt64(extent.length))
+                        expected += ranges.map { .recorded($0) }
+                    } else {
+                        expected.append(.zero(UInt64(extent.length)))
+                    }
+                }
+                XCTAssertEqual(Self.describe(fileSystem.records[entry.index].extents), Self.describe(expected), "\(layout.name) \(entry.name)")
+                pieces += expected.count
+            }
+            XCTAssertGreaterThan(pieces, 100, layout.name)
+            // extent の途中で partition（VAT、metadata file）を出る block は、そこまでの並びを作った後に、その block の誤りになる。
+            let outside: [UDFImageBuilder.Item] = [.file("outside", .extents([Extent(block: limit, length: 61_440)]))]
+            let bad = UDFImageBuilder(layout.partition, length: 40_000, spareSectors: 20_000, items: outside)
+            let expected = try Resolution { try resolver.ranges(partition: Int(bad.reference), block: limit, length: 61_440) }
+            let actual = try Resolution {
+                _ = try UDFFileSystem(source: bad.source, options: ReaderOptions())
+                return []
+            }
+            XCTAssertEqual(actual, expected, layout.name)
+            guard case .failure(.malformed(let reason)) = expected else { return XCTFail("\(layout.name): \(expected)") }
+            XCTAssertTrue(reason.contains("\(limit + 10)"), "\(layout.name): \(reason)")
+        }
+    }
+
+    func testRangesAtTheLargestBlockNumber() throws {
+        let image = UDFImageBuilder(.sparable(packet: 32, table: [(original: 0xFFFF_FFE0, mapped: 9_000)]), length: .max, items: [])
+        let volume = try UDFVolume(source: image.source, limits: ReadLimits())
+        let resolver = PerBlockResolver(partitions: image.partitions)
+        for block in [0xFFFF_FFD8, 0xFFFF_FFE0, 0xFFFF_FFFD, 0xFFFF_FFFE, 0xFFFF_FFFF] as [UInt32] {
+            for blocks in [1, 2, 6, 7, 8, 9, 31, 32, 39, 40, 64] as [UInt64] {
+                XCTAssertEqual(try Resolution { try volume.physicalRanges(partition: 0, block: block, length: blocks * 2_048) },
+                               try Resolution { try resolver.ranges(partition: 0, block: block, length: blocks * 2_048) }, "\(block) \(blocks)")
+            }
+        }
+    }
+
     // MARK: - runtime oracle
 
     /// hdiutil makehybrid で大きめの木（複数 block にまたがる directory、1 block を超える file 群）を作り、
@@ -433,6 +667,384 @@ final class UDFReaderTests: XCTestCase {
             }
             let large = try XCTUnwrap(files.first { $0.name == "large.bin" })
             XCTAssertEqual(try read(reader.stream(large), chunk: 65_537).sha256Hex, digests["large.bin"], name)
+        }
+    }
+}
+
+/// 書いた sector だけを持つ 2048 byte sector の image。書いていない sector は 0、`patternStart` 以降は sector 番号から決まる
+/// byte で埋まって読めるので、数 GiB の partition も確保せずに作れる。
+struct SparseSectorSource: ByteSource {
+    static let sectorSize = 2_048
+    let length: UInt64
+    /// sector 番号 → 先頭からの byte 列。短ければ残りは 0。
+    let sectors: [UInt64: [UInt8]]
+    let patternStart: UInt64
+
+    static func pattern(_ sector: UInt64) -> UInt8 {
+        let folded: UInt64 = sector ^ (sector >> 8) ^ (sector >> 16)
+        return UInt8(truncatingIfNeeded: folded)
+    }
+
+    func read(into buffer: UnsafeMutableRawBufferPointer, at offset: UInt64) throws -> Int {
+        guard offset < length, !buffer.isEmpty else { return 0 }
+        let count = Int(min(UInt64(buffer.count), length - offset))
+        let size = UInt64(Self.sectorSize)
+        var done = 0
+        while done < count {
+            let sector = (offset + UInt64(done)) / size
+            let start = Int((offset + UInt64(done)) % size)
+            let take = min(Self.sectorSize - start, count - done)
+            let destination = UnsafeMutableRawBufferPointer(rebasing: buffer[done..<(done + take)])
+            if let bytes = sectors[sector] {
+                let stored = max(0, min(take, bytes.count - start))
+                if stored > 0 {
+                    bytes.withUnsafeBytes { destination.copyMemory(from: UnsafeRawBufferPointer(rebasing: $0[start..<(start + stored)])) }
+                }
+                UnsafeMutableRawBufferPointer(rebasing: destination[stored...]).initializeMemory(as: UInt8.self, repeating: 0)
+            } else {
+                destination.initializeMemory(as: UInt8.self, repeating: sector < patternStart ? 0 : Self.pattern(sector))
+            }
+            done += take
+        }
+        return count
+    }
+}
+
+/// ECMA-167 / OSTA UDF の記述子から組み立てる、2048 byte block の test 用 image。木と本文の置き場所を partition map の種類
+/// （type 1、sparable、virtual、metadata）ごとに変える。名前は ASCII だけ。
+struct UDFImageBuilder {
+    typealias Run = (physical: UInt32, blocks: UInt32)
+
+    enum Partition {
+        case physical
+        /// `table` は書いた順に sparing table へ入る（並べ替えない）。`mapped` は絶対 sector。
+        case sparable(packet: UInt32, table: [(original: UInt32, mapped: UInt32)])
+        /// partition 1 が VAT を通す。VAT の本文と ICB は物理 partition の末尾に置く。
+        case virtual([UInt32])
+        /// partition 1 が metadata file を通す。main / mirror の FE は物理 partition の block 0 と 1 に置く。
+        case metadata(runs: [Run], mirror: [Run])
+    }
+
+    struct Extent {
+        var block: UInt32 = 0
+        var length: UInt32
+        /// 0 記録済、1 未記録・割当済、2 未割当。
+        var type: UInt8 = 0
+    }
+
+    enum Body {
+        case extents([Extent])
+        case inline([UInt8])
+    }
+
+    indirect enum Item {
+        case file(String, Body, resourceFork: [UInt8]? = nil)
+        case symlink(String, String)
+        case directory(String, [Item])
+    }
+
+    static let partitionStart: UInt32 = 1_024
+    private static let sequenceSector: UInt32 = 32
+    private static let tableSector: UInt32 = 48
+
+    let partition: Partition
+    /// 物理 partition の block 数。
+    let length: UInt32
+    /// 木を置いた partition の参照番号。
+    let reference: UInt16
+    let source: SparseSectorSource
+    /// entry の path → 書いた allocation descriptor。inline の本文は含まない。
+    let extents: [String: [Extent]]
+
+    /// `firstTreeBlock` は木（FSD、ICB、directory）を置き始める block。以後は連番で使う。
+    init(_ partition: Partition = .physical, length: UInt32, firstTreeBlock: UInt32 = 0, spareSectors: UInt64 = 1_024, items: [Item]) {
+        self.partition = partition
+        self.length = length
+        switch partition {
+        case .physical, .sparable: reference = 0
+        case .virtual, .metadata: reference = 1
+        }
+        var writer = Writer(partition: partition, reference: reference, nextBlock: firstTreeBlock)
+        writer.volume(length: length)
+        writer.tree(items)
+        extents = writer.extents
+        source = SparseSectorSource(length: (UInt64(Self.partitionStart) + UInt64(length) + spareSectors) * 2_048,
+                                    sectors: writer.sectors, patternStart: UInt64(Self.partitionStart))
+    }
+
+    /// 書いた記述子から求めた partition の並び。読み手が解析した値を使わずに写像を確かめるためのもの。
+    var partitions: [UDFPartition] {
+        func make(_ kind: UDFPartition.Kind) -> UDFPartition {
+            UDFPartition(number: 0, start: Self.partitionStart, length: length, kind: kind)
+        }
+        func runs(_ list: [Run]) -> [UDFMetadataRun] {
+            var next: UInt32 = 0
+            return list.map { run in
+                defer { next += run.blocks }
+                return UDFMetadataRun(metadataBlock: next, physicalBlock: run.physical, blocks: run.blocks)
+            }
+        }
+        switch partition {
+        case .physical:
+            return [make(.physical)]
+        case .sparable(let packet, let table):
+            let used = table.filter { $0.original < 0xFFFF_FFF0 }
+            return [make(.sparable(packetLength: packet, table: used.map { UDFSparingEntry(original: $0.original, mapped: $0.mapped) }))]
+        case .virtual(let table):
+            return [make(.physical), make(.virtual(table: table, physical: 0))]
+        case .metadata(let main, let mirror):
+            return [make(.physical), make(.metadata(runs: runs(main), mirror: runs(mirror)))]
+        }
+    }
+
+    private struct Writer {
+        let partition: Partition
+        let reference: UInt16
+        var nextBlock: UInt32
+        var sectors: [UInt64: [UInt8]] = [:]
+        var extents: [String: [Extent]] = [:]
+
+        init(partition: Partition, reference: UInt16, nextBlock: UInt32) {
+            self.partition = partition
+            self.reference = reference
+            self.nextBlock = nextBlock
+        }
+
+        // MARK: bytes
+
+        static func put<T: FixedWidthInteger>(_ bytes: inout [UInt8], _ offset: Int, _ value: T) {
+            for index in 0..<MemoryLayout<T>.size { bytes[offset + index] = UInt8(truncatingIfNeeded: value >> (8 * index)) }
+        }
+
+        /// 3/7.2 の tag（先頭 16 byte）を付ける。
+        static func sealed(_ identifier: UInt16, at location: UInt32, _ body: [UInt8]) -> [UInt8] {
+            var bytes = body
+            put(&bytes, 0, identifier)
+            put(&bytes, 2, UInt16(2))
+            put(&bytes, 10, UInt16(bytes.count - 16))
+            put(&bytes, 12, location)
+            put(&bytes, 8, UDFBytes.crc16(bytes[16...]))
+            bytes[4] = 0
+            bytes[4] = bytes[..<16].reduce(0, &+)
+            return bytes
+        }
+
+        static func regid(_ bytes: inout [UInt8], _ offset: Int, _ identifier: String) {
+            bytes.replaceSubrange((offset + 1)..<(offset + 1 + identifier.utf8.count), with: identifier.utf8)
+        }
+
+        static func longAD(_ bytes: inout [UInt8], _ offset: Int, length: UInt32, block: UInt32, partition: UInt16) {
+            put(&bytes, offset, length)
+            put(&bytes, offset + 4, block)
+            put(&bytes, offset + 8, partition)
+        }
+
+        /// 4/14.9 File Entry。stream directory を持つなら 4/14.17 Extended File Entry。
+        static func entry(fileType: UInt8, _ body: Body, at location: UInt32,
+                          streams: (block: UInt32, partition: UInt16)? = nil) -> [UInt8] {
+            let flags: UInt16, length: UInt64
+            var descriptors: [UInt8] = []
+            switch body {
+            case .inline(let bytes):
+                flags = 3
+                length = UInt64(bytes.count)
+                descriptors = bytes
+            case .extents(let extents):
+                flags = 0
+                var total: UInt64 = 0
+                for extent in extents {
+                    total += UInt64(extent.length)
+                    var descriptor = [UInt8](repeating: 0, count: 8)
+                    put(&descriptor, 0, extent.length | UInt32(extent.type) << 30)
+                    put(&descriptor, 4, extent.block)
+                    descriptors += descriptor
+                }
+                length = total
+            }
+            let header = streams == nil ? 176 : 216
+            var bytes = [UInt8](repeating: 0, count: header)
+            put(&bytes, 20, UInt16(4)); put(&bytes, 24, UInt16(1)); bytes[27] = fileType; put(&bytes, 34, flags)
+            put(&bytes, 36, UInt32(501)); put(&bytes, 40, UInt32(20)); put(&bytes, 44, UInt32(0x1884))
+            put(&bytes, 48, UInt16(1)); put(&bytes, 56, length)
+            // 2026-12-22 10:20:30 UTC。
+            let date = streams == nil ? 84 : 92
+            put(&bytes, date + 2, UInt16(2_026))
+            bytes.replaceSubrange((date + 4)..<(date + 9), with: [12, 22, 10, 20, 30])
+            if let streams { longAD(&bytes, 152, length: 2_048, block: streams.block, partition: streams.partition) }
+            put(&bytes, header - 4, UInt32(descriptors.count))
+            precondition(header + descriptors.count <= 2_048, "file entry exceeds the block")
+            return sealed(streams == nil ? 261 : 266, at: location, bytes + descriptors)
+        }
+
+        // MARK: volume
+
+        private static func sector(physical block: UInt32) -> UInt64 { UInt64(partitionStart) + UInt64(block) }
+
+        /// 木を置く partition の block を絶対 sector に写す。
+        private func sector(_ block: UInt32) -> UInt64 {
+            switch partition {
+            case .physical:
+                return Self.sector(physical: block)
+            case .sparable(let packet, let table):
+                let original = block - block % packet
+                if let entry = table.first(where: { $0.original == original }) { return UInt64(entry.mapped) + UInt64(block - original) }
+                return Self.sector(physical: block)
+            case .virtual(let table):
+                return Self.sector(physical: table[Int(block)])
+            case .metadata(let runs, _):
+                var rest = block
+                for run in runs {
+                    if rest < run.blocks { return Self.sector(physical: run.physical + rest) }
+                    rest -= run.blocks
+                }
+                preconditionFailure("tree block outside the metadata file")
+            }
+        }
+
+        /// 認識列、anchor、descriptor sequence と、partition map が要る表を書く。
+        mutating func volume(length: UInt32) {
+            for (index, identifier) in ["BEA01", "NSR02", "TEA01"].enumerated() {
+                sectors[UInt64(16 + index)] = [UInt8(0)] + Array(identifier.utf8) + [1]
+            }
+            var anchor = [UInt8](repeating: 0, count: 512)
+            Self.put(&anchor, 16, UInt32(16 * 2_048)); Self.put(&anchor, 20, sequenceSector)
+            sectors[256] = Self.sealed(2, at: 256, anchor)
+
+            var maps: [UInt8] = [1, 6, 1, 0, 0, 0]
+            var second = [UInt8](repeating: 0, count: 64)
+            second[0] = 2; second[1] = 64; second[36] = 1
+            switch partition {
+            case .physical:
+                break
+            case .sparable(let packet, let table):
+                Self.regid(&second, 4, "*UDF Sparable Partition")
+                Self.put(&second, 40, UInt16(packet)); second[42] = 1
+                Self.put(&second, 44, UInt32(56 + table.count * 8)); Self.put(&second, 48, tableSector)
+                maps = second
+                sparingTable(table)
+            case .virtual(let table):
+                Self.regid(&second, 4, "*UDF Virtual Partition")
+                maps += second
+                allocationTable(table, length: length)
+            case .metadata(let runs, let mirror):
+                Self.regid(&second, 4, "*UDF Metadata Partition")
+                Self.put(&second, 40, UInt32(0)); Self.put(&second, 44, UInt32(1)); Self.put(&second, 48, UInt32.max)
+                maps += second
+                for (index, list) in [runs, mirror].enumerated() {
+                    let extents = list.map { Extent(block: $0.physical, length: $0.blocks * 2_048) }
+                    sectors[Self.sector(physical: UInt32(index))] = Self.entry(fileType: 250 + UInt8(index), .extents(extents), at: UInt32(index))
+                }
+            }
+            var logical = [UInt8](repeating: 0, count: 440)
+            Self.put(&logical, 212, UInt32(2_048)); Self.put(&logical, 240, UInt16(0x0150))
+            Self.longAD(&logical, 248, length: 2_048, block: nextBlock, partition: reference)
+            Self.put(&logical, 264, UInt32(maps.count)); Self.put(&logical, 268, UInt32(maps.count > 64 ? 2 : 1))
+            sectors[UInt64(sequenceSector)] = Self.sealed(6, at: sequenceSector, logical + maps)
+            var physical = [UInt8](repeating: 0, count: 512)
+            Self.put(&physical, 188, partitionStart); Self.put(&physical, 192, length)
+            sectors[UInt64(sequenceSector + 1)] = Self.sealed(5, at: sequenceSector + 1, physical)
+            sectors[UInt64(sequenceSector + 2)] = Self.sealed(8, at: sequenceSector + 2, [UInt8](repeating: 0, count: 512))
+        }
+
+        /// UDF §2.2.12 の sparing table。
+        private mutating func sparingTable(_ table: [(original: UInt32, mapped: UInt32)]) {
+            var bytes = [UInt8](repeating: 0, count: 56 + table.count * 8)
+            Self.regid(&bytes, 16, "*UDF Sparing Table")
+            Self.put(&bytes, 48, UInt16(table.count))
+            for (index, entry) in table.enumerated() {
+                Self.put(&bytes, 56 + index * 8, entry.original)
+                Self.put(&bytes, 60 + index * 8, entry.mapped)
+            }
+            store(Self.sealed(0, at: tableSector, bytes), from: UInt64(tableSector))
+        }
+
+        /// UDF §2.2.11 の VAT。物理 partition の最後の block が ICB、その手前が本文。
+        private mutating func allocationTable(_ table: [UInt32], length: UInt32) {
+            var bytes = [UInt8](repeating: 0, count: 152 + table.count * 4)
+            Self.put(&bytes, 0, UInt16(152))
+            for (index, value) in table.enumerated() { Self.put(&bytes, 152 + index * 4, value) }
+            let first = length - 1 - UInt32((bytes.count + 2_047) / 2_048)
+            store(bytes, from: Self.sector(physical: first))
+            let body = Body.extents([Extent(block: first, length: UInt32(bytes.count))])
+            sectors[Self.sector(physical: length - 1)] = Self.entry(fileType: 248, body, at: length - 1)
+        }
+
+        private mutating func store(_ bytes: [UInt8], from sector: UInt64) {
+            for (index, start) in stride(from: 0, to: bytes.count, by: 2_048).enumerated() {
+                sectors[sector + UInt64(index)] = Array(bytes[start..<min(start + 2_048, bytes.count)])
+            }
+        }
+
+        // MARK: tree
+
+        private mutating func allocate(_ count: Int = 1) -> UInt32 {
+            defer { nextBlock += UInt32(count) }
+            return nextBlock
+        }
+
+        mutating func tree(_ items: [Item]) {
+            let fileSet = allocate()
+            let root = directory(items, path: "")
+            var bytes = [UInt8](repeating: 0, count: 512)
+            Self.longAD(&bytes, 400, length: 2_048, block: root, partition: reference)
+            sectors[sector(fileSet)] = Self.sealed(256, at: fileSet, bytes)
+        }
+
+        /// 子を先に書き、directory の本文と ICB を書いて ICB の block を返す。
+        private mutating func directory(_ items: [Item], path: String) -> UInt32 {
+            var children: [(name: String, characteristics: UInt8, icb: UInt32)] = [("", 0x0A, 0)]
+            for item in items {
+                switch item {
+                case .file(let name, let body, let fork):
+                    var streams: UInt32?
+                    if let fork {
+                        let stream = icb(fileType: 5, .inline(fork))
+                        streams = identifiers([("", 0x0A, 0), (UDFFileSystem.resourceForkStreamName, 0, stream)], fileType: 13)
+                    }
+                    if case .extents(let list) = body { extents[path + name] = list }
+                    children.append((name, 0, icb(fileType: 5, body, streams: streams)))
+                case .symlink(let name, let target):
+                    children.append((name, 0, icb(fileType: 12, .inline(Array(target.utf8)))))
+                case .directory(let name, let items):
+                    children.append((name, 0x02, directory(items, path: path + name + "/")))
+                }
+            }
+            return identifiers(children, fileType: 4)
+        }
+
+        private mutating func icb(fileType: UInt8, _ body: Body, streams: UInt32? = nil) -> UInt32 {
+            let block = allocate()
+            sectors[sector(block)] = Self.entry(fileType: fileType, body, at: block, streams: streams.map { ($0, reference) })
+            return block
+        }
+
+        /// 4/14.4 File Identifier Descriptor の列を書き、それを本文に持つ ICB の block を返す。
+        private mutating func identifiers(_ list: [(name: String, characteristics: UInt8, icb: UInt32)], fileType: UInt8) -> UInt32 {
+            func size(_ name: String) -> Int {
+                let identifier = name.isEmpty ? 0 : 1 + name.utf8.count
+                return (38 + identifier + 3) / 4 * 4
+            }
+            let total = list.reduce(0) { $0 + size($1.name) }
+            let count = (total + 2_047) / 2_048
+            let first = allocate(count)
+            var bytes: [UInt8] = []
+            bytes.reserveCapacity(total)
+            for (name, characteristics, icb) in list {
+                var descriptor = [UInt8](repeating: 0, count: size(name))
+                Self.put(&descriptor, 16, UInt16(1))
+                descriptor[18] = characteristics
+                Self.longAD(&descriptor, 20, length: 2_048, block: icb, partition: reference)
+                if !name.isEmpty {
+                    descriptor[19] = UInt8(1 + name.utf8.count)
+                    descriptor[38] = 8
+                    descriptor.replaceSubrange(39..<(39 + name.utf8.count), with: name.utf8)
+                }
+                bytes += Self.sealed(257, at: first + UInt32(bytes.count / 2_048), descriptor)
+            }
+            for index in 0..<count {
+                sectors[sector(first + UInt32(index))] = Array(bytes[(index * 2_048)..<min((index + 1) * 2_048, total)])
+            }
+            return icb(fileType: fileType, .extents([Extent(block: first, length: UInt32(total))]))
         }
     }
 }

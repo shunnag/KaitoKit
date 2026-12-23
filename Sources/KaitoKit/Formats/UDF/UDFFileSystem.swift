@@ -45,7 +45,7 @@ final class UDFFileSystem {
 
     let volume: UDFVolume
     let entries: [ArchiveEntry]
-    private let records: [Record]
+    let records: [Record]
     private let options: ReaderOptions
     private var budget: MetadataBudget { volume.budget }
 

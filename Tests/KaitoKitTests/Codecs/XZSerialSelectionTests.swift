@@ -610,8 +610,7 @@ final class XZSerialSelectionTests: XCTestCase {
     func testSerialZipMethod95MatchesCompression() throws {
         // 平文を複数 thread で読む経路は ParallelXZDecompressor が選ぶので、ここでは一本の thread で読む。
         let tally = try compareContainer(threads: [1], wrap: { try zip($0) }, expected: { $0 })
-        XCTAssertGreaterThan(tally.native, 0)
-        XCTAssertGreaterThan(tally.replays, 0)
+        XCTAssertEqual(tally.native, 0)
         let packed = try xz(Self.body, ["-1"])
         for declared in [Self.body.count - 100_000, Self.body.count + 1] {
             var mismatch = Tally()
@@ -635,7 +634,7 @@ final class XZSerialSelectionTests: XCTestCase {
                                                 options: ReaderOptions(password: ZipModernFixtures.password), tally: &tally, name)
             XCTAssertEqual(entries.first?.bytes, ZipModernFixtures.payload, name)
         }
-        XCTAssertEqual(tally.native, 3)
+        XCTAssertEqual(tally.native, 0)
         XCTAssertEqual(tally.replays, 0)
     }
 

@@ -856,8 +856,8 @@ final class ZipReader: FormatReader {
                 return try ParallelXZDecompressor(source: range, limits: limits, workers: decodeThreads,
                                                    expectedSize: uncompressedSize)
             }
-            return try XZDecompressor.makeSerial(source: source, offset: offset, compressedSize: compressedSize,
-                                                 limits: limits, expectedSize: uncompressedSize)
+            return try XZDecompressor(source: source, offset: offset,
+                                      compressedSize: compressedSize, limits: limits)
         default:
             throw KaitoError.unsupportedMethod(String(method))
         }

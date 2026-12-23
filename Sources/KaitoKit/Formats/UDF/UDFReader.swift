@@ -14,6 +14,16 @@ final class UDFReader: FormatReader {
         entries = fileSystem.entries
     }
 
+    private init(fileSystem: UDFFileSystem) {
+        self.fileSystem = fileSystem
+        entries = fileSystem.entries
+    }
+
+    func reopened(options: ReaderOptions) -> sending (any FormatReader)? {
+        // 解析済みの木は不変で、decoder は stream ごとに作る。
+        UDFReader(fileSystem: fileSystem)
+    }
+
     func stream(for entry: ArchiveEntry, limits: ReadLimits) throws -> EntryStream {
         try fileSystem.stream(for: entry, limits: limits)
     }

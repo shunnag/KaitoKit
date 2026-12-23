@@ -17,7 +17,9 @@ enum UDFDataExtent {
 
 /// ECMA-167 Part 4 の file 構造: FSD、ICB 階層、directory、named stream を辿って entry を作る。
 /// UDF 専用 image では `UDFReader` が、ISO 9660 との hybrid では `ISOReader` が使う。
-final class UDFFileSystem {
+///
+/// `reopen()` した reader が共有するので、不変の値だけを持つ。可変の `MetadataBudget` を持つ `UDFVolume` は解析の間だけ使う。
+final class UDFFileSystem: Sendable {
     struct Record {
         var extents: [UDFDataExtent]
         var length: UInt64
@@ -43,15 +45,13 @@ final class UDFFileSystem {
 
     static let resourceForkStreamName = "*UDF Macintosh Resource Fork"
 
-    let volume: UDFVolume
     let entries: [ArchiveEntry]
     let records: [Record]
-    private let options: ReaderOptions
-    private var budget: MetadataBudget { volume.budget }
+    private let source: any ByteSource
 
     init(source: any ByteSource, options: ReaderOptions) throws {
-        self.options = options
-        volume = try UDFVolume(source: source, limits: options.limits)
+        self.source = source
+        let volume = try UDFVolume(source: source, limits: options.limits)
         let root = try Self.rootDirectory(volume: volume)
         let pending = try Self.walk(root, volume: volume, options: options)
         (entries, records) = try Self.finalize(pending, revision: volume.revision, options: options, budget: volume.budget)
@@ -64,9 +64,9 @@ final class UDFFileSystem {
         let record = records[entry.index]
         if let reason = record.unsupported { throw KaitoError.unsupportedMethod(reason) }
         if record.extents.count == 1, case .recorded(let section) = record.extents[0] {
-            return try EntryStream(source: volume.source, offset: section.offset, length: section.length, limits: limits)
+            return try EntryStream(source: source, offset: section.offset, length: section.length, limits: limits)
         }
-        return try EntryStream(decompressor: UDFExtentDecompressor(source: volume.source, extents: record.extents),
+        return try EntryStream(decompressor: UDFExtentDecompressor(source: source, extents: record.extents),
                                length: record.length, expectedCRC32: nil, entryIndex: entry.index, limits: limits)
     }
 

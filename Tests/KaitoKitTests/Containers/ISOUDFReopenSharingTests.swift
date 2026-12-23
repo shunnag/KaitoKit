@@ -79,14 +79,17 @@ final class ISOUDFReopenSharingTests: XCTestCase {
 
     func testReopenMatchesAFreshOpen() throws {
         for image in try Self.images() {
-            let primary = try ArchiveReader.open(source: image.source)
+            let source = CountingByteSource(image.source)
+            let primary = try ArchiveReader.open(source: source)
             XCTAssertEqual(primary.format, image.format, image.name)
             let expected = try Self.outcomes(primary)
             for threads in [1, 4] {
                 var options = ReaderOptions(decodeThreads: threads)
                 options.inputLatency = .high
                 options.limits.parallelDecodeMemory = threads == 1 ? 0 : 8 << 20
+                source.reset()
                 let reopened = try primary.reopen(options: options)
+                XCTAssertEqual(source.bytesRead, 0, "\(image.name): reopen must share the parsed image")
                 let fresh = try ArchiveReader.open(source: image.source, options: options)
                 for reader in [reopened, fresh] {
                     XCTAssertEqual(reader.format, primary.format, image.name)
@@ -94,7 +97,9 @@ final class ISOUDFReopenSharingTests: XCTestCase {
                     XCTAssertEqual(reader.nameEncoding, primary.nameEncoding, image.name)
                     XCTAssertEqual(try Self.outcomes(reader), expected, image.name)
                 }
+                source.reset()
                 let again = try reopened.reopen()
+                XCTAssertEqual(source.bytesRead, 0, "\(image.name): successive reopen must share the parsed image")
                 XCTAssertEqual(again.entries, primary.entries, image.name)
                 XCTAssertEqual(try Self.outcomes(again), expected, image.name)
             }
@@ -131,6 +136,28 @@ final class ISOUDFReopenSharingTests: XCTestCase {
                 }
                 XCTAssertEqual(source.bytesRead, 0, image.name)
             }
+        }
+    }
+
+    /// 共有した一覧からの stream も、呼出しごとの上限を開き直した reader と同じように当てる。
+    func testReopenedFormatReaderAppliesTheLimitsOfEachStream() throws {
+        for image in try Self.images() {
+            let options = ReaderOptions()
+            let fresh = try Self.formatReader(image, options: options)
+            let reopened = try XCTUnwrap(fresh.reopened(options: options), image.name)
+            XCTAssertEqual(reopened.entries, fresh.entries, image.name)
+            var rejected = 0
+            for entry in fresh.entries {
+                let size = entry.uncompressedSize ?? 0
+                let limitsToTry: [UInt64] = [size, max(size, 1) - 1]
+                for limit in limitsToTry {
+                    let limits = ReadLimits(maxEntrySize: limit)
+                    let expected = try Outcome { try fresh.stream(for: entry, limits: limits).readAll() }
+                    XCTAssertEqual(try Outcome { try reopened.stream(for: entry, limits: limits).readAll() }, expected, "\(image.name) \(entry.name)")
+                    if case .failure(.limitExceeded) = expected { rejected += 1 }
+                }
+            }
+            XCTAssertEqual(rejected, fresh.entries.count { ($0.uncompressedSize ?? 0) > 0 }, image.name)
         }
     }
 

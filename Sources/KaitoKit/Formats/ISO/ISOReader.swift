@@ -118,6 +118,20 @@ final class ISOReader: FormatReader {
         nameCodec = finalized.2
     }
 
+    private init(source: any ByteSource, entries: [ArchiveEntry], nameCodec: ArchiveNameEncoding?,
+                 records: [Record], udf: UDFFileSystem?) {
+        self.source = source
+        self.entries = entries
+        self.nameCodec = nameCodec
+        self.records = records
+        self.udf = udf
+    }
+
+    func reopened(options: ReaderOptions) -> sending (any FormatReader)? {
+        // 一覧、extent の表、UDF の木は不変。decoder は stream ごとに作る。
+        ISOReader(source: source, entries: entries, nameCodec: nameCodec, records: records, udf: udf)
+    }
+
     func stream(for entry: ArchiveEntry, limits: ReadLimits) throws -> EntryStream {
         if let udf { return try udf.stream(for: entry, limits: limits) }
         try recordIndex(of: entry, label: "iso")

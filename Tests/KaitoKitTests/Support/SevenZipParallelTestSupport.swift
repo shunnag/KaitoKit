@@ -11,11 +11,14 @@ enum SevenZipParallelTestSupport {
         var folderCRC: UInt32?
         var entryCRCs: [UInt32]?
         var aesPlaintextSize: UInt64?
+        /// filter の前段の coder。nil なら LZMA2。
+        var codec: ([UInt8], [UInt8])?
 
         var output: Data { payloads.reduce(into: Data()) { $0.append($1) } }
         var folder: SevenZipFolder {
             let aes: [([UInt8], [UInt8])] = aesPlaintextSize == nil ? [] : [([6, 0xF1, 7, 1], [0x3F])]
-            let methods = aes + [([UInt8](arrayLiteral: 0x21), [property])] + filters
+            let codec = self.codec ?? ([0x21], [property])
+            let methods = aes + [codec] + filters
             let coders = methods.enumerated().map { index, method in
                 SevenZipCoder(methodID: method.0, inputCount: 1, outputCount: 1,
                               properties: method.1, firstInput: index, firstOutput: index)

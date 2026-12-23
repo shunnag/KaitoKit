@@ -63,6 +63,9 @@ final class SevenZipReader: FormatReader {
         coordinators.values.contains { $0.hasRetainedDecoderState }
     }
 
+    // Test hook: 開き直しをまたいで reset index を残している folder。
+    var foldersWithResetIndex: Set<Int> { Set(resetIndexCaches.keys) }
+
     // Test hook: 先行復号の利用状況。prefetcher が作られていなければ nil。
     var prefetchStatistics: (batches: Int, servedFolders: Int, heldBytes: Int)? {
         prefetcher.map { ($0.submittedBatchCount, $0.servedFolderCount, $0.heldBytes) }
@@ -197,13 +200,6 @@ final class SevenZipReader: FormatReader {
         }
     }
 
-    private func resetIndexCache(for folderIndex: Int) -> LZMA2ResetIndexCache {
-        if let cached = resetIndexCaches[folderIndex] { return cached }
-        let cache = LZMA2ResetIndexCache()
-        resetIndexCaches[folderIndex] = cache
-        return cache
-    }
-
     func stream(for entry: ArchiveEntry, limits: ReadLimits) throws -> EntryStream {
         try stream(for: entry, limits: limits, seekingToIndependentEntry: false)
     }
@@ -282,10 +278,11 @@ final class SevenZipReader: FormatReader {
                 maximumAESCyclesPower: maximumAESCyclesPower,
                 packedStreamVerifier: packedStreamVerifier,
                 workers: decodeThreads,
-                resetIndexCache: resetIndexCache(for: substream.folderIndex),
+                resetIndexCache: resetIndexCaches[substream.folderIndex] ?? LZMA2ResetIndexCache(),
                 avoidsHeaderScans: avoidsHeaderScans,
                 entryKDFBudget: entryKDFBudget
             )
+            if factory.usesResetIndex { resetIndexCaches[substream.folderIndex] = factory.resetIndexCache }
             let history = solidHistoryBudget != nil && folderHasMultipleSubstreams && password == nil && allowsSolidHistory
                 ? SolidOutputHistory(budget: solidHistoryBudget, maximumSize: limits.maxInMemorySize, usefulBytes: factory.finalSize) : nil
             coordinator = SevenZipFolderCoordinator(factory: factory, history: history)

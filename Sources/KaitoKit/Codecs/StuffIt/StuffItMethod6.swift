@@ -4,11 +4,14 @@ import Foundation
 /// StuffIt method 6: 符号付き長さの block 列。正の block は固定符号割当の Huffman 符号を 256 entry の変換表で
 /// byte に戻し、負の block は生 byte を持つ。得た中間 byte 列を PackBits として展開する。
 final class StuffItMethod6: Decompressor {
+    private static let codebookCapacity = 257 * 13 + 1
     private let source: any ByteSource
     private let end: UInt64
     private var position: UInt64
     private let translation: UnsafeMutablePointer<UInt8>
-    private let tree: StuffItPrefixTree
+    // 固定の符号割当だけを一度構築する。外部入力は try! に渡らない。
+    static let sharedCodebook = StuffItPrefixTree.Shared(try! codebook())
+    private let tree: StuffItPrefixTree.Decoder
     private var input: StuffItPackedInput?
     private var huffman = false
     private var intermediate: UInt64 = 0
@@ -19,11 +22,11 @@ final class StuffItMethod6: Decompressor {
     var isFinished: Bool { remaining == 0 }
 
     init(source: any ByteSource, offset: UInt64, stored: UInt64, size: UInt64, limits: ReadLimits) throws {
-        try Checked.size(UInt64(256 + (257 * 13 + 1) * 3 * MemoryLayout<Int>.stride), limit: limits.maxDictionarySize)
+        try Checked.size(256 + StuffItPrefixTree.budget(capacity: Self.codebookCapacity), limit: limits.maxDictionarySize)
         end = try Checked.add(offset, stored)
         guard end <= source.length else { throw KaitoError.truncated }
         self.source = source; position = offset; remaining = size
-        tree = try Self.codebook()
+        tree = Self.sharedCodebook.decoder
         translation = .allocate(capacity: 256); translation.initialize(repeating: 0, count: 256)
     }
     deinit { translation.deallocate() }
@@ -31,7 +34,7 @@ final class StuffItMethod6: Decompressor {
     static func codebook() throws -> StuffItPrefixTree {
         let runs = [(1, 3), (1, 4), (4, 5), (12, 6), (32, 7), (16, 8), (49, 9),
                     (2, 10), (2, 9), (40, 10), (95, 11), (2, 13), (1, 12)]
-        let tree = StuffItPrefixTree(capacity: 257 * 13 + 1)
+        let tree = StuffItPrefixTree(capacity: codebookCapacity)
         var code: UInt64 = 0, previousLength = 3, symbol = 0
         for (count, length) in runs {
             for _ in 0..<count {
@@ -50,7 +53,7 @@ final class StuffItMethod6: Decompressor {
         guard end - position >= 4 else { throw KaitoError.truncated }
         let header = try readByteRange(source: source, offset: position, count: 4)
         // Int64 へ広げてから絶対値を取るため、Int32.min もオーバーフローしない。
-        let signed = Int64(Int32(bitPattern: UInt32(StuffItHeader.be32(header, 0))))
+        let signed = Int64(Int32(bitPattern: BigEndian.uint32(header, at: 0)))
         let extent = UInt64(signed < 0 ? -signed : signed)
         guard extent >= (signed < 0 ? 4 : 10), extent <= end - position else {
             throw KaitoError.malformed("StuffIt method 6 block extent")

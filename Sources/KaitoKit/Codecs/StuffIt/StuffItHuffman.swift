@@ -18,6 +18,14 @@ final class StuffItPrefixTree {
         symbols = .allocate(capacity: capacity); symbols.initialize(repeating: -1, count: capacity)
     }
     deinit { table.deallocate(); children.deallocate(); symbols.deallocate() }
+
+    /// maxDictionarySize に計上する、節点 capacity 個の木の大きさ。一節点を Int 三つと数える宣言上の見積りで、実際の
+    /// 確保量（Int32 三つと一次表）とは一致しない。値を変えると受理する書庫が変わるので、確保量に合わせて直さない。
+    static func budget(capacity: Int) -> UInt64 { UInt64(capacity * 3 * MemoryLayout<Int>.stride) }
+    /// `canonical(_:)` が symbols 個の長さから作る木の見積り。
+    static func budget(canonicalSymbols symbols: Int) -> UInt64 { budget(capacity: canonicalCapacity(symbols)) }
+    private static func canonicalCapacity(_ symbols: Int) -> Int { 1 + symbols * 32 }
+
     private func newNode() throws -> Int {
         guard count < capacity else { throw KaitoError.malformed("StuffIt Huffman node limit") }
         let result = count; count += 1; return result
@@ -80,7 +88,7 @@ final class StuffItPrefixTree {
         for slot in stride(from: reversed, to: 1 << Self.width, by: 1 << length) { table[slot] = record }
     }
     static func canonical(_ lengths: [Int]) throws -> StuffItPrefixTree {
-        let tree = StuffItPrefixTree(capacity: 1 + lengths.count * 32)
+        let tree = StuffItPrefixTree(capacity: canonicalCapacity(lengths.count))
         guard lengths.allSatisfy({ (-1...32).contains($0) }) else { throw KaitoError.malformed("StuffIt Huffman length") }
         var code: UInt64 = 0, previousLength = 0
         for symbol in lengths.indices.filter({ lengths[$0] > 0 }).sorted(by: { (lengths[$0], $0) < (lengths[$1], $1) }) {
@@ -113,20 +121,38 @@ final class StuffItPrefixTree {
         }
     }
     var decoder: Decoder { Decoder(table: UnsafePointer(table), children: UnsafePointer(children), symbols: UnsafePointer(symbols)) }
+
+    /// 書庫の内容によらない木の、書き換えられない写し。一度だけ組んで process の間保持し、復号中は Decoder で読む
+    /// だけなので、thread 間で共有できる。使った節点だけを写すので、見積りどおりに確保する元の木より小さい。
+    final class Shared: @unchecked Sendable {
+        private let table: UnsafeMutablePointer<UInt32>
+        private let children: UnsafeMutablePointer<Int32>
+        private let symbols: UnsafeMutablePointer<Int32>
+
+        init(_ tree: StuffItPrefixTree) {
+            let slots = 2 << StuffItPrefixTree.width
+            table = .allocate(capacity: slots); table.initialize(from: tree.table, count: slots)
+            children = .allocate(capacity: tree.count * 2); children.initialize(from: tree.children, count: tree.count * 2)
+            symbols = .allocate(capacity: tree.count); symbols.initialize(from: tree.symbols, count: tree.count)
+        }
+        deinit { table.deallocate(); children.deallocate(); symbols.deallocate() }
+        var decoder: Decoder { Decoder(table: UnsafePointer(table), children: UnsafePointer(children), symbols: UnsafePointer(symbols)) }
+    }
     @inline(__always) func decode(_ input: StuffItPackedInput, lsb: Bool) throws -> Int {
         try decoder.decode(input, lsb: lsb)
     }
 }
 
 final class StuffItHuffman: Decompressor {
+    private static let treeCapacity = 1023
     private let input: StuffItPackedInput
     private let tree: StuffItPrefixTree
     private var remaining: UInt64
     var isFinished: Bool { remaining == 0 }
     init(input: StuffItPackedInput, size: UInt64, limits: ReadLimits) throws {
-        try Checked.size(1023 * 3 * UInt64(MemoryLayout<Int>.stride), limit: limits.maxDictionarySize)
+        try Checked.size(StuffItPrefixTree.budget(capacity: Self.treeCapacity), limit: limits.maxDictionarySize)
         self.input = input; remaining = size
-        tree = StuffItPrefixTree(capacity: 1023)
+        tree = StuffItPrefixTree(capacity: Self.treeCapacity)
         if size > 0 { try tree.explicit(input: input) }
     }
     func read(into buffer: UnsafeMutableRawBufferPointer) throws -> Int {

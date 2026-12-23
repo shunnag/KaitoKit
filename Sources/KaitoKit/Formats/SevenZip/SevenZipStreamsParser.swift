@@ -418,13 +418,6 @@ enum SevenZipStreamsParser {
     }
 
     private static func validateGraph(_ folder: SevenZipFolder) throws {
-        // 結合のない単一 coder には辿る辺がない。非 solid 書庫の folder はほとんどがこの形。
-        if folder.coders.count == 1, folder.bindPairs.isEmpty {
-            guard folder.coderIndex(containingOutput: folder.finalOutputIndex) != nil else {
-                throw KaitoError.malformed("invalid 7z final output index")
-            }
-            return
-        }
         var edges = [[Int]](repeating: [], count: folder.coders.count)
         for pair in folder.bindPairs {
             guard let producer = folder.coderIndex(containingOutput: pair.output),

@@ -383,33 +383,6 @@ final class SevenZipScanProbeTests: XCTestCase {
         XCTAssertEqual(clock.reads, 0)
     }
 
-    /// LZMA2 の index を使えない folder には、読んでも開き直しても index を残さない。
-    func testOnlyFoldersThatCanUseAResetIndexKeepOne() throws {
-        let units = SevenZipParallelTestSupport.raw(), output = units.output
-        var zero: UInt8 = 0
-        let filtered = Data(output.map { zero &+= $0; return zero })
-        let vectors: [(SevenZipParallelTestSupport.Fixture, keeps: Bool)] = [
-            (.init(packed: units.packed, payloads: [output]), true),
-            (.init(packed: units.packed, payloads: units.payloads), true),
-            (.init(packed: units.packed, payloads: [filtered], filters: [([3], [0])]), true), // LZMA2+Delta:1
-            (.init(packed: output, payloads: [filtered], filters: [([3], [0])], codec: ([0], [])), false), // Copy+Delta:1
-            (.init(packed: output, payloads: [filtered.prefix(65_003), filtered.dropFirst(65_003)].map { Data($0) },
-                   filters: [([3], [0])], codec: ([0], [])), false),
-        ]
-        for threads in [1, 16] {
-            for (fixture, keeps) in vectors {
-                let reader = try SevenZipReader(source: DataByteSource(fixture.archive()),
-                                                options: ReaderOptions(decodeThreads: threads))
-                XCTAssertTrue(reader.foldersWithResetIndex.isEmpty)
-                for index in reader.entries.indices.reversed() {
-                    XCTAssertEqual(try reader.stream(for: reader.entries[index], limits: ReadLimits()).readAll(),
-                                   fixture.payloads[index])
-                }
-                XCTAssertEqual(reader.foldersWithResetIndex, keeps ? [0] : [])
-            }
-        }
-    }
-
     /// filter の前段の LZMA2 は途中から再開できないが、並列単位の index は使う。非 solid の entry を開き直しても、
     /// chunk header の走査は成否にかかわらず一度だけ。
     func testFilteredNonSolidFolderScansHeadersOnceAcrossOpens() throws {

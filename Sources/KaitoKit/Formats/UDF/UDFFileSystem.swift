@@ -1,27 +1,15 @@
 import Foundation
 
-/// file の本文を構成する区間。未記録・未割当の extent は #00（4/12）。
-enum UDFDataExtent {
-    case recorded(ByteRange)
-    case zero(UInt64)
-    case inline([UInt8])
-
-    var length: UInt64 {
-        switch self {
-        case .recorded(let section): return section.length
-        case .zero(let count): return count
-        case .inline(let bytes): return UInt64(bytes.count)
-        }
-    }
-}
-
 /// ECMA-167 Part 4 の file 構造: FSD、ICB 階層、directory、named stream を辿って entry を作る。
 /// UDF 専用 image では `UDFReader` が、ISO 9660 との hybrid では `ISOReader` が使う。
 ///
 /// `reopen()` した reader が共有するので、不変の値だけを持つ。可変の `MetadataBudget` を持つ `UDFVolume` は解析の間だけ使う。
 final class UDFFileSystem: Sendable {
+    /// file の本文を構成する区間。未記録・未割当の extent は #00（4/12）。
+    typealias Extent = ByteRunDecompressor.Segment
+
     struct Record {
-        var extents: [UDFDataExtent]
+        var extents: [Extent]
         var length: UInt64
         var unsupported: String?
     }
@@ -63,10 +51,10 @@ final class UDFFileSystem: Sendable {
         }
         let record = records[entry.index]
         if let reason = record.unsupported { throw KaitoError.unsupportedMethod(reason) }
-        if record.extents.count == 1, case .recorded(let section) = record.extents[0] {
+        if record.extents.count == 1, case .range(let section) = record.extents[0] {
             return try EntryStream(source: source, offset: section.offset, length: section.length, limits: limits)
         }
-        return try EntryStream(decompressor: UDFExtentDecompressor(source: source, extents: record.extents),
+        return try EntryStream(decompressor: ByteRunDecompressor(source: source, segments: record.extents),
                                length: record.length, expectedCRC32: nil, entryIndex: entry.index, limits: limits)
     }
 
@@ -140,7 +128,7 @@ final class UDFFileSystem: Sendable {
     /// FE の allocation descriptor から本文区間と partition 空間の block 列を作る。
     /// `blocks` は directory の FID 位置検証用（partition 内 block 番号、inline は ICB の block）。
     private static func extents(of entry: UDFFileEntry, partition reference: Int, icbBlock: UInt32,
-                                volume: UDFVolume, blockTable: Bool = false) throws -> (extents: [UDFDataExtent], blocks: [UInt32], unsupported: String?) {
+                                volume: UDFVolume, blockTable: Bool = false) throws -> (extents: [Extent], blocks: [UInt32], unsupported: String?) {
         let length = entry.informationLength
         switch entry.allocationType {
         case 3:
@@ -161,7 +149,7 @@ final class UDFFileSystem: Sendable {
         let allocations = try volume.allocations(of: entry, partition: partition) { block in
             try volume.readBlock(partition: reference, block: block)
         }
-        var result: [UDFDataExtent] = []
+        var result: [Extent] = []
         var blocks: [UInt32] = []
         var remaining = length
         for allocation in allocations where remaining > 0 {
@@ -172,7 +160,7 @@ final class UDFFileSystem: Sendable {
             switch allocation.type {
             case 0:
                 let sections = try volume.physicalRanges(partition: target, block: allocation.block, length: bytes)
-                result.append(contentsOf: sections.map { .recorded($0) })
+                result.append(contentsOf: sections.map { .range($0) })
                 if blockTable {
                     let count = (bytes + UInt64(volume.blockSize) - 1) / UInt64(volume.blockSize)
                     for index in 0..<count { blocks.append(try UInt32(Checked.add(UInt64(allocation.block), index))) }
@@ -207,7 +195,7 @@ final class UDFFileSystem: Sendable {
             switch extent {
             case .inline(let inline): bytes += inline
             case .zero(let count): bytes += [UInt8](repeating: 0, count: Int(count))
-            case .recorded(let section):
+            case .range(let section):
                 bytes += try readByteRange(source: volume.source, offset: section.offset, count: Int(section.length))
             }
         }
@@ -354,7 +342,7 @@ final class UDFFileSystem: Sendable {
             switch extent {
             case .inline(let inline): bytes += inline
             case .zero(let count): bytes += [UInt8](repeating: 0, count: Int(count))
-            case .recorded(let section):
+            case .range(let section):
                 try volume.budget.charge(section.length)
                 bytes += try readByteRange(source: volume.source, offset: section.offset, count: Int(section.length))
             }
@@ -464,45 +452,5 @@ final class UDFFileSystem: Sendable {
             records.append(item.record)
         }
         return (entries, records)
-    }
-}
-
-/// 記録済み extent、#00 の extent、inline data を順に返す。
-final class UDFExtentDecompressor: Decompressor {
-    private let source: any ByteSource
-    private let extents: [UDFDataExtent]
-    private var index = 0
-    private var current: CopyDecompressor?
-    private var zeroRemaining: UInt64 = 0
-
-    init(source: any ByteSource, extents: [UDFDataExtent]) {
-        self.source = source
-        self.extents = extents.filter { $0.length > 0 }
-    }
-
-    var isFinished: Bool { index == extents.count }
-
-    func read(into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
-        guard !buffer.isEmpty, !isFinished else { return 0 }
-        switch extents[index] {
-        case .recorded(let section):
-            if current == nil {
-                current = try CopyDecompressor(source: source, offset: section.offset, compressedSize: section.length)
-            }
-        case .inline(let bytes):
-            if current == nil {
-                current = try CopyDecompressor(source: DataByteSource(Data(bytes)), offset: 0, compressedSize: UInt64(bytes.count))
-            }
-        case .zero(let count):
-            if zeroRemaining == 0 { zeroRemaining = count }
-            let produced = Int(min(UInt64(buffer.count), zeroRemaining))
-            buffer.baseAddress!.initializeMemory(as: UInt8.self, repeating: 0, count: produced)
-            zeroRemaining -= UInt64(produced)
-            if zeroRemaining == 0 { index += 1 }
-            return produced
-        }
-        let count = try current!.read(into: buffer)
-        if current!.isFinished { current = nil; index += 1 }
-        return count
     }
 }

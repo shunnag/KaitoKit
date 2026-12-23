@@ -373,16 +373,16 @@ final class UDFReaderTests: XCTestCase {
 
     func testExtentDecompressorReturnsRecordedZeroAndInlineRunsInOrder() throws {
         let backing = DataByteSource(Data([UInt8](0..<64)))
-        let extents: [UDFDataExtent] = [
-            .recorded(ByteRange(offset: 10, length: 5)),
+        let extents: [ByteRunDecompressor.Segment] = [
+            .range(ByteRange(offset: 10, length: 5)),
             .zero(3),
             .inline([0xAA, 0xBB]),
             .zero(0),
-            .recorded(ByteRange(offset: 0, length: 2)),
+            .range(ByteRange(offset: 0, length: 2)),
         ]
         let expected = Data([10, 11, 12, 13, 14, 0, 0, 0, 0xAA, 0xBB, 0, 1])
         for chunk in [1, 2, 7, 64] {
-            let stream = try EntryStream(decompressor: UDFExtentDecompressor(source: backing, extents: extents),
+            let stream = try EntryStream(decompressor: ByteRunDecompressor(source: backing, segments: extents),
                                          length: 12, expectedCRC32: nil, entryIndex: 0, limits: ReadLimits())
             XCTAssertEqual(try read(stream, chunk: chunk), expected, "chunk \(chunk)")
         }
@@ -465,10 +465,10 @@ final class UDFReaderTests: XCTestCase {
         }
     }
 
-    private static func describe(_ extents: [UDFDataExtent]) -> [String] {
+    private static func describe(_ extents: [ByteRunDecompressor.Segment]) -> [String] {
         extents.map {
             switch $0 {
-            case .recorded(let range): "\(range.offset)+\(range.length)"
+            case .range(let range): "\(range.offset)+\(range.length)"
             case .zero(let count): "zero \(count)"
             case .inline(let bytes): "inline \(bytes)"
             }
@@ -583,11 +583,11 @@ final class UDFReaderTests: XCTestCase {
             XCTAssertEqual(fileSystem.entries.count, 22, layout.name)
             var pieces = 0
             for entry in fileSystem.entries where entry.kind == .file && entry.name != "inline" {
-                var expected: [UDFDataExtent] = []
+                var expected: [ByteRunDecompressor.Segment] = []
                 for extent in try XCTUnwrap(image.extents[entry.name], entry.name) {
                     if extent.type == 0 {
                         let ranges = try resolver.ranges(partition: Int(image.reference), block: extent.block, length: UInt64(extent.length))
-                        expected += ranges.map { .recorded($0) }
+                        expected += ranges.map { .range($0) }
                     } else {
                         expected.append(.zero(UInt64(extent.length)))
                     }

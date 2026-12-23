@@ -147,7 +147,8 @@ final class ISOReader: FormatReader {
             return try EntryStream(source: source, offset: record.sections[0].offset,
                                    length: record.sections[0].length, limits: limits)
         }
-        return try EntryStream(decompressor: ISOSectionDecompressor(source: source, sections: record.sections),
+        // ECMA-119 §6.5: section の実 byte 長だけを順に返し、block padding を混ぜない。
+        return try EntryStream(decompressor: ByteRunDecompressor(source: source, segments: record.sections.map { .range($0) }),
                                length: record.totalLength, expectedCRC32: nil, entryIndex: entry.index, limits: limits)
     }
 

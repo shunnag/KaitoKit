@@ -123,6 +123,45 @@ final class ByteRunDecompressorTests: XCTestCase {
         }
     }
 
+    /// 範囲・#00・inline と、先頭・途中・末尾の長さ 0 の区間。長さ 0 の範囲は位置を見ない。
+    func testSegmentsOfEveryKindReadInOrderAndEmptyOnesAreSkipped() throws {
+        let data = Self.ramp(300)
+        let segments: [ByteRunDecompressor.Segment] = [
+            .zero(0), .range(ByteRange(offset: 400, length: 0)), .range(ByteRange(offset: 5, length: 20)), .zero(33), .inline([]),
+            .inline([1, 2, 3]), .inline([4]), .range(ByteRange(offset: 200, length: 100)), .zero(1),
+            .range(ByteRange(offset: .max, length: 0)), .range(ByteRange(offset: 0, length: 7)), .inline([9]), .zero(0),
+        ]
+        var expected = Data(data[5..<25])
+        expected.append(Data(count: 33))
+        expected.append(contentsOf: [1, 2, 3, 4])
+        expected.append(data[200..<300])
+        expected.append(0)
+        expected.append(data[0..<7])
+        expected.append(9)
+        for bufferSize in [1, 3, 20, 57, 4_096] {
+            for maximumRead in [Int.max, 6] {
+                let decoder = ByteRunDecompressor(source: FaultSource(data: data, maximumRead: maximumRead), segments: segments)
+                // `reading` は `isFinished` で止まるので、末尾の空の区間のための余分な呼出しは無い。
+                XCTAssertEqual(try reading(decoder, bufferSize: bufferSize), Reading(bytes: expected), "\(bufferSize) \(maximumRead)")
+                let stream = try EntryStream(decompressor: ByteRunDecompressor(source: DataByteSource(data), segments: segments),
+                                             length: UInt64(expected.count), expectedCRC32: nil, entryIndex: 0, limits: ReadLimits())
+                XCTAssertEqual(try drain(stream, bufferSize: bufferSize), expected)
+            }
+        }
+        let empty = ByteRunDecompressor(source: DataByteSource(data), segments: [.zero(0), .inline([]), .range(ByteRange(offset: 1, length: 0))])
+        XCTAssertTrue(empty.isFinished)
+        XCTAssertEqual(try reading(ByteRunDecompressor(source: DataByteSource(data), runs: [(0, 0), (3, 2), (900, 0)]), bufferSize: 8),
+                       Reading(bytes: Data(data[3..<5])))
+    }
+
+    func testAFailingRangeAfterOtherSegmentsKeepsTheirBytes() throws {
+        let segments: [ByteRunDecompressor.Segment] = [.inline([1, 2]), .zero(3), .range(ByteRange(offset: 8, length: 3)), .zero(5)]
+        for bufferSize in [1, 4, 64] {
+            XCTAssertEqual(try reading(ByteRunDecompressor(source: DataByteSource(Data(count: 10)), segments: segments), bufferSize: bufferSize),
+                           Reading(bytes: Data([1, 2, 0, 0, 0]), error: .truncated))
+        }
+    }
+
     func testInvalidByteCountsFromTheSourceAreMalformed() throws {
         struct LyingSource: ByteSource {
             let extra: Int

@@ -6,10 +6,24 @@ import Foundation
 
 enum BackwardRestartKind: Equatable { case fullIndex, observed, scanned, head }
 
+/// 読み捨ての出力先。reader が一つだけ持ち、その reader のすべての coordinator が使い回すので、途中まで
+/// 読んだ folder が増えても一つ分しか残らない。最初の読み捨てで確保する。
+/// 読み捨ては stream を作る呼出しの中で終わり、decoder も履歴も coordinator を呼び返さないので、使用は重ならない。
+final class SevenZipDiscardBuffer {
+    static let size = 256 * 1_024
+    private var storage: [UInt8] = []
+
+    func withBytes<Result>(_ body: (UnsafeMutableRawBufferPointer) throws -> Result) rethrows -> Result {
+        if storage.isEmpty { storage = [UInt8](repeating: 0, count: Self.size) }
+        return try storage.withUnsafeMutableBytes(body)
+    }
+}
+
 final class SevenZipFolderCoordinator {
     private(set) var lastBackwardRestart: BackwardRestartKind?
     private let factory: SevenZipFolderDecoderFactory
     private let verifiesFolderCRC: Bool
+    private let discardBuffer: SevenZipDiscardBuffer
     private var decoder: (any Decompressor)?
     private var position: UInt64 = 0
     private var generation: UInt64 = 0
@@ -26,8 +40,10 @@ final class SevenZipFolderCoordinator {
         history = nil
     }
 
-    init(factory: SevenZipFolderDecoderFactory, history: SolidOutputHistory? = nil) {
+    init(factory: SevenZipFolderDecoderFactory, history: SolidOutputHistory? = nil,
+         discardBuffer: SevenZipDiscardBuffer = SevenZipDiscardBuffer()) {
         self.history = history
+        self.discardBuffer = discardBuffer
         self.factory = factory
         verifiesFolderCRC = factory.folder.digest.value != nil
     }
@@ -178,24 +194,17 @@ final class SevenZipFolderCoordinator {
         guard target <= factory.finalSize else {
             throw KaitoError.malformed("7z folder seek exceeds output")
         }
-        var scratch = [UInt8](repeating: 0, count: 256 * 1_024)
         while position < target {
-            let requested = try Checked.toInt(min(UInt64(scratch.count), target - position))
+            let requested = try Checked.toInt(min(UInt64(SevenZipDiscardBuffer.size), target - position))
             guard let decoder else { throw KaitoError.malformed("7z folder decoder is unavailable") }
             do {
-                let actual = try scratch.withUnsafeMutableBytes { bytes in
-                    try decoder.read(into: UnsafeMutableRawBufferPointer(rebasing: bytes[..<requested]))
-                }
-                guard actual > 0, actual <= requested else { throw KaitoError.truncated }
-                if verifiesFolderCRC {
-                    scratch.withUnsafeBytes { bytes in
-                        checksum.update(UnsafeRawBufferPointer(rebasing: bytes[..<actual]))
-                    }
-                }
-                if let history {
-                    scratch.withUnsafeBytes { bytes in
-                        history.append(UnsafeRawBufferPointer(rebasing: bytes[..<actual]), at: position)
-                    }
+                let actual = try discardBuffer.withBytes { bytes in
+                    let actual = try decoder.read(into: UnsafeMutableRawBufferPointer(rebasing: bytes[..<requested]))
+                    guard actual > 0, actual <= requested else { throw KaitoError.truncated }
+                    let discarded = UnsafeRawBufferPointer(rebasing: bytes[..<actual])
+                    if verifiesFolderCRC { checksum.update(discarded) }
+                    history?.append(discarded, at: position)
+                    return actual
                 }
                 position = try Checked.add(position, UInt64(actual))
             } catch {

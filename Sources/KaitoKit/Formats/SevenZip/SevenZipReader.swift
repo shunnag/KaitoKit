@@ -37,6 +37,7 @@ final class SevenZipReader: FormatReader {
     let entryKDFBudget: KDFWorkBudget
     private let packedStreamVerifier: SevenZipPackedStreamVerifier
     private var coordinators: [Int: SevenZipFolderCoordinator] = [:]
+    private let discardBuffer = SevenZipDiscardBuffer()
     private var resetIndexCaches: [Int: LZMA2ResetIndexCache] = [:]
     private var password: String?
 
@@ -285,7 +286,7 @@ final class SevenZipReader: FormatReader {
             if factory.usesResetIndex { resetIndexCaches[substream.folderIndex] = factory.resetIndexCache }
             let history = solidHistoryBudget != nil && folderHasMultipleSubstreams && password == nil && allowsSolidHistory
                 ? SolidOutputHistory(budget: solidHistoryBudget, maximumSize: limits.maxInMemorySize, usefulBytes: factory.finalSize) : nil
-            coordinator = SevenZipFolderCoordinator(factory: factory, history: history)
+            coordinator = SevenZipFolderCoordinator(factory: factory, history: history, discardBuffer: discardBuffer)
             if folderHasMultipleSubstreams {
                 coordinators[substream.folderIndex] = coordinator
             }

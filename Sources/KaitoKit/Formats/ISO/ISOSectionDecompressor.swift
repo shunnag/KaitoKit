@@ -1,8 +1,5 @@
 import Foundation
 
-// 旧名。UDFReaderTests が参照する。
-typealias ISOSection = ByteRange
-
 // ECMA-119 §6.5: section の実 byte 長だけを順に返し、block padding を混ぜない。
 final class ISOSectionDecompressor: Decompressor {
     private let source: any ByteSource

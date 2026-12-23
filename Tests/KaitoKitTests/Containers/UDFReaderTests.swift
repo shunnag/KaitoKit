@@ -374,11 +374,11 @@ final class UDFReaderTests: XCTestCase {
     func testExtentDecompressorReturnsRecordedZeroAndInlineRunsInOrder() throws {
         let backing = DataByteSource(Data([UInt8](0..<64)))
         let extents: [UDFDataExtent] = [
-            .recorded(ISOSection(offset: 10, length: 5)),
+            .recorded(ByteRange(offset: 10, length: 5)),
             .zero(3),
             .inline([0xAA, 0xBB]),
             .zero(0),
-            .recorded(ISOSection(offset: 0, length: 2)),
+            .recorded(ByteRange(offset: 0, length: 2)),
         ]
         let expected = Data([10, 11, 12, 13, 14, 0, 0, 0, 0xAA, 0xBB, 0, 1])
         for chunk in [1, 2, 7, 64] {

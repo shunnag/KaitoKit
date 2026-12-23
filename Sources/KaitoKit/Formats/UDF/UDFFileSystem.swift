@@ -49,10 +49,6 @@ final class UDFFileSystem {
     private let options: ReaderOptions
     private var budget: MetadataBudget { volume.budget }
 
-    var revisionDescription: String {
-        String(format: "%X.%02X", volume.revision >> 8, volume.revision & 0xFF)
-    }
-
     init(source: any ByteSource, options: ReaderOptions) throws {
         self.options = options
         volume = try UDFVolume(source: source, limits: options.limits)

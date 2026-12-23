@@ -28,29 +28,37 @@ final class CpioReader: FormatReader {
 
     init(source: any ByteSource, options: ReaderOptions) throws {
         self.source = source
-        let prefix = try readByteRange(source: source, offset: 0, count: Checked.toInt(min(6, source.length)))
-        guard CpioHeader.variant(prefix) != nil else { throw KaitoError.unsupportedFormat }
         let limits = options.limits
+        // 本文を飛び越す header の走査だけを窓に通す。entry の stream は元の source を読む。
+        let window = HeaderWindowByteSource(base: source,
+            planner: HeaderReadPlanner(options.resolvedInputLatency(for: source) == .high ? .adaptive : .fixed(16 << 10)),
+            maximumReadSize: max(1, Int(clamping: limits.maxMetadataSize)))
+        let prefix = try readByteRange(source: window, offset: 0, count: Checked.toInt(min(6, source.length)))
+        guard CpioHeader.variant(prefix) != nil else { throw KaitoError.unsupportedFormat }
         var offset: UInt64 = 0
         var archiveIndex = 0
         var afterTrailer = false
-        var metadata: UInt64 = 0
+        // 解析中の pending と公開する entry を同時に持つので、両方を合算して制限する。
+        let budget = MetadataBudget(limits)
         var pending: [Pending] = []
         var headerCount = 0
         while offset < source.length {
             try checkCancellation(every: headerCount)
             headerCount &+= 1
             do {
-                guard let start = try Self.skipNULRun(source: source, from: offset), start < source.length else { break }
-                offset = start
-                if afterTrailer {
-                    let magic = try readByteRange(source: source, offset: offset, count: Checked.toInt(min(6, source.length - offset)))
-                    // POSIX は trailer 後を未定義とする。認識できる連結書庫だけを続ける。
-                    guard CpioHeader.variant(magic) != nil else { break }
+                var fixed = try CpioHeader.fixedBytes(source: window, at: offset)
+                if fixed.first == 0 {
+                    guard let start = try Self.skipNULRun(source: window, from: offset), start < source.length else { break }
+                    offset = start
+                    fixed = try CpioHeader.fixedBytes(source: window, at: offset)
                 }
-                let header = try CpioHeader.read(source: source, at: offset)
+                // POSIX は trailer 後を未定義とする。認識できる連結書庫だけを続ける。
+                if afterTrailer, CpioHeader.variant(fixed) == nil { break }
+                let header = try CpioHeader(fixed)
+                // 固定部が短い variant では、読んだ範囲に名前の先頭も入る。窓の末尾を跨いだときに古い窓へ戻らない。
+                if header.variant.headerSize < UInt64(fixed.count) { window.seed(offset: offset, bytes: fixed) }
                 let layout = try header.layout(at: offset)
-                let name = try header.readName(source: source, at: layout.name, limit: limits.maxMetadataSize)
+                let name = try header.readName(source: window, at: layout.name, limit: limits.maxMetadataSize)
                 guard layout.data <= source.length else { throw KaitoError.truncated }
                 if name == Array("TRAILER!!!".utf8) {
                     offset = min(layout.next, source.length)
@@ -79,17 +87,17 @@ final class CpioReader: FormatReader {
                         // hard-link placeholder の宣言値は補正しない。target の無い symlink は抽出側が拒否する。
                         guard header.nlink > 1 || incomplete else { throw KaitoError.malformed("cpio symlink without target") }
                     } else {
-                        let target = try readByteRange(source: source, offset: layout.data, count: Checked.toInt(storedSize))
+                        let target = try readByteRange(source: window, offset: layout.data, count: Checked.toInt(storedSize))
                         guard !target.contains(0) else { throw KaitoError.malformed("cpio symlink target contains NUL") }
                         link = target
                     }
                 }
-                metadata = try Checked.add(metadata, UInt64(256 + name.count + (link?.count ?? 0)))
-                try Checked.size(metadata, limit: limits.maxTotalMetadataSize)
+                try budget.charge(UInt64(256 + name.count + (link?.count ?? 0)))
                 let size = kind == .file || kind == .symlink ? storedSize : 0
                 pending.append(Pending(name: name, link: link, archiveIndex: archiveIndex,
                     record: Record(header: header, offset: layout.data, size: size, incomplete: incomplete, kind: kind)))
                 guard layout.next > offset else { throw KaitoError.malformed("cpio record does not advance") }
+                window.noteBlock(offset: offset, nextOffset: layout.next)
                 offset = min(layout.next, source.length)
                 if incomplete { break }
             } catch KaitoError.truncated {
@@ -110,25 +118,21 @@ final class CpioReader: FormatReader {
             let parts = try ArchivePath.components(of: name, limit: limits.maxPathComponentCount, label: "cpio path component count")
             var specific = ["variant": header.variant.rawValue, "uid": String(header.uid), "gid": String(header.gid),
                 "nlink": String(header.nlink), "ino": String(header.ino), "dev": String(header.dev)]
-            if header.variant == .crc { specific["check"] = String(format: "%08x", header.check) }
+            if header.variant == .crc { specific["check"] = HexEncoding.lowercase(header.check, minimumWidth: 8) }
             if concatenated { specific["archiveIndex"] = String(item.archiveIndex) }
             if header.nlink > 1, record.kind == .file || record.kind == .symlink {
                 specific["hardLinkGroup"] = "\(item.archiveIndex):\(header.dev):\(header.ino)"
             }
             if record.kind == .other {
                 // HP-UX sentinel は解釈せず、元 field bytes の hex 表示だけを保持する。
-                specific["rdev"] = header.rawRdev.map { String(format: "%02x", $0) }.joined()
+                specific["rdev"] = HexEncoding.lowercase(header.rawRdev)
             }
             if let link = item.link {
                 let target = names.resolve(link)
                 try ArchivePath.validateComponentCount(of: target, limit: limits.maxPathComponentCount, label: "cpio path component count")
                 specific["linkPath"] = target
             }
-            var cost = UInt64(256 + item.name.count + name.utf8.count + parts.count * MemoryLayout<String>.stride)
-            for part in parts { cost = try Checked.add(cost, UInt64(part.utf8.count)) }
-            for (key, value) in specific { cost = try Checked.add(cost, UInt64(key.utf8.count + value.utf8.count)) }
-            metadata = try Checked.add(metadata, cost)
-            try Checked.size(metadata, limit: limits.maxTotalMetadataSize)
+            try budget.chargeEntry(rawNameByteCount: item.name.count, name: name, pathComponents: parts, formatSpecific: specific)
             entries.append(ArchiveEntry(index: entries.count,
                 rawName: RawName(bytes: item.name, declaredEncoding: nil, isDirectoryHint: record.kind == .directory),
                 name: name, pathComponents: parts, kind: record.kind, uncompressedSize: record.size, compressedSize: record.size,
@@ -141,13 +145,25 @@ final class CpioReader: FormatReader {
         nameCodec = names.archiveEncoding
     }
 
+    private init(source: any ByteSource, entries: [ArchiveEntry], nameCodec: ArchiveNameEncoding?, records: [Record]) {
+        self.source = source
+        self.entries = entries
+        self.nameCodec = nameCodec
+        self.records = records
+    }
+
+    func reopened(options: ReaderOptions) -> sending (any FormatReader)? {
+        // 一覧と record は不変で、reader ごとの可変状態は無い。圧縮 cpio では source が展開済みの staging になる。
+        CpioReader(source: source, entries: entries, nameCodec: nameCodec, records: records)
+    }
+
     func stream(for entry: ArchiveEntry, limits: ReadLimits) throws -> EntryStream {
         try recordIndex(of: entry, label: "cpio")
         let record = records[entry.index]
         if record.incomplete {
-            let copy = try CopyDecompressor(source: source, offset: record.offset, compressedSize: record.size)
+            // record.size は実在する byte 数なので、ZIP・LHA・RAR5 の無圧縮と同じく RecoveryDecompressor で包まずに一括で読む。
             return try EntryStream(
-                decompressor: RecoveryDecompressor(copy, maximumOutputSize: record.size),
+                decompressor: CopyDecompressor(source: source, offset: record.offset, compressedSize: record.size),
                 length: nil, expectedCRC32: nil, entryIndex: entry.index, limits: limits)
         }
         // pax は symlink の check=0 を出力するため通常 file の完全な実体だけを検証する。

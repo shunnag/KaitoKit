@@ -23,6 +23,9 @@ enum CpioVariant: String {
 }
 
 struct CpioHeader {
+    /// 最も長い固定部（newc / crc）の byte 数。
+    static let maximumFixedSize = CpioVariant.newc.headerSize
+
     let variant: CpioVariant
     let mode, uid, gid, nlink: UInt32
     let dev, ino, mtime, fileSize, nameSize: UInt64
@@ -42,7 +45,10 @@ struct CpioHeader {
     }
 
     init(_ bytes: [UInt8]) throws {
-        guard let variant = Self.variant(bytes) else { throw KaitoError.malformed("cpio header magic") }
+        guard let variant = Self.variant(bytes) else {
+            if bytes.count < 6 { throw KaitoError.truncated }
+            throw KaitoError.malformed("cpio header magic")
+        }
         guard UInt64(bytes.count) >= variant.headerSize else { throw KaitoError.truncated }
         self.variant = variant
         func number(_ offset: Int, _ width: Int, _ radix: UInt64) throws -> UInt64 {
@@ -76,14 +82,14 @@ struct CpioHeader {
         }
     }
 
+    /// `offset` から最も長い固定部までを一度に読む。variant は先頭 6 byte で決まる。source の末尾では残りだけになる。
+    static func fixedBytes(source: any ByteSource, at offset: UInt64) throws -> [UInt8] {
+        try readByteRange(source: source, offset: offset,
+                          count: Checked.toInt(min(maximumFixedSize, Checked.sub(source.length, offset))))
+    }
+
     static func read(source: any ByteSource, at offset: UInt64) throws -> CpioHeader {
-        let prefix = try readByteRange(source: source, offset: offset,
-                                      count: Checked.toInt(min(6, Checked.sub(source.length, offset))))
-        guard let variant = variant(prefix) else {
-            if prefix.count < 6 { throw KaitoError.truncated }
-            throw KaitoError.malformed("cpio header magic")
-        }
-        return try CpioHeader(readByteRange(source: source, offset: offset, count: Int(variant.headerSize)))
+        try CpioHeader(fixedBytes(source: source, at: offset))
     }
 
     func layout(at offset: UInt64) throws -> (name: UInt64, data: UInt64, next: UInt64) {

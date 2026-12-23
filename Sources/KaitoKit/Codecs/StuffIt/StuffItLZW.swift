@@ -3,10 +3,20 @@
 import Foundation
 
 final class StuffItLZW: Decompressor {
+    private static let dictionaryCapacity = 16_384
+    /// 辞書の一語。prefix の句の後ろに last を足した句で、先頭の byte と長さも持つ。長さが先に分かるので、prefix を
+    /// 一度だけ逆に辿りながら、句を出力先の末尾側から直接書ける。
+    private struct Phrase {
+        var prefix: UInt16
+        var length: UInt16
+        var first: UInt8
+        var last: UInt8
+    }
     private let input: StuffItPackedInput
-    private let prefixes: UnsafeMutablePointer<Int>
-    private let suffixes: UnsafeMutablePointer<UInt8>
-    private let expansion: UnsafeMutablePointer<UInt8>
+    private let phrases: UnsafeMutablePointer<Phrase>
+    // 呼出側の buffer の残りに収まらない句だけを展開し、続く read で残りを渡す。pending は未出力の末尾の長さ。
+    private let spill: UnsafeMutablePointer<UInt8>
+    private var spillCount = 0
     private var pending = 0
     private var width = 9
     private var next = 257
@@ -16,17 +26,17 @@ final class StuffItLZW: Decompressor {
     var isFinished: Bool { remaining == 0 }
 
     init(input: StuffItPackedInput, size: UInt64, limits: ReadLimits) throws {
+        // 語ごとに Int 一つと 2 byte と数える宣言上の見積り。実際の確保量はこれより小さいが、受理する上限を変えない。
         try Checked.size(16_384 * UInt64(MemoryLayout<Int>.stride + 2), limit: limits.maxDictionarySize)
         self.input = input; remaining = size
-        prefixes = .allocate(capacity: 16_384); suffixes = .allocate(capacity: 16_384)
-        expansion = .allocate(capacity: 16_384)
-        prefixes.initialize(repeating: -1, count: 16_384)
-        suffixes.initialize(repeating: 0, count: 16_384)
-        for i in 0..<256 { suffixes[i] = UInt8(i) }
+        phrases = .allocate(capacity: Self.dictionaryCapacity); spill = .allocate(capacity: Self.dictionaryCapacity)
+        phrases.initialize(repeating: Phrase(prefix: 0, length: 0, first: 0, last: 0), count: Self.dictionaryCapacity)
+        for i in 0..<256 { phrases[i] = Phrase(prefix: 0, length: 1, first: UInt8(i), last: UInt8(i)) }
     }
-    deinit { prefixes.deallocate(); suffixes.deallocate(); expansion.deallocate() }
+    deinit { phrases.deallocate(); spill.deallocate() }
 
-    private func token() throws {
+    /// 次の句の符号を返す。直前の句に次の句の先頭 byte を足した語を、返す前に辞書へ加える。
+    @inline(__always) private func token() throws -> Int {
         var code: Int
         while true {
             code = try input.bits(width, lsb: true)
@@ -39,29 +49,33 @@ final class StuffItLZW: Decompressor {
         }
         if previous == -1 {
             guard code < 256 else { throw KaitoError.malformed("StuffIt LZW first code") }
-            expansion[0] = UInt8(code); pending = 1; previous = code
-            return
+            previous = code
+            return code
         }
-        guard code <= next, code < 16_384 else { throw KaitoError.malformed("StuffIt LZW dictionary code") }
-        let special = code == next
-        var current = special ? previous : code
-        pending = special ? 1 : 0
-        // prefix は常に挿入位置より小さい。検査済みの辞書だけを辿り、展開領域も一語以内に収める。
-        while current >= 256 {
-            guard current > 256, current < next, pending < 16_383 else { throw KaitoError.malformed("StuffIt LZW prefix chain") }
-            expansion[pending] = suffixes[current]; pending += 1
-            let parent = prefixes[current]
-            guard parent >= 0, parent < current else { throw KaitoError.malformed("StuffIt LZW prefix cycle") }
-            current = parent
-        }
-        let first = UInt8(current)
-        expansion[pending] = first; pending += 1
-        if special { expansion[0] = first }
-        if next < 16_384 {
-            prefixes[next] = previous; suffixes[next] = first; next += 1
+        guard code <= next, code < Self.dictionaryCapacity else { throw KaitoError.malformed("StuffIt LZW dictionary code") }
+        if next < Self.dictionaryCapacity {
+            // 語は必ず先に加えた語だけを延ばす。辿る鎖は語の番号とともに短くなり、句は展開領域に収まる。
+            guard previous < next else { throw KaitoError.malformed("StuffIt LZW prefix cycle") }
+            let prefix = phrases[previous]
+            guard Int(prefix.length) < Self.dictionaryCapacity - 1 else { throw KaitoError.malformed("StuffIt LZW prefix chain") }
+            // code == next は、直前の句とその先頭 byte から成る、いま加える語そのものを指す。
+            let last = code == next ? prefix.first : phrases[code].first
+            phrases[next] = Phrase(prefix: UInt16(previous), length: prefix.length + 1, first: prefix.first, last: last)
+            next += 1
             if width < 14 && next == (1 << width) { width += 1 }
         }
         previous = code
+        return code
+    }
+    /// `code` の句を destination[0..<length] へ末尾から書く。
+    @inline(__always) private func expand(_ code: Int, to destination: UnsafeMutablePointer<UInt8>, length: Int) {
+        var code = code, index = length
+        while index > 0 {
+            index -= 1
+            let phrase = phrases[code]
+            destination[index] = phrase.last
+            code = Int(phrase.prefix)
+        }
     }
     func read(into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
         let count = Int(min(UInt64(buffer.count), remaining))
@@ -70,11 +84,19 @@ final class StuffItLZW: Decompressor {
         var written = 0
         while written < count {
             if pending == 0 {
-                try token()
-                guard UInt64(pending) <= remaining else { throw KaitoError.malformed("StuffIt LZW output length") }
+                let code = try token(), length = Int(phrases[code].length)
+                // count - written は remaining を超えないので、収まる句は宣言長の検査も満たす。
+                if length <= count - written {
+                    expand(code, to: destination + written, length: length)
+                    written += length; remaining -= UInt64(length)
+                    continue
+                }
+                expand(code, to: spill, length: length)
+                spillCount = length; pending = length
+                guard UInt64(length) <= remaining else { throw KaitoError.malformed("StuffIt LZW output length") }
             }
             let n = min(pending, count - written)
-            for i in 0..<n { destination[written + i] = expansion[pending - i - 1] }
+            (destination + written).update(from: spill + (spillCount - pending), count: n)
             pending -= n; written += n; remaining -= UInt64(n)
         }
         return written

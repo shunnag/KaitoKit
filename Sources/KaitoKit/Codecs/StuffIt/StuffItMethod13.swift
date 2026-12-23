@@ -6,6 +6,7 @@ import Foundation
 /// StuffIt method 13: 64 KiB 窓の LZ77。literal/length 木二本（直前が match かどうかで切り替える）と距離木の
 /// canonical Huffman で、表は preset 5 種から選ぶか 37 記号の meta 符号で読む。
 final class StuffItMethod13: Decompressor {
+    private static let metaCapacity = 37 * 12 + 1
     private let input: StuffItPackedInput
     private let first: StuffItPrefixTree
     private let second: StuffItPrefixTree
@@ -20,8 +21,8 @@ final class StuffItMethod13: Decompressor {
 
     init(input: StuffItPackedInput, size: UInt64, limits: ReadLimits) throws {
         // 木の未使用枝も含め、構築時の最大領域を先に予算へ計上する。
-        try Checked.size(UInt64((2 * (321 * 32 + 1) + 17 * 32 + 1 + 37 * 12 + 1) * 3 * MemoryLayout<Int>.stride + 65_536),
-                         limit: limits.maxDictionarySize)
+        try Checked.size(2 * StuffItPrefixTree.budget(canonicalSymbols: 321) + StuffItPrefixTree.budget(canonicalSymbols: 17)
+                         + StuffItPrefixTree.budget(capacity: Self.metaCapacity) + 65_536, limit: limits.maxDictionarySize)
         self.input = input; remaining = size
         let h = Int(try input.byte()), preset = h >> 4
         guard preset <= 5 else { throw KaitoError.malformed("StuffIt method 13 table selector") }
@@ -30,7 +31,7 @@ final class StuffItMethod13: Decompressor {
             second = try .canonical(StuffItTables.second[preset - 1])
             distance = try .canonical(StuffItTables.distance[preset - 1])
         } else {
-            let meta = StuffItPrefixTree(capacity: 37 * 12 + 1)
+            let meta = StuffItPrefixTree(capacity: Self.metaCapacity)
             for symbol in 0..<37 {
                 try meta.insert(symbol: symbol, code: UInt64(StuffItTables.metaCodes[symbol]),
                                 length: StuffItTables.metaLengths[symbol], lowBitFirst: true)

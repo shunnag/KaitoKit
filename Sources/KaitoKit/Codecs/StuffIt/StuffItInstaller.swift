@@ -13,12 +13,14 @@ final class StuffItInstaller: Decompressor {
     private var pending = 0
     private var copyDistance = 0
     static let maximumTreeDepth = 16
+    private static func treeCapacity(_ symbols: Int) -> Int { symbols * 38 + 1 }
     var isFinished: Bool { remaining == 0 }
 
     init(input: StuffItPackedInput, size: UInt64, limits: ReadLimits) throws {
         // 主木・距離木・入れ子の meta 木が同時に生存する最大領域を計上する。
-        let nodes = (308 + 75 + Self.maximumTreeDepth * 32) * 38 + 2 + Self.maximumTreeDepth
-        try Checked.size(UInt64(262_144 + nodes * 3 * MemoryLayout<Int>.stride), limit: limits.maxDictionarySize)
+        let trees = StuffItPrefixTree.budget(capacity: Self.treeCapacity(308)) + StuffItPrefixTree.budget(capacity: Self.treeCapacity(75))
+            + UInt64(Self.maximumTreeDepth) * StuffItPrefixTree.budget(capacity: Self.treeCapacity(32))
+        try Checked.size(262_144 + trees, limit: limits.maxDictionarySize)
         self.input = input; remaining = size
         blocks = try input.bits(16, lsb: true)
         history = .allocate(capacity: 262_144); history.initialize(repeating: 0, count: 262_144)
@@ -65,7 +67,7 @@ final class StuffItInstaller: Decompressor {
             } else { lengths.append(absent && value == maximum - 1 ? 0 : value + bias) }
         }
         input.alignToByte()
-        let result = StuffItPrefixTree(capacity: count * 38 + 1)
+        let result = StuffItPrefixTree(capacity: treeCapacity(count))
         var code: UInt64 = 0, previousLength = 0
         for symbol in orderedSymbols(lengths) where lengths[symbol] > 0 {
             let length = lengths[symbol]

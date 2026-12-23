@@ -22,8 +22,8 @@ final class StuffItLZAH: Decompressor {
     var isFinished: Bool { remaining == 0 }
 
     init(input: StuffItPackedInput, size: UInt64, limits: ReadLimits) throws {
-        try Checked.size(UInt64(627 * (MemoryLayout<Node>.stride + MemoryLayout<Int>.stride)
-                               + (64 * 32 + 1) * 3 * MemoryLayout<Int>.stride + 4096), limit: limits.maxDictionarySize)
+        try Checked.size(UInt64(627 * (MemoryLayout<Node>.stride + MemoryLayout<Int>.stride) + 4096)
+                         + StuffItPrefixTree.budget(canonicalSymbols: 64), limit: limits.maxDictionarySize)
         self.input = input; remaining = size
         distance = try .canonical(lzhufPositionCodeLengths)
         nodes = .allocate(capacity: 627); nodes.initialize(repeating: Node(), count: 627)

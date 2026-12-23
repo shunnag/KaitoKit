@@ -13,6 +13,7 @@ final class StuffItInstaller: Decompressor {
     private var pending = 0
     private var copyDistance = 0
     static let maximumTreeDepth = 16
+    private static let windowMask = 262_143
     private static func treeCapacity(_ symbols: Int) -> Int { symbols * 38 + 1 }
     var isFinished: Bool { remaining == 0 }
 
@@ -113,23 +114,33 @@ final class StuffItInstaller: Decompressor {
         let count = Int(min(UInt64(buffer.count), remaining))
         guard count > 0, let base = buffer.baseAddress else { return 0 }
         let destination = base.assumingMemoryBound(to: UInt8.self)
-        for i in 0..<count {
-            let byte: UInt8
+        var written = 0
+        // 窓には read の終わりにまとめて書く。誤りで抜けるときも、それまでに出力した分だけを残す。
+        defer {
+            appendLZHistory(window: history, windowMask: Self.windowMask, windowPosition: &position,
+                            output: destination, count: written)
+        }
+        while written < count {
             if pending == 0 {
                 if blockRemaining == 0 { try startBlock() }
                 guard let literals, let distances else { throw KaitoError.malformed("StuffIt installer missing trees") }
                 let token = try literals.decode(input, lsb: true)
-                if token < 256 { byte = UInt8(token) }
-                else {
-                    pending = try value(token - 256, distance: false)
-                    copyDistance = try value(distances.decode(input, lsb: true), distance: true)
-                    guard UInt64(pending) <= blockRemaining else { throw KaitoError.malformed("StuffIt installer match extent") }
-                    byte = history[(position - copyDistance) & 262_143]; pending -= 1
+                if token < 256 {
+                    destination[written] = UInt8(token)
+                    written += 1; remaining -= 1; blockRemaining -= 1
+                    continue
                 }
-            } else { byte = history[(position - copyDistance) & 262_143]; pending -= 1 }
-            destination[i] = byte; history[position] = byte; position = (position + 1) & 262_143
-            remaining -= 1; blockRemaining -= 1
+                pending = try value(token - 256, distance: false)
+                copyDistance = try value(distances.decode(input, lsb: true), distance: true)
+                guard UInt64(pending) <= blockRemaining else { throw KaitoError.malformed("StuffIt installer match extent") }
+            }
+            let n = min(pending, count - written)
+            // 距離の記号は窓より大きい値も表す。窓は一周で同じ位置に戻るので、窓の大きさ以下へ折り返しても同じ byte を指す。
+            copyLZMatch(window: history, windowMask: Self.windowMask, windowPosition: position,
+                        distance: ((copyDistance - 1) & Self.windowMask) + 1,
+                        output: destination, outputPosition: written, count: n)
+            written += n; pending -= n; remaining -= UInt64(n); blockRemaining -= UInt64(n)
         }
-        return count
+        return written
     }
 }

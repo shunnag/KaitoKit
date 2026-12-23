@@ -147,29 +147,8 @@ private enum SevenZipPipelineValue {
             try Checked.size(expectedSize, limit: limits.maxTotalUncompressedSize)
             let count = try Checked.toInt(expectedSize)
             var data = Data(count: count)
-            try data.withUnsafeMutableBytes { storage in
-                var written = 0
-                while written < count {
-                    // written..<count は事前確保した未充填範囲だけを指す。
-                    let destination = UnsafeMutableRawBufferPointer(
-                        rebasing: storage[written..<count]
-                    )
-                    let actual = try stream.read(into: destination)
-                    guard actual > 0, actual <= destination.count else {
-                        throw KaitoError.truncated
-                    }
-                    written += actual
-                }
-            }
-            if !stream.isFinished {
-                var extra: UInt8 = 0
-                let actual = try withUnsafeMutableBytes(of: &extra) {
-                    try stream.read(into: $0)
-                }
-                guard actual == 0, stream.isFinished else {
-                    throw KaitoError.malformed("7z coder output exceeds its declared size")
-                }
-            }
+            try data.withUnsafeMutableBytes { try stream.readExactly(into: $0) }
+            try stream.requireEnd(orThrow: .malformed("7z coder output exceeds its declared size"))
             return SevenZipByteInput(
                 source: DataByteSource(data: data),
                 offset: 0,
@@ -886,29 +865,9 @@ final class SevenZipFolderDecoderFactory {
         } catch {
             throw translateEncryptedError(error)
         }
-        var written = 0
         do {
-            try result.withUnsafeMutableBytes { storage in
-                while written < count {
-                    let destination = UnsafeMutableRawBufferPointer(
-                        rebasing: storage[written..<count]
-                    )
-                    let actual = try decoder.read(into: destination)
-                    guard actual > 0, actual <= destination.count else {
-                        throw KaitoError.truncated
-                    }
-                    written += actual
-                }
-            }
-            if !decoder.isFinished {
-                var extra: UInt8 = 0
-                let count = try withUnsafeMutableBytes(of: &extra) {
-                    try decoder.read(into: $0)
-                }
-                guard count == 0, decoder.isFinished else {
-                    throw KaitoError.malformed("7z folder output exceeds its declared size")
-                }
-            }
+            try result.withUnsafeMutableBytes { try decoder.readExactly(into: $0) }
+            try decoder.requireEnd(orThrow: .malformed("7z folder output exceeds its declared size"))
             if let expected = folder.digest.value,
                CRC32.checksum(result) != expected {
                 throw KaitoError.checksumMismatch(entry: -1)

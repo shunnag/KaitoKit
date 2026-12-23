@@ -222,15 +222,7 @@ final class SevenZipFolderCoordinator {
             throw KaitoError.malformed("7z folder ended at the wrong size")
         }
         do {
-            if !decoder.isFinished {
-                var extra: UInt8 = 0
-                let actual = try withUnsafeMutableBytes(of: &extra) {
-                    try decoder.read(into: $0)
-                }
-                guard actual == 0, decoder.isFinished else {
-                    throw KaitoError.malformed("7z folder output exceeds its declared size")
-                }
-            }
+            try decoder.requireEnd(orThrow: .malformed("7z folder output exceeds its declared size"))
             if checksumCoversWholeFolder,
                let expected = factory.folder.digest.value,
                checksum.value != expected {

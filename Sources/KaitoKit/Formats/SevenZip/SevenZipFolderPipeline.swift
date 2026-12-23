@@ -240,7 +240,16 @@ final class SevenZipFolderDecoderFactory {
     private(set) var lastBackwardRestartKind: BackwardRestartKind?
     private let workers: Int
     private let parallelDiagnostics: ParallelIndependentDecompressor.Diagnostics?
-    private let resetIndexCache: SevenZipLZMA2ResetIndexCache
+    let resetIndexCache: SevenZipLZMA2ResetIndexCache
+    /// 並列化する graph は packed LZMA2（直前の AES は任意）と、後続の単純 filter 列だけ。
+    /// filter は outputValue が入力順の stream を包むので、state を共有せず直列に動く。
+    private let parallelLZMA2Coder: SevenZipCoder?
+    /// seek は filter state を復元できない。AES は位置指定で読めるので状態の復元は不要。
+    private let restartableLZMA2Coder: SevenZipCoder?
+
+    /// `resetIndexCache` を開き直しをまたいで残す意味があるか。後方 seek と独立 entry への seek は再開できる
+    /// LZMA2 だけが、並列単位は filter の前段の LZMA2 も使う。
+    var usesResetIndex: Bool { parallelLZMA2Coder != nil }
 
     init(
         source: any ByteSource,
@@ -281,6 +290,9 @@ final class SevenZipFolderDecoderFactory {
         self.resetIndexCache = resetIndexCache
         self.finalSize = folder.unpackSizes[folder.finalOutputIndex]
         self.isEncrypted = folder.coders.contains { SevenZipMethod.kind(for: $0.methodID) == .aes }
+        let parallelCoder = Self.parallelLZMA2Coder(in: folder)
+        parallelLZMA2Coder = parallelCoder
+        restartableLZMA2Coder = parallelCoder?.firstOutput == folder.finalOutputIndex ? parallelCoder : nil
     }
 
     func makeDecryptedPackedDecoder(packedInput: Int) throws -> (decoder: any Decompressor, length: UInt64) {
@@ -580,19 +592,19 @@ final class SevenZipFolderDecoderFactory {
         }
     }
 
-    // 並列化する graph は packed LZMA2（直前の AES は任意）と、後続の単純 filter 列だけ。
-    // filter は outputValue が入力順の stream を包むので、state を共有せず直列に動く。
-    private var parallelLZMA2Coder: SevenZipCoder? {
+    private static func parallelLZMA2Coder(in folder: SevenZipFolder) -> SevenZipCoder? {
         guard folder.packedIndices.count == 1 else { return nil }
-        var output = folder.finalOutputIndex, visited = Set<Int>()
-        while let index = folder.coderIndex(containingOutput: output), visited.insert(index).inserted {
+        // 一出力の coder を最終出力から逆に辿る。coder の数より多く辿ったら循環している。
+        var output = folder.finalOutputIndex, visitedCount = 0
+        while visitedCount < folder.coders.count, let index = folder.coderIndex(containingOutput: output) {
+            visitedCount += 1
             let coder = folder.coders[index]
             guard coder.inputCount == 1, coder.outputCount == 1 else { return nil }
             switch SevenZipMethod.kind(for: coder.methodID) {
             case .lzma2:
                 if let bound = folder.boundOutput(forInput: coder.firstInput) {
-                    guard let aesIndex = folder.coderIndex(containingOutput: bound),
-                          visited.insert(aesIndex).inserted else { return nil }
+                    guard let aesIndex = folder.coderIndex(containingOutput: bound) else { return nil }
+                    visitedCount += 1
                     let aes = folder.coders[aesIndex]
                     guard SevenZipMethod.kind(for: aes.methodID) == .aes,
                           aes.inputCount == 1, aes.outputCount == 1, aes.firstOutput == bound,
@@ -601,7 +613,7 @@ final class SevenZipFolderDecoderFactory {
                 } else {
                     guard folder.packedIndices == [coder.firstInput] else { return nil }
                 }
-                guard visited.count == folder.coders.count else { return nil }
+                guard visitedCount == folder.coders.count else { return nil }
                 return coder
             case .branch, .delta, .swap:
                 guard let bound = folder.boundOutput(forInput: coder.firstInput) else { return nil }
@@ -611,12 +623,6 @@ final class SevenZipFolderDecoderFactory {
             }
         }
         return nil
-    }
-
-    // seek は filter state を復元できない。AES は位置指定で読めるので状態の復元は不要。
-    private var restartableLZMA2Coder: SevenZipCoder? {
-        guard let coder = parallelLZMA2Coder, coder.firstOutput == folder.finalOutputIndex else { return nil }
-        return coder
     }
 
     private func resetInput(for coder: SevenZipCoder) throws -> SevenZipByteInput? {

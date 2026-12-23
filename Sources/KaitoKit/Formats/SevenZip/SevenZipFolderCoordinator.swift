@@ -10,7 +10,11 @@ final class SevenZipFolderCoordinator {
     private(set) var lastBackwardRestart: BackwardRestartKind?
     private let factory: SevenZipFolderDecoderFactory
     private let verifiesFolderCRC: Bool
-    private var decoder: (any Decompressor)?
+    private var decoder: (any Decompressor)? {
+        didSet { if decoder == nil { discardBuffer = [] } }
+    }
+    /// 読み捨ての出力先。最初の読み捨てで確保し、decoder を手放すまで使い回す。
+    private var discardBuffer: [UInt8] = []
     private var position: UInt64 = 0
     private var generation: UInt64 = 0
     private var checksum = CRC32()
@@ -178,22 +182,24 @@ final class SevenZipFolderCoordinator {
         guard target <= factory.finalSize else {
             throw KaitoError.malformed("7z folder seek exceeds output")
         }
-        var scratch = [UInt8](repeating: 0, count: 256 * 1_024)
+        if position < target, discardBuffer.isEmpty {
+            discardBuffer = [UInt8](repeating: 0, count: 256 * 1_024)
+        }
         while position < target {
-            let requested = try Checked.toInt(min(UInt64(scratch.count), target - position))
+            let requested = try Checked.toInt(min(UInt64(discardBuffer.count), target - position))
             guard let decoder else { throw KaitoError.malformed("7z folder decoder is unavailable") }
             do {
-                let actual = try scratch.withUnsafeMutableBytes { bytes in
+                let actual = try discardBuffer.withUnsafeMutableBytes { bytes in
                     try decoder.read(into: UnsafeMutableRawBufferPointer(rebasing: bytes[..<requested]))
                 }
                 guard actual > 0, actual <= requested else { throw KaitoError.truncated }
                 if verifiesFolderCRC {
-                    scratch.withUnsafeBytes { bytes in
+                    discardBuffer.withUnsafeBytes { bytes in
                         checksum.update(UnsafeRawBufferPointer(rebasing: bytes[..<actual]))
                     }
                 }
                 if let history {
-                    scratch.withUnsafeBytes { bytes in
+                    discardBuffer.withUnsafeBytes { bytes in
                         history.append(UnsafeRawBufferPointer(rebasing: bytes[..<actual]), at: position)
                     }
                 }

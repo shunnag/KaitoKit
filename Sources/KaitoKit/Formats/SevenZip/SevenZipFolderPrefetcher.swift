@@ -286,11 +286,8 @@ final class SevenZipFolderPrefetcher: @unchecked Sendable {
                 guard count > 0, count <= unit.outputSize - written else { return false }
                 written += count
             }
-            if !decoder.isFinished {
-                var extra: UInt8 = 0
-                let count = try withUnsafeMutableBytes(of: &extra) { try decoder.read(into: $0) }
-                guard count == 0, decoder.isFinished else { return false }
-            }
+            // 誤りの種類は渡さない。下の catch が失敗として扱い、直列経路が復号し直して報告する。
+            try decoder.requireEnd(orThrow: .truncated)
             if unit.folderCRC32 != nil || unit.expectedCRC32 != nil {
                 var checksum = CRC32()
                 checksum.update(UnsafeRawBufferPointer(destination))

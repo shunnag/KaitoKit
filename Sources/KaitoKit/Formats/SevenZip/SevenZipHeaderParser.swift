@@ -346,19 +346,11 @@ enum SevenZipHeaderParser {
 
         for index in 0..<count {
             try checkCancellation(every: index)
-            var raw: [UInt8] = []
-            var terminated = false
-            while values.remaining >= 2 {
-                let low = try values.readUInt8()
-                let high = try values.readUInt8()
-                if low == 0, high == 0 {
-                    terminated = true
-                    break
-                }
-                try budget.reserve(2, description: "7z file-name metadata")
-                raw.append(low)
-                raw.append(high)
-            }
+            let (byteCount, terminated) = values.utf16UnitsBeforeTerminator()
+            // 終端のない名前でも、上限の超過は malformed より先に報告する。
+            try budget.reserve(UInt64(byteCount), description: "7z file-name metadata")
+            let raw = try values.readBytes(byteCount)
+            if terminated { try values.skip(2) }
             guard terminated, !raw.isEmpty,
                   let name = String(data: Data(raw), encoding: .utf16LittleEndian),
                   !name.isEmpty,

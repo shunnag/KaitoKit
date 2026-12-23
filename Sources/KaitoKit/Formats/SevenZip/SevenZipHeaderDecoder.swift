@@ -156,7 +156,7 @@ final class SevenZipHeaderDecoder {
             }
         } catch {
             guard decoded.isEncrypted else { throw error }
-            throw SevenZipFolderDecoderFactory.wrongPasswordIfStructural(error)
+            throw KaitoError.wrongPasswordIfStructural(error)
         }
     }
 

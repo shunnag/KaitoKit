@@ -180,7 +180,7 @@ final class SevenZipScanProbeTests: XCTestCase {
 
     func testProbePassesAndParallelDecodeStartsAfterFirstSerialPage() throws {
         let fixture = fixture(), source = RecordingSource(DataByteSource(fixture.packed))
-        let cache = SevenZipLZMA2ResetIndexCache(), clock = Clock { _ in 500_000 }
+        let cache = LZMA2ResetIndexCache(), clock = Clock { _ in 500_000 }
         let diagnostics = ParallelIndependentDecompressor.Diagnostics()
         let factory = try fixture.factory(workers: 4, diagnostics: diagnostics, source: source,
             avoidsHeaderScans: true, resetIndexCache: cache, scanClock: { clock.now() })
@@ -284,7 +284,7 @@ final class SevenZipScanProbeTests: XCTestCase {
             (15, 50_000_000), (3, 15_000_000), (4, 15_000_000)]
         for pattern in patterns {
             let fixture = fixture(units: 2_000), source = RecordingSource(DataByteSource(fixture.packed))
-            let cache = SevenZipLZMA2ResetIndexCache()
+            let cache = LZMA2ResetIndexCache()
             let clock = Clock { header in
                 header >= 90 && (header - 90) % pattern.period == 0 ? pattern.latency : 50_000
             }
@@ -303,7 +303,7 @@ final class SevenZipScanProbeTests: XCTestCase {
 
     func testProbeAbortsAtCalibratedHeaderBudgetAndCachesDecision() throws {
         let fixture = fixture(), source = RecordingSource(DataByteSource(fixture.packed))
-        let cache = SevenZipLZMA2ResetIndexCache(), clock = Clock { _ in 2_000_001 }
+        let cache = LZMA2ResetIndexCache(), clock = Clock { _ in 2_000_001 }
         let factory = try fixture.factory(workers: 4, source: source, avoidsHeaderScans: true,
             resetIndexCache: cache, scanClock: { clock.now() })
         XCTAssertNil(try factory.parallelUnits())
@@ -319,7 +319,7 @@ final class SevenZipScanProbeTests: XCTestCase {
 
     func testProbeDoesNotLetCachedFirstHeadersHideColdHeaders() throws {
         let fixture = fixture(), source = RecordingSource(DataByteSource(fixture.packed))
-        let cache = SevenZipLZMA2ResetIndexCache()
+        let cache = LZMA2ResetIndexCache()
         let clock = Clock { $0 < 6 ? 100_000 : 2_000_000 }
         let factory = try fixture.factory(workers: 4, source: source, avoidsHeaderScans: true,
             resetIndexCache: cache, scanClock: { clock.now() })
@@ -332,7 +332,7 @@ final class SevenZipScanProbeTests: XCTestCase {
 
     func testProbeAbortsOnRollingWindowAfterFastPrefix() throws {
         let fixture = fixture(), source = RecordingSource(DataByteSource(fixture.packed))
-        let cache = SevenZipLZMA2ResetIndexCache(), clock = Clock { $0 < 90 ? 100_000 : 2_000_000 }
+        let cache = LZMA2ResetIndexCache(), clock = Clock { $0 < 90 ? 100_000 : 2_000_000 }
         let factory = try fixture.factory(workers: 4, source: source, avoidsHeaderScans: true,
             resetIndexCache: cache, scanClock: { clock.now() })
         XCTAssertNil(try factory.parallelUnits())
@@ -345,7 +345,7 @@ final class SevenZipScanProbeTests: XCTestCase {
     func testProbeAbortsAfterConsecutiveColdHeadersAndCachesDecision() throws {
         for slowStart in [0, 6] {
             let fixture = fixture(), source = RecordingSource(DataByteSource(fixture.packed))
-            let cache = SevenZipLZMA2ResetIndexCache(), clock = Clock { $0 < slowStart ? 100_000 : 9_000_000 }
+            let cache = LZMA2ResetIndexCache(), clock = Clock { $0 < slowStart ? 100_000 : 9_000_000 }
             let factory = try fixture.factory(workers: 4, source: source, avoidsHeaderScans: true,
                 resetIndexCache: cache, scanClock: { clock.now() })
             // 最長の二つの header は許容しても、三つ目の cold header で止める。
@@ -360,7 +360,7 @@ final class SevenZipScanProbeTests: XCTestCase {
     func testBackwardSeekUsesScanObservationsAfterAbort() throws {
         var fixture = fixture(); fixture.folderCRC = nil
         let source = RecordingSource(DataByteSource(fixture.packed))
-        let cache = SevenZipLZMA2ResetIndexCache(), clock = Clock { _ in 2_000_001 }
+        let cache = LZMA2ResetIndexCache(), clock = Clock { _ in 2_000_001 }
         let factory = try fixture.factory(workers: 4, source: source, avoidsHeaderScans: true,
             resetIndexCache: cache, scanClock: { clock.now() })
         let coordinator = SevenZipFolderCoordinator(factory: factory)
@@ -381,5 +381,146 @@ final class SevenZipScanProbeTests: XCTestCase {
         let factory = try fixture.factory(workers: 4, scanClock: { clock.now() })
         XCTAssertEqual(try factory.parallelUnits()?.count, 200)
         XCTAssertEqual(clock.reads, 0)
+    }
+
+    /// LZMA2 の index を使えない folder には、読んでも開き直しても index を残さない。
+    func testOnlyFoldersThatCanUseAResetIndexKeepOne() throws {
+        let units = SevenZipParallelTestSupport.raw(), output = units.output
+        var zero: UInt8 = 0
+        let filtered = Data(output.map { zero &+= $0; return zero })
+        let vectors: [(SevenZipParallelTestSupport.Fixture, keeps: Bool)] = [
+            (.init(packed: units.packed, payloads: [output]), true),
+            (.init(packed: units.packed, payloads: units.payloads), true),
+            (.init(packed: units.packed, payloads: [filtered], filters: [([3], [0])]), true), // LZMA2+Delta:1
+            (.init(packed: output, payloads: [filtered], filters: [([3], [0])], codec: ([0], [])), false), // Copy+Delta:1
+            (.init(packed: output, payloads: [filtered.prefix(65_003), filtered.dropFirst(65_003)].map { Data($0) },
+                   filters: [([3], [0])], codec: ([0], [])), false),
+        ]
+        for threads in [1, 16] {
+            for (fixture, keeps) in vectors {
+                let reader = try SevenZipReader(source: DataByteSource(fixture.archive()),
+                                                options: ReaderOptions(decodeThreads: threads))
+                XCTAssertTrue(reader.foldersWithResetIndex.isEmpty)
+                for index in reader.entries.indices.reversed() {
+                    XCTAssertEqual(try reader.stream(for: reader.entries[index], limits: ReadLimits()).readAll(),
+                                   fixture.payloads[index])
+                }
+                XCTAssertEqual(reader.foldersWithResetIndex, keeps ? [0] : [])
+            }
+        }
+    }
+
+    /// factory が初期化で一度だけ求める LZMA2 の coder は、辿った coder の集合を持っていた処理の写しと一致する。
+    /// header の解析を通らない、循環や重複のある graph も渡す。
+    func testLZMA2CoderMatchesTheVisitedSetWalkOnRandomGraphs() throws {
+        func reference(_ folder: SevenZipFolder) -> SevenZipCoder? {
+            guard folder.packedIndices.count == 1 else { return nil }
+            var output = folder.finalOutputIndex, visited = Set<Int>()
+            while let index = folder.coderIndex(containingOutput: output), visited.insert(index).inserted {
+                let coder = folder.coders[index]
+                guard coder.inputCount == 1, coder.outputCount == 1 else { return nil }
+                switch SevenZipMethod.kind(for: coder.methodID) {
+                case .lzma2:
+                    if let bound = folder.boundOutput(forInput: coder.firstInput) {
+                        guard let aesIndex = folder.coderIndex(containingOutput: bound),
+                              visited.insert(aesIndex).inserted else { return nil }
+                        let aes = folder.coders[aesIndex]
+                        guard SevenZipMethod.kind(for: aes.methodID) == .aes,
+                              aes.inputCount == 1, aes.outputCount == 1, aes.firstOutput == bound,
+                              folder.boundOutput(forInput: aes.firstInput) == nil,
+                              folder.packedIndices == [aes.firstInput] else { return nil }
+                    } else {
+                        guard folder.packedIndices == [coder.firstInput] else { return nil }
+                    }
+                    guard visited.count == folder.coders.count else { return nil }
+                    return coder
+                case .branch, .delta, .swap:
+                    guard let bound = folder.boundOutput(forInput: coder.firstInput) else { return nil }
+                    output = bound
+                default:
+                    return nil
+                }
+            }
+            return nil
+        }
+
+        var state: UInt64 = 0x1822_2026
+        func next(_ bound: Int) -> Int {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int((state >> 33) % UInt64(bound))
+        }
+        let lzma2: [UInt8] = [0x21], aes: [UInt8] = [6, 0xF1, 7, 1]
+        let filters: [[UInt8]] = [[3], [4], [0x0A], [2, 3, 2]], others: [[UInt8]] = [lzma2, aes, [0], [3, 1, 1]] + filters
+        var found = 0, encrypted = 0, restartable = 0, missing = 0
+        for iteration in 0..<20_000 {
+            // 復号の順に並べた正しい列を作り、coder の並びを入れ替えてから、ときどき壊す。
+            var methods: [[UInt8]] = next(3) == 0 ? [aes, lzma2] : [lzma2]
+            for _ in 0..<next(4) { methods.append(filters[next(filters.count)]) }
+            var places = Array(methods.indices)
+            for index in places.indices.reversed() { places.swapAt(index, next(index + 1)) }
+            var ordered = methods
+            for (step, place) in places.enumerated() { ordered[place] = methods[step] }
+            var pairs = (1..<places.count).map { SevenZipBindPair(input: places[$0], output: places[$0 - 1]) }
+            var packed = [places[0]], last = places[places.count - 1]
+            var streams = Array(repeating: (inputs: 1, outputs: 1), count: ordered.count)
+            for _ in 0..<(next(2) == 0 ? 0 : 1 + next(3)) {
+                let place = next(ordered.count)
+                switch next(7) {
+                case 0: ordered[place] = others[next(others.count)]
+                case 1: if !pairs.isEmpty { pairs[next(pairs.count)] = SevenZipBindPair(input: place, output: next(ordered.count)) }
+                case 2: pairs.append(SevenZipBindPair(input: place, output: next(ordered.count)))
+                case 3: if !pairs.isEmpty { pairs.remove(at: next(pairs.count)) }
+                case 4: packed = next(2) == 0 ? [place] : packed + [place]
+                case 5: last = place
+                default: if next(2) == 0 { streams[place].inputs = 2 } else { streams[place].outputs = 2 }
+                }
+            }
+            var coders: [SevenZipCoder] = [], inputs = 0, outputs = 0
+            for (method, count) in zip(ordered, streams) {
+                coders.append(SevenZipCoder(methodID: method, inputCount: count.inputs, outputCount: count.outputs,
+                                            properties: [], firstInput: inputs, firstOutput: outputs))
+                inputs += count.inputs; outputs += count.outputs
+            }
+            let folder = SevenZipFolder(coders: coders, bindPairs: pairs, packedIndices: packed, inputCount: inputs,
+                outputCount: outputs, finalOutputIndex: last, unpackSizes: Array(repeating: 1, count: outputs),
+                digest: SevenZipDigest(value: nil))
+            let factory = try SevenZipFolderDecoderFactory(source: DataByteSource(Data()), folder: folder, packedRanges: [:],
+                limits: ReadLimits(), password: nil, keyCache: SevenZipAESKeyCache(), maximumAESCyclesPower: 24)
+            let expected = reference(folder), restarts = expected?.firstOutput == last
+            XCTAssertEqual(factory.parallelLZMA2Coder, expected, "iteration \(iteration) \(folder)")
+            XCTAssertEqual(factory.usesResetIndex, expected != nil, "iteration \(iteration)")
+            XCTAssertEqual(factory.canSeekToIndependentEntry, restarts && !factory.isEncrypted, "iteration \(iteration) \(folder)")
+            if expected == nil { missing += 1 } else { found += 1 }
+            if expected != nil, factory.isEncrypted { encrypted += 1 }
+            if restarts { restartable += 1 }
+        }
+        // 乱数列は固定。どの結果も十分に通ったことを確かめる。
+        for count in [found, encrypted, restartable, missing] { XCTAssertGreaterThan(count, 1_000) }
+    }
+
+    /// filter の前段の LZMA2 は途中から再開できないが、並列単位の index は使う。非 solid の entry を開き直しても、
+    /// chunk header の走査は成否にかかわらず一度だけ。
+    func testFilteredNonSolidFolderScansHeadersOnceAcrossOpens() throws {
+        for resets in [true, false] {
+            let units = SevenZipParallelTestSupport.raw()
+            let packed = resets ? units.packed : SevenZipParallelTestSupport.rawUnit(units.output) + Data([0])
+            var previous: UInt8 = 0
+            let expected = Data(units.output.map { byte in
+                previous &+= byte
+                return previous
+            })
+            let fixture = SevenZipParallelTestSupport.Fixture(
+                packed: packed, payloads: [expected], filters: [([3], [0])]) // Delta:1
+            let source = RecordingSource(DataByteSource(fixture.archive()))
+            let reader = try SevenZipReader(source: source, options: ReaderOptions(decodeThreads: 16))
+            XCTAssertEqual(reader.entries.map(\.methodDescription), ["LZMA2+Delta:1"])
+            XCTAssertEqual(reader.entries.map(\.solidGroup), [-1])
+            source.reset()
+            for _ in 0..<3 {
+                XCTAssertEqual(try reader.stream(for: reader.entries[0], limits: ReadLimits()).readAll(), expected)
+            }
+            // chunk の size 2 byte だけを読むのは header の走査だけ。最初の chunk は署名 header の直後にある。
+            XCTAssertEqual(source.reads.filter { $0.offset == 33 && $0.count == 2 }.count, 1, "resets=\(resets)")
+        }
     }
 }

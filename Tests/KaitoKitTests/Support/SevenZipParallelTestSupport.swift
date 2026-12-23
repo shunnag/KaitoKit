@@ -11,11 +11,14 @@ enum SevenZipParallelTestSupport {
         var folderCRC: UInt32?
         var entryCRCs: [UInt32]?
         var aesPlaintextSize: UInt64?
+        /// filter の前段の coder。nil なら LZMA2。
+        var codec: ([UInt8], [UInt8])?
 
         var output: Data { payloads.reduce(into: Data()) { $0.append($1) } }
         var folder: SevenZipFolder {
             let aes: [([UInt8], [UInt8])] = aesPlaintextSize == nil ? [] : [([6, 0xF1, 7, 1], [0x3F])]
-            let methods = aes + [([UInt8](arrayLiteral: 0x21), [property])] + filters
+            let codec = self.codec ?? ([0x21], [property])
+            let methods = aes + [codec] + filters
             let coders = methods.enumerated().map { index, method in
                 SevenZipCoder(methodID: method.0, inputCount: 1, outputCount: 1,
                               properties: method.1, firstInput: index, firstOutput: index)
@@ -34,7 +37,7 @@ enum SevenZipParallelTestSupport {
                      source: (any ByteSource)? = nil,
                      password: String = "secret",
                      avoidsHeaderScans: Bool = false,
-                     resetIndexCache: SevenZipLZMA2ResetIndexCache = SevenZipLZMA2ResetIndexCache(),
+                     resetIndexCache: LZMA2ResetIndexCache = LZMA2ResetIndexCache(),
                      scanClock: @escaping @Sendable () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }) throws -> SevenZipFolderDecoderFactory {
             try SevenZipFolderDecoderFactory(source: source ?? DataByteSource(packed), folder: folder,
                 packedRanges: [0: SevenZipPackRange(offset: 0, size: UInt64(packed.count),
@@ -109,7 +112,8 @@ enum SevenZipParallelTestSupport {
         return Fixture(packed: packed, payloads: payloads)
     }
 
-    private static func number(_ value: UInt64) -> [UInt8] {
+    /// 7z header の可変長整数。
+    static func number(_ value: UInt64) -> [UInt8] {
         for count in 0..<8 where value < (UInt64(1) << (7 + count * 7)) {
             let prefix = UInt8(truncatingIfNeeded: 0xFF << (8 - count))
             return [prefix | UInt8(value >> (count * 8))]

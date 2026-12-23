@@ -4,6 +4,8 @@ import XCTest
 
 /// ISO 9660 と UDF の `reopen()` が、開き直した reader と同じ一覧・本文・誤りを返すことと、その一覧を作る走査の
 /// 公開値・metadata 予算の加算順。
+///
+/// KAITOKIT_ISO_UDF_SCALE_PROBE=1 で、合成した大きな image の open と reopen の時間を `KAITOKIT-PROBE` 行で出す（無ければ skip）。
 final class ISOUDFReopenSharingTests: XCTestCase {
     private typealias B = ISOImageBuilder
 
@@ -321,6 +323,94 @@ final class ISOUDFReopenSharingTests: XCTestCase {
             XCTAssertEqual(trace.count, expected.count, image.name)
             XCTAssertEqual(trace.last, expected.total, image.name)
             XCTAssertEqual(sha, expected.sha, image.name)
+        }
+    }
+
+    // MARK: - 計測
+
+    private typealias ProbeImage = (name: String, entries: Int, source: any ByteSource)
+
+    /// 100 directory × 1,000 file の ISO 9660。一つの directory は 24 sector に収まる。
+    private static func largeISO() -> any ByteSource {
+        var iso = B(sectors: 2_500)
+        var directories: [[UInt8]] = []
+        for index in 0..<100 {
+            directories.append(B.record(Array("DIR\(index)".utf8), lba: UInt32(30 + index * 24), length: 49_152, flags: 2))
+        }
+        iso.root(directories, length: 8_192)
+        var files: [[UInt8]] = []
+        for index in 1_000..<2_000 { files.append(B.record(Array("FILE\(index).TXT;1".utf8), lba: 2_490, length: 7)) }
+        for index in 0..<100 { iso.directory(UInt32(30 + index * 24), files) }
+        return DataByteSource(iso.data)
+    }
+
+    /// 50 directory × 1,000 file の UDF。本文は ICB の中に置く。
+    private static func largeUDF() -> any ByteSource {
+        var files: [UDFImageBuilder.Item] = []
+        for index in 0..<1_000 { files.append(.file("file\(index).txt", .inline([UInt8(index % 251)]))) }
+        var directories: [UDFImageBuilder.Item] = []
+        for index in 0..<50 { directories.append(.directory("dir\(index)", files)) }
+        return UDFImageBuilder(length: 120_000, items: directories).source
+    }
+
+    /// `count` 個の、`blocks` block ずつ続けて置いた file。
+    private static func largeFiles(_ count: UInt32, blocks: UInt32) -> [UDFImageBuilder.Item] {
+        var items: [UDFImageBuilder.Item] = []
+        for index in 0..<count {
+            let extent = UDFImageBuilder.Extent(block: 1_000 + index * blocks, length: blocks * 2_048)
+            items.append(.file("file\(index)", .extents([extent])))
+        }
+        return items
+    }
+
+    private static func probeImages() -> [ProbeImage] {
+        // 8 GiB の sparable partition。1,024 packet を等間隔に再配置する。
+        var table: [(original: UInt32, mapped: UInt32)] = []
+        for index in 0..<UInt32(1_024) { table.append((original: index * 4_096, mapped: 4_195_328 + index * 32)) }
+        let sparable = UDFImageBuilder(.sparable(packet: 32, table: table), length: 4_194_304, spareSectors: 40_000,
+                                       items: largeFiles(16, blocks: 262_000))
+        // 1,048,576 entry の VAT。64 block ごとに一つ離れた block へ移る。
+        var blocks: [UInt32] = []
+        for block in 0..<UInt32(1_048_576) { blocks.append(block % 64 == 63 ? 1_050_000 + block / 64 : block) }
+        let virtual = UDFImageBuilder(.virtual(blocks), length: 1_100_000, items: largeFiles(4, blocks: 261_000))
+        // 5,300 block の run を 200 個持つ metadata file。
+        var runs: [UDFImageBuilder.Run] = []
+        for index in 0..<UInt32(200) { runs.append((physical: 2 + index * 5_400, blocks: 5_300)) }
+        let metadata = UDFImageBuilder(.metadata(runs: runs, mirror: []), length: 1_100_000, items: largeFiles(4, blocks: 262_000))
+        return [("iso_100k", 100_100, largeISO()), ("udf_50k", 50_050, largeUDF()), ("sparable_8g", 16, sparable.source),
+                ("virtual_2g", 4, virtual.source), ("metadata_2g", 4, metadata.source)]
+    }
+
+    func testScaleProbe() throws {
+        guard ProcessInfo.processInfo.environment["KAITOKIT_ISO_UDF_SCALE_PROBE"] == "1" else {
+            throw XCTSkip("set KAITOKIT_ISO_UDF_SCALE_PROBE=1 to measure ISO and UDF open and reopen")
+        }
+        func milliseconds(_ duration: Duration) -> Double {
+            Double(duration.components.seconds) * 1e3 + Double(duration.components.attoseconds) / 1e15
+        }
+        for image in Self.probeImages() {
+            // open が読む回数と byte 数（header の読み方の probe）。
+            let counting = CallCountingByteSource(image.source)
+            XCTAssertEqual(try ArchiveReader.open(source: counting).entries.count, image.entries, image.name)
+            print("KAITOKIT-PROBE\tiso-udf\t\(image.name)\topen_reads\t\(counting.readCount)\tbytes\t\(counting.readBytes)\tentries\t\(image.entries)")
+            var samples: [String: [Double]] = [:]
+            // 最初の一回は暖機として捨てる。
+            for round in 0..<10 {
+                let start = ContinuousClock.now
+                let reader = try ArchiveReader.open(source: image.source)
+                let opened = ContinuousClock.now
+                let reopened = try reader.reopen()
+                let end = ContinuousClock.now
+                XCTAssertEqual(reopened.entries.count, image.entries, image.name)
+                guard round > 0 else { continue }
+                samples["open", default: []].append(milliseconds(start.duration(to: opened)))
+                samples["reopen", default: []].append(milliseconds(opened.duration(to: end)))
+            }
+            for metric in ["open", "reopen"] {
+                let values = try XCTUnwrap(samples[metric]).sorted()
+                let result = String(format: "%.3f\tmin\t%.3f", values[values.count / 2], values[0])
+                print("KAITOKIT-PROBE\tiso-udf\t\(image.name)\t\(metric)\tms\t\(result)")
+            }
         }
     }
 }

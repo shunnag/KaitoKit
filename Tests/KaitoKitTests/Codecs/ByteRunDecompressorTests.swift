@@ -3,6 +3,8 @@ import Foundation
 import XCTest
 
 /// 連続しない範囲の並びを順に返す decoder。
+///
+/// KAITOKIT_BYTE_RUN_PROBE=1 で、10,000 個の 512 byte の範囲を読む時間を `KAITOKIT-PROBE` 行で出す（無ければ skip）。
 final class ByteRunDecompressorTests: XCTestCase {
     private typealias Run = (offset: UInt64, length: UInt64)
 
@@ -154,5 +156,36 @@ final class ByteRunDecompressorTests: XCTestCase {
         }
         XCTAssertEqual(buffer, [1, 5])
         XCTAssertTrue(ByteRunDecompressor(source: source, runs: []).isFinished)
+    }
+
+    // MARK: - 計測
+
+    func testScaleProbe() throws {
+        guard ProcessInfo.processInfo.environment["KAITOKIT_BYTE_RUN_PROBE"] == "1" else {
+            throw XCTSkip("set KAITOKIT_BYTE_RUN_PROBE=1 to measure reading 10,000 runs")
+        }
+        let fixture = Self.scattered()
+        let source = DataByteSource(fixture.data)
+        for bufferSize in [4_096, 65_536, 1_048_576] {
+            var buffer = [UInt8](repeating: 0, count: bufferSize)
+            var samples: [Double] = []
+            // 一つの標本は 20 回の読み通し。最初の標本は暖機として捨てる。
+            for round in 0..<16 {
+                var total = 0
+                let start = ContinuousClock.now
+                for _ in 0..<20 {
+                    let stream = try EntryStream(decompressor: ByteRunDecompressor(source: source, runs: fixture.runs),
+                                                 length: UInt64(fixture.expected.count), expectedCRC32: nil, entryIndex: 0, limits: ReadLimits())
+                    try buffer.withUnsafeMutableBytes { while stream.remaining > 0 { total += try stream.read(into: $0) } }
+                }
+                let elapsed = start.duration(to: .now).components
+                XCTAssertEqual(total, 20 * fixture.expected.count)
+                let milliseconds = Double(elapsed.seconds) * 1e3 + Double(elapsed.attoseconds) / 1e15
+                if round > 0 { samples.append(milliseconds / 20) }
+            }
+            samples.sort()
+            let result = String(format: "%.4f\tmin\t%.4f", samples[samples.count / 2], samples[0])
+            print("KAITOKIT-PROBE\tbyte-run\tbuffer\t\(bufferSize)\tms_per_pass\t\(result)")
+        }
     }
 }

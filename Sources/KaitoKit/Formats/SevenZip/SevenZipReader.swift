@@ -518,6 +518,7 @@ final class SevenZipReader: FormatReader {
         var folderSummary: (index: Int, isEncrypted: Bool, method: String)?
         var streamIndex = 0
         var specificCache = BoundedFIFOCache<FormatSpecificKey, [String: String]>()
+        var pathSplitter = PathComponentSplitter()
 
         for (index, file) in files.enumerated() {
             try checkCancellation(every: index)
@@ -552,9 +553,7 @@ final class SevenZipReader: FormatReader {
             try Checked.size(size, limit: limits.maxEntrySize)
 
             let (kind, unixMode) = classify(file: file)
-            let components = file.name
-                .utf8.split(separator: 0x2F, omittingEmptySubsequences: true)
-                .map { String(decoding: $0, as: UTF8.self) }
+            let components = pathSplitter.split(file.name)
             guard !components.isEmpty else {
                 throw KaitoError.malformed("7z entry has an empty path")
             }

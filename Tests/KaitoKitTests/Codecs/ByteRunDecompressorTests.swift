@@ -1,5 +1,6 @@
 import Foundation
 @testable import KaitoKit
+import Synchronization
 import XCTest
 
 /// 連続しない範囲の並びを順に返す decoder。
@@ -177,6 +178,62 @@ final class ByteRunDecompressorTests: XCTestCase {
             let decoder = ByteRunDecompressor(source: LyingSource(extra: extra), runs: [(0, 10), (60, 10)])
             XCTAssertEqual(try reading(decoder, bufferSize: 64), expected)
         }
+    }
+
+    func testOneReadFillsTheBufferAcrossSegments() throws {
+        let fixture = Self.scattered()
+        let decoder = ByteRunDecompressor(source: DataByteSource(fixture.data), runs: fixture.runs)
+        var counts: [Int] = []
+        var buffer = [UInt8](repeating: 0, count: 65_536)
+        while !decoder.isFinished { counts.append(try buffer.withUnsafeMutableBytes { try decoder.read(into: $0) }) }
+        // 5,120,000 byte = 78 × 65,536 + 8,192。
+        var expected = [Int](repeating: 65_536, count: 78)
+        expected.append(8_192)
+        XCTAssertEqual(counts, expected)
+    }
+
+    func testAFailureInALaterRunIsRaisedByTheNextRead() throws {
+        let data = Self.ramp(4_000)
+        var prefix = Data(data[100..<800])
+        prefix.append(data[0..<50])
+        prefix.append(data[1_000..<1_234])
+        let failures: [(failure: KaitoError?, error: KaitoError)] = [(nil, .truncated), (.io(5), .io(5))]
+        for (failure, error) in failures {
+            let source = CallCountingByteSource(FaultSource(data: data, failingOffset: 1_234, failure: failure))
+            let decoder = ByteRunDecompressor(source: source, runs: [(100, 700), (0, 50), (1_000, 1_500)])
+            var buffer = [UInt8](repeating: 0, count: 8_192)
+            XCTAssertEqual(try buffer.withUnsafeMutableBytes { try decoder.read(into: $0) }, 984)
+            XCTAssertEqual(Data(buffer[..<984]), prefix)
+            XCTAssertFalse(decoder.isFinished)
+            let calls = source.readCount
+            XCTAssertThrowsError(try buffer.withUnsafeMutableBytes { try decoder.read(into: $0) }) { XCTAssertEqual($0 as? KaitoError, error) }
+            XCTAssertEqual(source.readCount, calls, "the recorded failure must not read the source again")
+        }
+    }
+
+    func testHintsTheFirstRangeOnce() throws {
+        final class HintSource: ByteSourceReadAhead {
+            let length: UInt64 = 64 << 20
+            let hints = Mutex<[Range<UInt64>]>([])
+            func read(into buffer: UnsafeMutableRawBufferPointer, at offset: UInt64) throws -> Int {
+                buffer.initializeMemory(as: UInt8.self, repeating: 1)
+                return buffer.count
+            }
+            func hintReadAhead(offset: UInt64, count: UInt64) { hints.withLock { $0.append(offset..<(offset + count)) } }
+        }
+        let source = HintSource()
+        let megabyte: UInt64 = 1 << 20
+        let segments: [ByteRunDecompressor.Segment] = [
+            .zero(5), .range(ByteRange(offset: megabyte, length: 20 * megabyte)), .range(ByteRange(offset: 40 * megabyte, length: 3 * megabyte)),
+        ]
+        let decoder = ByteRunDecompressor(source: source, segments: segments)
+        let hinted: Range<UInt64> = megabyte..<(17 * megabyte)
+        XCTAssertEqual(source.hints.withLock { $0 }, [hinted])
+        XCTAssertEqual(try reading(decoder, bufferSize: 1 << 20).bytes.count, 5 + Int(23 * megabyte))
+        XCTAssertEqual(source.hints.withLock { $0.count }, 1)
+        // source を越える範囲は読み出しで truncated になるので、通知しない。
+        _ = ByteRunDecompressor(source: source, runs: [(offset: 63 * megabyte, length: 2 * megabyte)])
+        XCTAssertEqual(source.hints.withLock { $0.count }, 1)
     }
 
     func testFinishesWithTheLastByteOfTheLastRun() throws {

@@ -132,6 +132,42 @@ final class ParallelDecodeLeaseTimingTests: XCTestCase {
         XCTAssertEqual(pool.runningJobs, 0)
     }
 
+    /// 放棄と同時に worker が取り出した葉は、始めずに終わる。その葉が入力を手放すまで予算を返さない。
+    func testAbandonKeepsTheBudgetForALeafAWorkerHasJustClaimed() {
+        let budget = ParallelDecodeMemoryBudget(capacity: 64), seen = Mutex<[Int]>([])
+        let blocks = Mutex<[@Sendable () -> Void]>([]), freed = Mutex(0)
+        let claimed = DispatchSemaphore(value: 0), abandoned = DispatchSemaphore(value: 0)
+        let ended = DispatchSemaphore(value: 0)
+        let pool = LeafDecodePool(capacity: 2, executor: { block in blocks.withLock { $0.append(block) } })
+        let leaves = Self.leaves(budget, pool: pool)
+        for id in 0..<2 {
+            let input = Input {
+                if freed.withLock({ $0 += 1; return $0 }) == 1 {
+                    // 放棄がこの葉を捨てている間に、もう一つの葉を worker が取り出す。
+                    let other = blocks.withLock { $0.remove(at: 1 - id) }
+                    DispatchQueue.global().async { other(); ended.signal() }
+                    XCTAssertEqual(claimed.wait(timeout: .now() + 10), .success)
+                } else {
+                    claimed.signal()
+                    XCTAssertEqual(abandoned.wait(timeout: .now() + 10), .success)
+                    seen.withLock { $0.append(budget.availableBytes) }
+                }
+            }
+            leaves.submit(id: id) {
+                XCTFail("an abandoned leaf must not run")
+                return withExtendedLifetime(input) { id }
+            }
+        }
+        leaves.abandon()
+        XCTAssertEqual(budget.availableBytes, 0, "a claimed leaf keeps the budget until its input is freed")
+        abandoned.signal()
+        XCTAssertEqual(ended.wait(timeout: .now() + 10), .success)
+        XCTAssertEqual(seen.withLock { $0 }, [0])
+        XCTAssertEqual(budget.availableBytes, budget.capacity)
+        while let block = blocks.withLock({ $0.popLast() }) { block() }
+        XCTAssertEqual(pool.runningJobs, 0)
+    }
+
     // MARK: - RAR の先行復号
 
     func testPrefetchedOutputReturnsItsBudgetWhileTheWorkerIsParked() throws {

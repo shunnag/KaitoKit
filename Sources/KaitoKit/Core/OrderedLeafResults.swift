@@ -82,16 +82,18 @@ final class OrderedLeafResults<Value: Sendable>: @unchecked Sendable {
         var abandoned = false
         var tickets: [Int: LeafDecodePool.Ticket] = [:]
         var results: [Int: Value] = [:]
-        /// 始めた葉のうち、まだ結果を渡していない数。
-        var active = 0
-        /// decoder が確保した予算。放棄後も実行中の葉は decoder より長く残り得るので、最後の葉が終わるまで返さない。
+        /// 投入した葉のうち、まだ終わっていない数。始まる前の葉も入力を持つので、投入した時から数える。
+        var outstanding = 0
+        /// decoder が確保した予算。放棄後も葉は decoder より長く残り得るので、最後の葉が終わるまで返さない。
         private var reservation: ParallelDecodeMemoryReservation?
 
         init(reservation: ParallelDecodeMemoryReservation) { self.reservation = reservation }
 
+        /// 入力を手放した葉を数え、放棄した後に葉が残っていなければ予算を返す。
         /// lock 内で呼ぶ。返却が取るのは budget の lock だけで、budget は他の lock を取らない。
-        func returnBudgetIfUnused() {
-            if abandoned, active == 0 { reservation = nil }
+        func endLeaves(_ count: Int) {
+            outstanding -= count
+            if abandoned, outstanding == 0 { reservation = nil }
         }
     }
 
@@ -123,29 +125,35 @@ final class OrderedLeafResults<Value: Sendable>: @unchecked Sendable {
     /// 長い葉は、この値を進行の区切りごとに見て自分で止まる。
     var isAbandoned: Bool { state.condition.withLock { state.abandoned } }
 
-    /// 未受領の結果と未開始の葉を捨てる。実行中の葉は待たない。実行中の葉が無ければ、予算もここで返す。
+    /// 未受領の結果と未開始の葉を捨てる。worker が取り出した葉は待たない。そのような葉が無ければ、予算もここで返す。
     func abandon() {
         state.condition.lock()
         state.abandoned = true; state.results.removeAll()
         let unfinished = state.tickets
         state.tickets.removeAll()
         state.condition.broadcast(); state.condition.unlock()
-        // Dispatch に渡ったまま始まっていない葉も入力を持つ。予算より先に手放す。
-        for ticket in unfinished.values { pool.discard(ticket) }
-        pool.cancel(group: group)
-        state.condition.withLock { state.returnBudgetIfUnused() }
+        discard(unfinished.values)
+    }
+
+    /// 未開始の葉の入力を、予算より先に手放す。worker が取り出した葉は、自身が終わる時に数える。
+    private func discard(_ tickets: some Sequence<LeafDecodePool.Ticket>) {
+        var discarded = 0
+        for ticket in tickets where pool.discard(ticket) { discarded += 1 }
+        state.condition.withLock { state.endLeaves(discarded) }
     }
 
     /// `body` は葉か、`take` で待つ consumer の thread で高々一度だけ実行する。
     func submit(id: Int, body: @escaping @Sendable () -> Value) {
         let pending = PendingBody(body)
+        state.condition.withLock { state.outstanding += 1 }
         let ticket = pool.submit(group: group) { [state, diagnostics] in
             var body = pending.take()
-            let starts = state.condition.withLock {
-                if !state.abandoned { state.active += 1 }
-                return !state.abandoned
+            if state.condition.withLock({ state.abandoned }) {
+                // 始めない葉も、入力を手放してから終わりにする。
+                body = nil
+                state.condition.withLock { state.endLeaves(1) }
+                return
             }
-            guard starts else { return }
             diagnostics?.worker(1)
             defer { diagnostics?.worker(-1) }
             var result: Value? = body!()
@@ -155,11 +163,15 @@ final class OrderedLeafResults<Value: Sendable>: @unchecked Sendable {
             if !state.abandoned { state.results[id] = result }
             // 結果の所有者を辞書だけにしてから consumer を起こす。
             result = nil
-            state.active -= 1
-            state.returnBudgetIfUnused()
+            state.endLeaves(1)
             state.condition.broadcast(); state.condition.unlock()
         }
-        state.condition.withLock { if !state.abandoned { state.tickets[id] = ticket } }
+        let isRegistered = state.condition.withLock {
+            if !state.abandoned { state.tickets[id] = ticket }
+            return !state.abandoned
+        }
+        // 先に済んだ放棄は、登録していないこの葉を捨てていない。
+        if !isRegistered { discard(CollectionOfOne(ticket)) }
     }
 
     /// 結果を待って受け取る。放棄済みなら nil。Task の取消しは `CancellationError` で報告する。

@@ -82,6 +82,13 @@ public final class Deflate64Decompressor: Decompressor {
         window.deallocate()
     }
 
+    /// 試験専用。符号長から作る Huffman 表の全 slot と付随する値を返す。表の作り方を変えても同じ表になることを確かめる。
+    static func testingHuffmanTable(lengths: [UInt8], alphabet: String, primaryBits: Int) throws
+        -> (slots: [UInt32], primaryBits: Int, primaryMask: UInt64, maximumLength: Int) {
+        let decoder = try Deflate64HuffmanDecoder(lengths: lengths, alphabet: alphabet, primaryBits: primaryBits)
+        return (decoder.table.map(\.storage), decoder.primaryBits, decoder.primaryMask, decoder.maximumLength)
+    }
+
     /// Indicates whether the final block and its expected output size were validated.
     public var isFinished: Bool {
         finished

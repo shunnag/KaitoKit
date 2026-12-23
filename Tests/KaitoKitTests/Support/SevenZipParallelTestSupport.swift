@@ -109,7 +109,8 @@ enum SevenZipParallelTestSupport {
         return Fixture(packed: packed, payloads: payloads)
     }
 
-    private static func number(_ value: UInt64) -> [UInt8] {
+    /// 7z header の可変長整数。
+    static func number(_ value: UInt64) -> [UInt8] {
         for count in 0..<8 where value < (UInt64(1) << (7 + count * 7)) {
             let prefix = UInt8(truncatingIfNeeded: 0xFF << (8 - count))
             return [prefix | UInt8(value >> (count * 8))]

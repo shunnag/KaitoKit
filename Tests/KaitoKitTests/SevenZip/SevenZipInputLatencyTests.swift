@@ -265,4 +265,85 @@ final class SevenZipInputLatencyTests: XCTestCase {
             }
         }
     }
+
+    /// 途中まで読んだ solid folder の decoder は reader が持ち続ける。読み捨ての出力先まで folder ごとに残すと、
+    /// solid folder の数に比例して memory が増える。
+    func testDiscardingInManySolidFoldersDoesNotRetainABufferPerFolder() throws {
+        func allocatedBytes() -> Int {
+            var statistics = malloc_statistics_t()
+            malloc_zone_statistics(nil, &statistics)
+            return Int(statistics.size_in_use)
+        }
+        // 計測が確保を数えていることを先に確かめる。
+        let unmeasured = allocatedBytes()
+        let block = [UInt8](repeating: 1, count: 4 << 20)
+        XCTAssertGreaterThanOrEqual(withExtendedLifetime(block) { allocatedBytes() } - unmeasured, 4 << 20)
+
+        let entryCount = 4
+        let folders: [[Data]] = (0..<64).map { folder in
+            (0..<entryCount).map { entry in
+                let seed = folder * 31 + entry * 101
+                return Data((0..<300).map { UInt8(truncatingIfNeeded: $0 &* 7 &+ seed) })
+            }
+        }
+        let reader = try SevenZipReader(source: DataByteSource(solidCopyArchive(folders)), options: ReaderOptions(decodeThreads: 1))
+        XCTAssertEqual(reader.entries.map(\.solidGroup), folders.indices.flatMap { Array(repeating: $0, count: entryCount) })
+        /// すべての folder から同じ位置の entry を一つずつ読み、その間に増えた確保量を返す。
+        func growth(reading entry: Int) throws -> Int {
+            let before = allocatedBytes()
+            for (index, payloads) in folders.enumerated() {
+                let stream = try reader.stream(for: reader.entries[index * entryCount + entry], limits: ReadLimits())
+                XCTAssertEqual(try stream.readAll(), payloads[entry], "folder \(index) entry \(entry)")
+            }
+            return allocatedBytes() - before
+        }
+        // 先頭の entry は読み捨てない。ここで folder ごとの decoder ができる。
+        _ = try growth(reading: 0)
+        // 一つ飛ばすと、どの folder でも読み捨てる。256 KiB を folder ごとに持てば 16 MiB 増える。
+        XCTAssertLessThan(try growth(reading: 2), 4 << 20)
+        XCTAssertTrue(reader.hasRetainedDecoderState)
+        // folder の終わりで、読み捨てた範囲を含む CRC を確かめる。
+        _ = try growth(reading: 3)
+        XCTAssertFalse(reader.hasRetainedDecoderState)
+    }
+
+    /// Copy の solid folder を並べた書庫。CRC は folder 全体と entry の両方に付ける。
+    private func solidCopyArchive(_ folders: [[Data]]) -> Data {
+        func numbers(_ values: [Int]) -> [UInt8] { values.flatMap { SevenZipParallelTestSupport.number(UInt64($0)) } }
+        func digests(_ contents: [Data]) -> [UInt8] {
+            contents.reduce(into: [0x0A, 1]) { $0 += SevenZipEditTestBytes.little(CRC32.checksum($1)) }
+        }
+        let entries: [Data] = folders.flatMap { $0 }
+        let outputs: [Data] = folders.map { Data($0.joined()) }
+        let sizes = numbers(outputs.map(\.count))
+        var header: [UInt8] = [0x01, 0x04, 0x06, 0]
+        header += numbers([folders.count])
+        header += [0x09]
+        header += sizes
+        header += [0, 0x07, 0x0B]
+        header += numbers([folders.count])
+        header += [0]
+        for _ in folders { header += [1, 1, 0] } // coder は一つ。1 byte の ID は Copy。
+        header += [0x0C]
+        header += sizes
+        header += digests(outputs)
+        header += [0, 0x08, 0x0D]
+        header += numbers(folders.map(\.count))
+        header += [0x09]
+        for folder in folders { header += numbers(folder.dropLast().map(\.count)) }
+        header += digests(entries)
+        header += [0, 0]
+        var names: [UInt8] = [0]
+        for index in entries.indices {
+            for unit in "e\(index)".utf16 { names += SevenZipEditTestBytes.little(unit) }
+            names += [0, 0]
+        }
+        header += [0x05]
+        header += numbers([entries.count])
+        header += [0x11]
+        header += numbers([names.count])
+        header += names
+        header += [0, 0]
+        return SevenZipEditTestBytes.archive(header: header, packed: outputs.reduce(into: []) { $0 += $1 })
+    }
 }

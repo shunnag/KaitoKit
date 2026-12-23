@@ -399,15 +399,23 @@ final class UDFFileSystem: Sendable {
 
     private static func finalize(_ pending: [Pending], revision: UInt16, options: ReaderOptions,
                                  budget: MetadataBudget) throws -> ([ArchiveEntry], [Record]) {
-        var paths: [Int: [String]] = [:]
+        /// 公開する entry。`item` は `pending` の添字。
+        struct Kept {
+            let item: Int
+            let components: [String]
+            let path: String
+            var skippedDuplicates = 0
+        }
+        var kept: [Kept] = []
+        // pending の添字 → kept の位置。捨てた entry は nil のままで、その子孫（file の named stream を含む）も捨てる。
+        var positions = [Int?](repeating: nil, count: pending.count)
         var seen: [String: Int] = [:]
-        var duplicates: [Int: Int] = [:]
-        var kept: [Int] = []
         let revisionText = String(format: "%X.%02X", revision >> 8, revision & 0xFF)
         for (index, item) in pending.enumerated() {
             try checkCancellation(every: index)
-            if let parent = item.parent, paths[parent] == nil { continue }
-            var components = item.parent.flatMap { paths[$0] } ?? []
+            let parent = item.parent.flatMap { positions[$0] }
+            if item.parent != nil, parent == nil { continue }
+            var components = parent.map { kept[$0].components } ?? []
             if item.name == "..namedfork/rsrc" {
                 components += ["..namedfork", "rsrc"]
             } else {
@@ -420,36 +428,36 @@ final class UDFFileSystem: Sendable {
             }
             guard components.count <= options.limits.maxPathComponentCount else { throw KaitoError.limitExceeded("udf path component count") }
             let path = components.joined(separator: "/")
-            if let prior = seen[path] { duplicates[prior, default: 0] += 1; continue }
-            seen[path] = index
+            if let prior = seen[path] { kept[prior].skippedDuplicates += 1; continue }
+            seen[path] = kept.count
             var cost = UInt64(256 + path.utf8.count * 2)
             for (key, value) in item.specific { cost = try Checked.add(cost, UInt64(key.utf8.count + value.utf8.count)) }
             try budget.charge(cost)
-            paths[index] = components
-            kept.append(index)
+            positions[index] = kept.count
+            kept.append(Kept(item: index, components: components, path: path))
         }
         var entries: [ArchiveEntry] = []
         var records: [Record] = []
-        for (position, index) in kept.enumerated() {
+        entries.reserveCapacity(kept.count)
+        records.reserveCapacity(kept.count)
+        for (position, entry) in kept.enumerated() {
             try checkCancellation(every: position)
-            let item = pending[index]
-            let components = paths[index]!
+            let item = pending[entry.item]
             var specific = item.specific
             specific["fileSystem"] = "udf"
             specific["udfRevision"] = revisionText
             specific["nameSource"] = "udf"
-            if let count = duplicates[index] { specific["skippedDuplicates"] = String(count) }
+            if entry.skippedDuplicates > 0 { specific["skippedDuplicates"] = String(entry.skippedDuplicates) }
             if let link = specific["linkPath"] {
                 guard link.split(separator: "/").count <= options.limits.maxPathComponentCount else {
                     throw KaitoError.limitExceeded("udf link component count")
                 }
                 guard !link.utf8.contains(0) else { throw KaitoError.malformed("udf link") }
             }
-            let path = components.joined(separator: "/")
             let size: UInt64? = item.kind == .directory ? 0 : item.record.length
             entries.append(ArchiveEntry(index: entries.count,
-                rawName: RawName(bytes: Array(path.utf8), declaredEncoding: .utf8, isDirectoryHint: item.kind == .directory),
-                name: path, pathComponents: components, kind: item.kind,
+                rawName: RawName(bytes: Array(entry.path.utf8), declaredEncoding: .utf8, isDirectoryHint: item.kind == .directory),
+                name: entry.path, pathComponents: entry.components, kind: item.kind,
                 uncompressedSize: size, compressedSize: size,
                 modificationDate: item.date, posixPermissions: item.permissions, isEncrypted: false, solidGroup: -1,
                 crc32: nil, methodDescription: "UDF (stored)", formatSpecific: specific))

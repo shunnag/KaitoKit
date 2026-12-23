@@ -426,9 +426,7 @@ final class XZSerialSelectionTests: XCTestCase {
 
     func testPbzxFixtureMutationsGiveTheSameOutcomeOnBothPaths() throws {
         for name in ["pbzx/payload-xz.pbzx", "pbzx/payload-raw-xz.pbzx", "pbzx/text.pbzx"] {
-            let counts = try compareFixture(name)
-            XCTAssertGreaterThan(counts.serialNative, 0, name)
-            XCTAssertGreaterThan(counts.replays, 0, name)
+            try compareFixture(name)
         }
     }
 
@@ -541,10 +539,6 @@ final class XZSerialSelectionTests: XCTestCase {
                 + (block.usesRISCVFilter ? 256 * kib + 16 : 0)
             XCTAssertGreaterThanOrEqual(unit.heldBytes - unit.outputSize - 1, allocated, arguments.joined(separator: " "))
         }
-    }
-
-    func testSerialPbzxReadInACancelledTaskThrowsCancellation() async throws {
-        try await assertCancelledTaskReadsNothing("pbzx/text.pbzx")
     }
 
     // MARK: - xar

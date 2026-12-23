@@ -158,49 +158,6 @@ private enum SevenZipPipelineValue {
     }
 }
 
-// reader 内の folder ごとに保持する。直列判定と失敗も保存し、非 solid entry の
-// factory 再作成・coordinator の再開・後方 seek が同じ走査結果を共用する。
-final class SevenZipLZMA2ResetIndexCache {
-    // success(nil) は並列探索の上限内に第 2 の reset がなかった意味で、点がない意味ではない。
-    var index: Result<[LZMA2ResetPoint]?, Error>?
-    // 観測点は offset < coverage の辞書 reset 点をすべて含み、それ以外を含まない。
-    // cache は reader の隔離ドメイン内だけで使うので lock は不要。並列 unit の static
-    // factory は observer を持たず、prefetch の葉はそれぞれ専用 cache を作る。
-    private(set) var observedPoints: [LZMA2ResetPoint] = []
-    private(set) var observedCoverage: UInt64 = 0
-    private(set) var observationFrozen = false
-
-    enum ObservedLookup: Equatable { case uncovered, covered(LZMA2ResetPoint?) }
-
-    func observe(point: LZMA2ResetPoint?, chunkStart: UInt64, chunkEnd: UInt64, maximumPointCount: Int) {
-        guard !observationFrozen, chunkStart <= observedCoverage else { return }
-        if let point, observedPoints.last.map({ point.uncompressedOffset > $0.uncompressedOffset }) ?? true {
-            guard observedPoints.count < maximumPointCount else {
-                observationFrozen = true
-                return
-            }
-            observedPoints.append(point)
-        }
-        observedCoverage = max(observedCoverage, chunkEnd)
-    }
-
-    func observedRestartPoint(atOrBefore target: UInt64) -> ObservedLookup {
-        guard target < observedCoverage else { return .uncovered }
-        var lower = 0, upper = observedPoints.count
-        while lower < upper {
-            let middle = lower + (upper - lower) / 2
-            if observedPoints[middle].uncompressedOffset <= target { lower = middle + 1 }
-            else { upper = middle }
-        }
-        while lower > 0 {
-            lower -= 1
-            if observedPoints[lower].isRestartable { return .covered(observedPoints[lower]) }
-        }
-        return .covered(nil)
-    }
-    var parallelUnits: Result<[ParallelIndependentDecompressor.Unit]?, Error>?
-}
-
 final class SevenZipFolderDecoderFactory {
     let folder: SevenZipFolder
     let isEncrypted: Bool
@@ -219,7 +176,7 @@ final class SevenZipFolderDecoderFactory {
     private(set) var lastBackwardRestartKind: BackwardRestartKind?
     private let workers: Int
     private let parallelDiagnostics: ParallelIndependentDecompressor.Diagnostics?
-    let resetIndexCache: SevenZipLZMA2ResetIndexCache
+    let resetIndexCache: LZMA2ResetIndexCache
     /// 並列化する graph は packed LZMA2（直前の AES は任意）と、後続の単純 filter 列だけ。
     /// filter は outputValue が入力順の stream を包むので、state を共有せず直列に動く。
     private let parallelLZMA2Coder: SevenZipCoder?
@@ -241,7 +198,7 @@ final class SevenZipFolderDecoderFactory {
         packedStreamVerifier: SevenZipPackedStreamVerifier? = nil,
         workers: Int = 1,
         parallelDiagnostics: ParallelIndependentDecompressor.Diagnostics? = nil,
-        resetIndexCache: SevenZipLZMA2ResetIndexCache = SevenZipLZMA2ResetIndexCache(),
+        resetIndexCache: LZMA2ResetIndexCache = LZMA2ResetIndexCache(),
         avoidsHeaderScans: Bool = false,
         scanClock: @escaping @Sendable () -> UInt64 = { DispatchTime.now().uptimeNanoseconds },
         entryKDFBudget: KDFWorkBudget? = nil

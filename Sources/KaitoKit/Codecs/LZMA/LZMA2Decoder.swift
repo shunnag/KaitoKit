@@ -35,10 +35,10 @@ struct LZMA2ResetPoint: Sendable, Equatable {
 // 直列復号またはヘッダ走査で観測した chunk の位置と大きさを reader 内の cache に伝える。
 // 走査では本文を復号せず、chunk header と入力・出力範囲の構造を確かめる。
 final class LZMA2ResetObserver {
-    let cache: SevenZipLZMA2ResetIndexCache
+    let cache: LZMA2ResetIndexCache
     let base: UInt64
     let maximumPointCount: Int
-    init(cache: SevenZipLZMA2ResetIndexCache, base: UInt64, maximumPointCount: Int) {
+    init(cache: LZMA2ResetIndexCache, base: UInt64, maximumPointCount: Int) {
         self.cache = cache; self.base = base; self.maximumPointCount = maximumPointCount
     }
     func observe(controlOffset: UInt64, position: UInt64, size: UInt64,

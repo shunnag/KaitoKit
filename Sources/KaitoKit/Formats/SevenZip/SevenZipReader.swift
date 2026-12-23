@@ -37,7 +37,7 @@ final class SevenZipReader: FormatReader {
     let entryKDFBudget: KDFWorkBudget
     private let packedStreamVerifier: SevenZipPackedStreamVerifier
     private var coordinators: [Int: SevenZipFolderCoordinator] = [:]
-    private var resetIndexCaches: [Int: SevenZipLZMA2ResetIndexCache] = [:]
+    private var resetIndexCaches: [Int: LZMA2ResetIndexCache] = [:]
     private var password: String?
 
     // 非 solid folder の先行復号。順方向の読み（直前より後ろの entry）を観測してから始め、
@@ -278,7 +278,7 @@ final class SevenZipReader: FormatReader {
                 maximumAESCyclesPower: maximumAESCyclesPower,
                 packedStreamVerifier: packedStreamVerifier,
                 workers: decodeThreads,
-                resetIndexCache: resetIndexCaches[substream.folderIndex] ?? SevenZipLZMA2ResetIndexCache(),
+                resetIndexCache: resetIndexCaches[substream.folderIndex] ?? LZMA2ResetIndexCache(),
                 avoidsHeaderScans: avoidsHeaderScans,
                 entryKDFBudget: entryKDFBudget
             )

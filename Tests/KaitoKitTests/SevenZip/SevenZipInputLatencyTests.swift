@@ -16,7 +16,7 @@ final class SevenZipInputLatencyTests: XCTestCase {
     func testHighSingleWorkerUsesObservedIndexWithoutScanningInBothOrders() throws {
         var fixture = SevenZipParallelTestSupport.raw(); fixture.folderCRC = nil
         for order in [[3, 1, 0, 2], [0, 3, 2, 1]] {
-            let source = RecordingSource(DataByteSource(fixture.packed)), cache = SevenZipLZMA2ResetIndexCache()
+            let source = RecordingSource(DataByteSource(fixture.packed)), cache = LZMA2ResetIndexCache()
             let factory = try fixture.factory(workers: 1, source: source, avoidsHeaderScans: true, resetIndexCache: cache)
             let coordinator = SevenZipFolderCoordinator(factory: factory)
             var previous = -1
@@ -48,7 +48,7 @@ final class SevenZipInputLatencyTests: XCTestCase {
     }
     func testCachedNilUsesLateObservedResetWithoutRescanning() throws {
         let raw = RawSource(chunks: 1250, resetChunks: [0, 1100])
-        let source = RecordingSource(raw), cache = SevenZipLZMA2ResetIndexCache()
+        let source = RecordingSource(raw), cache = LZMA2ResetIndexCache()
         let coder = SevenZipCoder(methodID: [0x21], inputCount: 1, outputCount: 1, properties: [8], firstInput: 0, firstOutput: 0)
         let folder = SevenZipFolder(coders: [coder], bindPairs: [], packedIndices: [0], inputCount: 1,
             outputCount: 1, finalOutputIndex: 0, unpackSizes: [raw.outputSize], digest: SevenZipDigest(value: nil))
@@ -125,7 +125,7 @@ final class SevenZipInputLatencyTests: XCTestCase {
             }
             packed.append(0)
             let fixture = SevenZipParallelTestSupport.Fixture(packed: packed, payloads: payloads, filters: [([arm64 ? 0x0a : 0x04], [])])
-            let source = RecordingSource(DataByteSource(packed)), cache = SevenZipLZMA2ResetIndexCache()
+            let source = RecordingSource(DataByteSource(packed)), cache = LZMA2ResetIndexCache()
             let coordinator = SevenZipFolderCoordinator(factory: try fixture.factory(workers: 16, source: source, avoidsHeaderScans: true, resetIndexCache: cache))
             for index in [2, 1, 0] {
                 let offset = UInt64(sizes.prefix(index).reduce(0, +))
@@ -138,7 +138,7 @@ final class SevenZipInputLatencyTests: XCTestCase {
         var fixture = SevenZipParallelTestSupport.raw(); fixture.folderCRC = nil
         var limits = ReadLimits(); limits.maxMetadataRecordCount = 2
         for high in [false, true] {
-            let source = RecordingSource(DataByteSource(fixture.packed)), cache = SevenZipLZMA2ResetIndexCache()
+            let source = RecordingSource(DataByteSource(fixture.packed)), cache = LZMA2ResetIndexCache()
             let coordinator = SevenZipFolderCoordinator(factory: try fixture.factory(workers: 1, limits: limits,
                 source: source, avoidsHeaderScans: high, resetIndexCache: cache))
             _ = try read(coordinator, offset: UInt64(fixture.output.count - 1), length: 1)

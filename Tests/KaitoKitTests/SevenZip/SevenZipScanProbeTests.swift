@@ -180,7 +180,7 @@ final class SevenZipScanProbeTests: XCTestCase {
 
     func testProbePassesAndParallelDecodeStartsAfterFirstSerialPage() throws {
         let fixture = fixture(), source = RecordingSource(DataByteSource(fixture.packed))
-        let cache = SevenZipLZMA2ResetIndexCache(), clock = Clock { _ in 500_000 }
+        let cache = LZMA2ResetIndexCache(), clock = Clock { _ in 500_000 }
         let diagnostics = ParallelIndependentDecompressor.Diagnostics()
         let factory = try fixture.factory(workers: 4, diagnostics: diagnostics, source: source,
             avoidsHeaderScans: true, resetIndexCache: cache, scanClock: { clock.now() })
@@ -284,7 +284,7 @@ final class SevenZipScanProbeTests: XCTestCase {
             (15, 50_000_000), (3, 15_000_000), (4, 15_000_000)]
         for pattern in patterns {
             let fixture = fixture(units: 2_000), source = RecordingSource(DataByteSource(fixture.packed))
-            let cache = SevenZipLZMA2ResetIndexCache()
+            let cache = LZMA2ResetIndexCache()
             let clock = Clock { header in
                 header >= 90 && (header - 90) % pattern.period == 0 ? pattern.latency : 50_000
             }
@@ -303,7 +303,7 @@ final class SevenZipScanProbeTests: XCTestCase {
 
     func testProbeAbortsAtCalibratedHeaderBudgetAndCachesDecision() throws {
         let fixture = fixture(), source = RecordingSource(DataByteSource(fixture.packed))
-        let cache = SevenZipLZMA2ResetIndexCache(), clock = Clock { _ in 2_000_001 }
+        let cache = LZMA2ResetIndexCache(), clock = Clock { _ in 2_000_001 }
         let factory = try fixture.factory(workers: 4, source: source, avoidsHeaderScans: true,
             resetIndexCache: cache, scanClock: { clock.now() })
         XCTAssertNil(try factory.parallelUnits())
@@ -319,7 +319,7 @@ final class SevenZipScanProbeTests: XCTestCase {
 
     func testProbeDoesNotLetCachedFirstHeadersHideColdHeaders() throws {
         let fixture = fixture(), source = RecordingSource(DataByteSource(fixture.packed))
-        let cache = SevenZipLZMA2ResetIndexCache()
+        let cache = LZMA2ResetIndexCache()
         let clock = Clock { $0 < 6 ? 100_000 : 2_000_000 }
         let factory = try fixture.factory(workers: 4, source: source, avoidsHeaderScans: true,
             resetIndexCache: cache, scanClock: { clock.now() })
@@ -332,7 +332,7 @@ final class SevenZipScanProbeTests: XCTestCase {
 
     func testProbeAbortsOnRollingWindowAfterFastPrefix() throws {
         let fixture = fixture(), source = RecordingSource(DataByteSource(fixture.packed))
-        let cache = SevenZipLZMA2ResetIndexCache(), clock = Clock { $0 < 90 ? 100_000 : 2_000_000 }
+        let cache = LZMA2ResetIndexCache(), clock = Clock { $0 < 90 ? 100_000 : 2_000_000 }
         let factory = try fixture.factory(workers: 4, source: source, avoidsHeaderScans: true,
             resetIndexCache: cache, scanClock: { clock.now() })
         XCTAssertNil(try factory.parallelUnits())
@@ -345,7 +345,7 @@ final class SevenZipScanProbeTests: XCTestCase {
     func testProbeAbortsAfterConsecutiveColdHeadersAndCachesDecision() throws {
         for slowStart in [0, 6] {
             let fixture = fixture(), source = RecordingSource(DataByteSource(fixture.packed))
-            let cache = SevenZipLZMA2ResetIndexCache(), clock = Clock { $0 < slowStart ? 100_000 : 9_000_000 }
+            let cache = LZMA2ResetIndexCache(), clock = Clock { $0 < slowStart ? 100_000 : 9_000_000 }
             let factory = try fixture.factory(workers: 4, source: source, avoidsHeaderScans: true,
                 resetIndexCache: cache, scanClock: { clock.now() })
             // 最長の二つの header は許容しても、三つ目の cold header で止める。
@@ -360,7 +360,7 @@ final class SevenZipScanProbeTests: XCTestCase {
     func testBackwardSeekUsesScanObservationsAfterAbort() throws {
         var fixture = fixture(); fixture.folderCRC = nil
         let source = RecordingSource(DataByteSource(fixture.packed))
-        let cache = SevenZipLZMA2ResetIndexCache(), clock = Clock { _ in 2_000_001 }
+        let cache = LZMA2ResetIndexCache(), clock = Clock { _ in 2_000_001 }
         let factory = try fixture.factory(workers: 4, source: source, avoidsHeaderScans: true,
             resetIndexCache: cache, scanClock: { clock.now() })
         let coordinator = SevenZipFolderCoordinator(factory: factory)

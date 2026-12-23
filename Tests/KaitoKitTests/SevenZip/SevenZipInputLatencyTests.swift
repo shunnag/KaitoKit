@@ -193,6 +193,42 @@ final class SevenZipInputLatencyTests: XCTestCase {
         }
         XCTAssertEqual(scans(source, offset: 33), 1)
     }
+
+    /// BCJ2 の四つの pack stream のどれが壊れていても誤りは同じで、復号より先に見つかる。
+    func testBCJ2PackedCRCMismatchIsTheSameErrorForEveryStream() throws {
+        // main・call・jump・range。E8 と E9 の飛び先を一つずつ相対番地へ戻す。
+        let inputs: [[UInt8]] = [[0xE8, 0xE9], [0, 0, 0, 5], [0, 0, 0, 10], [0, 0xC0, 0, 0, 0]]
+        let expected = Data([0xE8, 0, 0, 0, 0, 0xE9, 0, 0, 0, 0])
+        let packedIndices = [2, 0, 3, 1] // pack stream の並びは coder の入力の並びと一致しなくてよい。
+        let coder = SevenZipCoder(methodID: [3, 3, 1, 0x1B], inputCount: 4, outputCount: 1, properties: [],
+                                  firstInput: 0, firstOutput: 0)
+        let folder = SevenZipFolder(coders: [coder], bindPairs: [], packedIndices: packedIndices, inputCount: 4,
+            outputCount: 1, finalOutputIndex: 0, unpackSizes: [10], digest: SevenZipDigest(value: CRC32.checksum(expected)))
+        let packs = packedIndices.map { inputs[$0] }
+        let bytes = Data(count: 32) + Data(packs.joined()), length = UInt64(bytes.count)
+        for corrupted in 0..<16 {
+            let digests = packs.indices.map {
+                SevenZipDigest(value: CRC32.checksum(packs[$0]) ^ UInt32((corrupted >> $0) & 1))
+            }
+            let packInfo = SevenZipPackInfo(position: 0, sizes: packs.map { UInt64($0.count) }, digests: digests)
+            let ranges = try SevenZipFolderLayout.ranges(
+                for: SevenZipStreamsInfo(packInfo: packInfo, folders: [folder], substreams: []),
+                sourceLength: length, packedDataEnd: length)
+            let source = RecordingSource(DataByteSource(bytes))
+            let factory = try SevenZipFolderDecoderFactory(source: source, folder: folder, packedRanges: ranges[0],
+                limits: ReadLimits(), password: nil, keyCache: SevenZipAESKeyCache(), maximumAESCyclesPower: 24)
+            if corrupted == 0 {
+                XCTAssertEqual(try factory.decodeAll(limit: 10), expected)
+            } else {
+                XCTAssertThrowsError(try factory.decodeAll(limit: 10), "corrupted=\(corrupted)") {
+                    XCTAssertEqual($0 as? KaitoError, .checksumMismatch(entry: -1), "corrupted=\(corrupted)")
+                }
+                // 各 pack stream を一度ずつ検査するところで止まり、復号のためには読まない。
+                XCTAssertLessThanOrEqual(source.reads.count, packs.count, "corrupted=\(corrupted)")
+            }
+        }
+    }
+
     func testSeededRandomReadsAndMutationsMatchSerialReference() throws {
         var seed: UInt64 = 7401
         func next(_ bound: Int) -> Int { seed = seed &* 6364136223846793005 &+ 1; return Int(seed % UInt64(bound)) }

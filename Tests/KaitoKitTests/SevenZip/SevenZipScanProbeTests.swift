@@ -382,4 +382,30 @@ final class SevenZipScanProbeTests: XCTestCase {
         XCTAssertEqual(try factory.parallelUnits()?.count, 200)
         XCTAssertEqual(clock.reads, 0)
     }
+
+    /// filter の前段の LZMA2 は途中から再開できないが、並列単位の index は使う。非 solid の entry を開き直しても、
+    /// chunk header の走査は成否にかかわらず一度だけ。
+    func testFilteredNonSolidFolderScansHeadersOnceAcrossOpens() throws {
+        for resets in [true, false] {
+            let units = SevenZipParallelTestSupport.raw()
+            let packed = resets ? units.packed : SevenZipParallelTestSupport.rawUnit(units.output) + Data([0])
+            var previous: UInt8 = 0
+            let expected = Data(units.output.map { byte in
+                previous &+= byte
+                return previous
+            })
+            let fixture = SevenZipParallelTestSupport.Fixture(
+                packed: packed, payloads: [expected], filters: [([3], [0])]) // Delta:1
+            let source = RecordingSource(DataByteSource(fixture.archive()))
+            let reader = try SevenZipReader(source: source, options: ReaderOptions(decodeThreads: 16))
+            XCTAssertEqual(reader.entries.map(\.methodDescription), ["LZMA2+Delta:1"])
+            XCTAssertEqual(reader.entries.map(\.solidGroup), [-1])
+            source.reset()
+            for _ in 0..<3 {
+                XCTAssertEqual(try reader.stream(for: reader.entries[0], limits: ReadLimits()).readAll(), expected)
+            }
+            // chunk の size 2 byte だけを読むのは header の走査だけ。最初の chunk は署名 header の直後にある。
+            XCTAssertEqual(source.reads.filter { $0.offset == 33 && $0.count == 2 }.count, 1, "resets=\(resets)")
+        }
+    }
 }

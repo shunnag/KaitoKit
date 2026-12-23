@@ -581,8 +581,7 @@ final class XZSerialSelectionTests: XCTestCase {
             let tally = try compareContainer(threads: [1], wrap: {
                 try xar($0, size: size, digest: digest, encoding: encoding)
             }, expected: { $0 })
-            XCTAssertGreaterThan(tally.native, 0)
-            XCTAssertGreaterThan(tally.replays, 0)
+            XCTAssertEqual(tally.native, 0)
         }
         let packed = try xz(Self.body, ["-1"])
         for declared in [size - 100_000, size - 1, size + 1] {

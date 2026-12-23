@@ -248,10 +248,19 @@ final class IndependentEntryPrefetcher: @unchecked Sendable {
                 }
             }
             condition.lock()
+            let publishes = !abandoned && !batch.discarded && outputs.count == batch.members.count
+            if !publishes {
+                // Nobody takes these outputs. The consumer returns the bytes of
+                // a batch it sees finished, so free them before marking it. The
+                // answer cannot change meanwhile: no flag is ever cleared.
+                condition.unlock()
+                outputs = []
+                condition.lock()
+            }
             batch.finished = true
             let discarded = batch.discarded
             if !discarded { runningBatches -= 1 }
-            if !abandoned, !discarded, outputs.count == batch.members.count {
+            if publishes {
                 batch.outputs = outputs
                 batch.remaining = outputs.reduce(0) { $0 + ($1 == nil ? 0 : 1) }
                 // The registry is their only owner before the consumer wakes.
@@ -262,10 +271,7 @@ final class IndependentEntryPrefetcher: @unchecked Sendable {
             }
             condition.broadcast()
             condition.unlock()
-            guard discarded else { return }
-            // Nobody takes these outputs: free them before their bytes return.
-            outputs = []
-            settle(batch)
+            if discarded { settle(batch) }
         }
     }
 

@@ -246,6 +246,72 @@ final class ParallelDecodeLeaseTimingTests: XCTestCase {
         }
     }
 
+    /// 放棄が前の batch を片付けている間に終わる job も、出力を解放し終えるまで予算を返さない。
+    func testJobEndingDuringAbandonFreesItsOutputsBeforeReturningTheirBudget() throws {
+        try XCTSkipIf(LeafDecodePool.shared.capacity < 2, "needs two workers")
+        let members = IndependentEntryPrefetcher.batchMemberLimit
+        try withParkedWorkers(capacity: 1 << 20) { budget, parking in
+            let started = DispatchSemaphore(value: 0), resume = DispatchSemaphore(value: 0)
+            let freeing = DispatchSemaphore(value: 0), abandoned = DispatchSemaphore(value: 0)
+            let seen = Mutex<[Int]>([])
+            let prefetcher = try Self.prefetcher(memberCount: 2 * members + 1) { batch, _ in
+                if batch[0].index > members {
+                    started.signal()
+                    XCTAssertEqual(resume.wait(timeout: .now() + 10), .success)
+                }
+                return batch.map { member in
+                    Self.trackedOutput(member) {
+                        if member.index == 1 {
+                            // consumer が最初の batch の出力を解放している。ここで二つ目の job を終わらせる。
+                            resume.signal()
+                            XCTAssertEqual(freeing.wait(timeout: .now() + 10), .success)
+                        } else if member.index == members + 1 {
+                            freeing.signal()
+                            XCTAssertEqual(abandoned.wait(timeout: .now() + 10), .success)
+                            seen.withLock { $0.append(budget.availableBytes) }
+                        }
+                    }
+                }
+            }
+            prefetcher.schedule(after: 0)
+            XCTAssertEqual(started.wait(timeout: .now() + 10), .success)
+            XCTAssertTrue(parking.waitForParkedWorkers(1))
+            let held = members * (64 + 1) + 128
+            prefetcher.abandon()
+            XCTAssertEqual(prefetcher.heldByteCount, held, "the ending job still holds its outputs")
+            abandoned.signal()
+            XCTAssertTrue(parking.waitForParkedWorkers(2))
+            XCTAssertEqual(seen.withLock { $0 }, [budget.capacity - held])
+            XCTAssertEqual(prefetcher.heldByteCount, 0)
+            XCTAssertEqual(budget.availableBytes, budget.capacity)
+        }
+    }
+
+    /// 個数の合わない出力は公開しない。解放し終えるまで batch を終わりにせず、consumer に予算を返させない。
+    func testUnpublishedOutputsAreFreedBeforeTheirBatchEnds() throws {
+        try XCTSkipIf(LeafDecodePool.shared.capacity < 2, "needs two workers")
+        try withParkedWorkers(capacity: 1 << 20) { budget, parking in
+            let started = DispatchSemaphore(value: 0), taken = DispatchSemaphore(value: 0), seen = Mutex<[Int]>([])
+            let prefetcher = try Self.prefetcher(memberCount: 3) { members, _ in
+                started.signal()
+                return [Self.trackedOutput(members[0]) {
+                    // batch が先に終わっていれば、この間に `take` が予算を返す。
+                    _ = taken.wait(timeout: .now() + 0.2)
+                    seen.withLock { $0.append(budget.availableBytes) }
+                }]
+            }
+            defer { prefetcher.abandon() }
+            prefetcher.schedule(after: 0)
+            XCTAssertEqual(started.wait(timeout: .now() + 10), .success)
+            XCTAssertNil(try prefetcher.take(1))
+            taken.signal()
+            XCTAssertTrue(parking.waitForParkedWorkers(1))
+            XCTAssertEqual(seen.withLock { $0 }, [budget.capacity - (2 * (64 + 1) + 128)])
+            XCTAssertEqual(prefetcher.heldByteCount, 0)
+            XCTAssertEqual(budget.availableBytes, budget.capacity)
+        }
+    }
+
     /// 実行枠を待っている batch は始まらないので、放棄した時点で予算を返す。
     func testAbandonReturnsAnUnstartedBatchAtOnce() throws {
         let pool = LeafDecodePool.shared

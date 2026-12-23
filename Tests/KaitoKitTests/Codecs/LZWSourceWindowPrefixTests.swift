@@ -96,6 +96,18 @@ final class LZWSourceWindowPrefixTests: XCTestCase {
         }
     }
 
+    /// 包んだ source も 64 KiB ずつ読み、読んだ byte を読み直さない。変更前は code の一組ずつ読んでいた。
+    func testWrappedSourcesAreReadInWindowSizedRequests() throws {
+        let payload = mixedPayload()
+        let stream = try LZWStreamWriter.encode(payload, maximumBits: 16, clearAt: [20_000])
+        let counted = CallCountingByteSource(FaultySource(bytes: stream))
+        let wrapped = try BoundedByteSource(source: counted, baseOffset: 0, length: counted.length)
+        XCTAssertTrue(try outcome(LZWDecoder(source: wrapped), chunk: 65_536).output == payload)
+        // 窓に残って前へ移るのは一組（16 byte）より短い。ほかに header で 1 回読む。
+        XCTAssertLessThanOrEqual(counted.readCount, 2 + stream.count / (Self.window - 16))
+        XCTAssertEqual(counted.readBytes, stream.count)
+    }
+
     // MARK: - 比較
 
     private struct Outcome: Equatable {

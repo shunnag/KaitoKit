@@ -94,6 +94,8 @@ final class PbzxDecompressor: Decompressor {
                 let dictionary = layout.streams.flatMap(\.blocks).map(\.dictionarySize).max() ?? 0
                 // native XZ decoder の辞書と入力、filter scratch、layout の上限を予約する。
                 scratch = try Checked.add(Checked.add(dictionary, stored), scratch)
+                // RISC-V の filter buffer（256 KiB + 16 byte）は固定分に収まらない。
+                if layout.hasRISCVFilter { scratch = try Checked.add(scratch, 256 * 1_024 + 16) }
             }
             let chunkLength = cursor - offset
             units.append(try .init(outputSize: unpacked, scratchBytes: scratch) {

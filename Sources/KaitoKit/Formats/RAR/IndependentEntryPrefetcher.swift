@@ -49,7 +49,9 @@ final class IndependentEntryPrefetcher: @unchecked Sendable {
     static let batchMemberLimit = 128
 
     /// Releases the batch's memory reservation once both the registry entry
-    /// and the (possibly never started) job have let go of it.
+    /// and every handed-out output have let go of it. The job reaches it only
+    /// through the batch, never from its closure, so the release does not wait
+    /// for Dispatch to destroy a finished closure.
     private final class Reservation: @unchecked Sendable {
         private weak var owner: IndependentEntryPrefetcher?
         private let bytes: Int
@@ -63,7 +65,7 @@ final class IndependentEntryPrefetcher: @unchecked Sendable {
     }
 
     // Mutable fields are guarded by the owner's condition lock, except
-    // `reservation`, which only the consumer thread writes.
+    // `ticket`, which only the consumer thread writes.
     private final class Batch: @unchecked Sendable {
         let members: [Candidate]
         let group = LeafDecodePool.Group()
@@ -135,12 +137,7 @@ final class IndependentEntryPrefetcher: @unchecked Sendable {
         runningBatches = 0
         condition.broadcast()
         condition.unlock()
-        // Outside the lock: cancelling drops pending closures and clearing the
-        // registry's references lets reservations release their bytes.
-        for batch in dropped {
-            LeafDecodePool.shared.cancel(group: batch.group)
-            batch.reservation = nil
-        }
+        drop(dropped)
     }
 
     /// The decoded, verified output of `index` if a batch produced it, or nil
@@ -242,30 +239,39 @@ final class IndependentEntryPrefetcher: @unchecked Sendable {
 
     // Called under the condition lock; the pool takes only its own lock.
     private func submit(_ batch: Batch) -> LeafDecodePool.Ticket {
-        let reservation = batch.reservation
-        return LeafDecodePool.shared.submit(group: batch.group) { [weak self] in
+        LeafDecodePool.shared.submit(group: batch.group) { [weak self] in
             guard let self else { return }
-            let outputs: [Data?]
-            if isStopped(batch) {
-                outputs = []
-            } else {
+            var outputs: [Data?] = []
+            if !isStopped(batch) {
                 outputs = decodeBatch(batch.members) { [weak self] in
                     self?.isStopped(batch) ?? true
                 }
             }
             condition.lock()
+            let publishes = !abandoned && !batch.discarded && outputs.count == batch.members.count
+            if !publishes {
+                // Nobody takes these outputs. The consumer returns the bytes of
+                // a batch it sees finished, so free them before marking it. The
+                // answer cannot change meanwhile: no flag is ever cleared.
+                condition.unlock()
+                outputs = []
+                condition.lock()
+            }
             batch.finished = true
-            if !batch.discarded { runningBatches -= 1 }
-            if !abandoned, !batch.discarded, outputs.count == batch.members.count {
+            let discarded = batch.discarded
+            if !discarded { runningBatches -= 1 }
+            if publishes {
                 batch.outputs = outputs
                 batch.remaining = outputs.reduce(0) { $0 + ($1 == nil ? 0 : 1) }
+                // The registry is their only owner before the consumer wakes.
+                outputs = []
             } else {
                 batch.outputs = nil
                 batch.remaining = 0
             }
             condition.broadcast()
             condition.unlock()
-            withExtendedLifetime(reservation) {}
+            if discarded { settle(batch) }
         }
     }
 
@@ -294,12 +300,25 @@ final class IndependentEntryPrefetcher: @unchecked Sendable {
         return dropped
     }
 
-    // Called outside the lock: cancellation and reservation release lock again.
+    // Called outside the lock with batches that are discarded or fully taken. A
+    // job still running owns its buffers and settles its batch when it ends.
     private func drop(_ dropped: [Batch]) {
         for batch in dropped {
-            if !batch.finished { LeafDecodePool.shared.cancel(group: batch.group) }
-            batch.reservation = nil
+            let neverRuns = batch.ticket.map { LeafDecodePool.shared.discard($0) } ?? false
+            if neverRuns || condition.withLock({ batch.finished }) { settle(batch) }
         }
+    }
+
+    // Called outside the lock: releasing a reservation locks again. Frees the
+    // outputs nobody will take, then drops the batch's hold on its bytes.
+    private func settle(_ batch: Batch) {
+        var outputs: [Data?]?
+        condition.lock()
+        swap(&outputs, &batch.outputs)
+        let reservation = batch.reservation
+        batch.reservation = nil
+        condition.unlock()
+        withExtendedLifetime(reservation) { outputs = nil }
     }
 
     // Test hooks.

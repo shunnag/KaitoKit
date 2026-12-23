@@ -96,6 +96,8 @@ final class ParallelIndependentDecompressor: Decompressor {
     private var serial: (any Decompressor)?
     private var terminalError: (any Error)?
     private(set) var isFinished = false
+    /// 葉を放棄した後も、直列での再実行と各単位の入力は decoder と共に残る。decoder がある間は予算を返さない。
+    private let reservation: ParallelDecodeMemoryReservation
 
     /// 予約は実行中・待機中・未返却の出力に渡す。追加の一単位分は失敗時の直列再実行用。
     /// 走査や予算で並列化できないときは、呼出元が元の直列 decoder に戻す。
@@ -116,6 +118,7 @@ final class ParallelIndependentDecompressor: Decompressor {
         emitted = firstUnit
         submitted = firstUnit
         workerCount = count; self.workers = Workers(diagnostics, reservation: reservation)
+        self.reservation = reservation
         self.coalescingReads = coalescingReads
         self.streamsFirstUnit = streamsFirstUnit
         spare = HeldBytesReservation(maximum, diagnostics: diagnostics)

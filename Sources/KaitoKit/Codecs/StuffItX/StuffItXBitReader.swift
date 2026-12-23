@@ -46,6 +46,16 @@ final class StuffItXBitReader {
         if bitCount == 0 { return try rawByte() }
         return UInt8(try bits(8))
     }
+    /// 続く octet を 1...count 個まとめて写し、その数を返す。一つも写せないときだけ `byte()` と同じ誤りにするので、
+    /// 呼出側は `byte()` を繰り返した場合と同じ所まで出力できる。count は 1 以上。
+    func copyBytes(to destination: UnsafeMutablePointer<UInt8>, count: Int) throws -> Int {
+        destination[0] = try byte()
+        guard bitCount == 0 else { return 1 }
+        let n = min(count - 1, available - cursor)
+        (destination + 1).update(from: storage + cursor, count: n)
+        cursor += n; fetched += UInt64(n)
+        return n + 1
+    }
     // 最終 octet の未使用 bit だけを捨て、先読み済みの完全な octet は残す。
     func align() {
         let discarded = bitCount % 8

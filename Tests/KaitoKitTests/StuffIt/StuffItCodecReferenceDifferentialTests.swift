@@ -418,6 +418,11 @@ final class StuffItCodecReferenceDifferentialTests: XCTestCase {
         }
     }
 
+    func testInstallerBaseTablesEqualFormula() {
+        XCTAssertEqual(StuffItInstaller.lengthBases, (0..<52).map { Self.installerBase($0, distance: false).base })
+        XCTAssertEqual(StuffItInstaller.distanceBases, (0..<75).map { Self.installerBase($0, distance: true).base })
+    }
+
     func testInstallerDistancesBeyondWindowMatchReference() throws {
         let literals = [Int](repeating: 9, count: 308), distances = [Int](repeating: 7, count: 75)
         for prefix in [1, 300, 262_200] {

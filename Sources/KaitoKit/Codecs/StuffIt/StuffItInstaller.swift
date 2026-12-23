@@ -92,12 +92,21 @@ final class StuffItInstaller: Decompressor {
         }
     }
 
+    // 記号が表す最小値。それより前の記号が受け持つ範囲の大きさを順に足した値で、記号の数は木の大きさで決まる。
+    static let lengthBases = bases(count: 308 - 256, first: 4, threshold: 4)
+    static let distanceBases = bases(count: 75, first: 1, threshold: 3)
+    private static func bases(count: Int, first: Int, threshold: Int) -> [Int] {
+        var result = [first]
+        for symbol in 0..<count - 1 { result.append(result[symbol] + 1 << extraBits(symbol, threshold: threshold)) }
+        return result
+    }
+    @inline(__always) private static func extraBits(_ symbol: Int, threshold: Int) -> Int {
+        symbol < threshold ? 0 : (symbol - threshold) / 4
+    }
+
     private func value(_ symbol: Int, distance: Bool) throws -> Int {
-        let threshold = distance ? 3 : 4
-        var base = distance ? 1 : 4
-        for i in 0..<symbol { base += 1 << (i < threshold ? 0 : (i - threshold) / 4) }
-        let extra = symbol < threshold ? 0 : (symbol - threshold) / 4
-        return try base + input.bits(extra, lsb: true)
+        let base = distance ? Self.distanceBases[symbol] : Self.lengthBases[symbol]
+        return try base + input.bits(Self.extraBits(symbol, threshold: distance ? 3 : 4), lsb: true)
     }
 
     func read(into buffer: UnsafeMutableRawBufferPointer) throws -> Int {

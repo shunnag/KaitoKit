@@ -46,10 +46,7 @@ final class UDFFileSystem: Sendable {
     }
 
     func stream(for entry: ArchiveEntry, limits: ReadLimits) throws -> EntryStream {
-        guard entries.indices.contains(entry.index), entries[entry.index] == entry else {
-            throw KaitoError.notFound("udf entry index \(entry.index)")
-        }
-        let record = records[entry.index]
+        let record = records[try entries.recordIndex(of: entry, label: "udf")]
         if let reason = record.unsupported { throw KaitoError.unsupportedMethod(reason) }
         if record.extents.count == 1, case .range(let section) = record.extents[0] {
             return try EntryStream(source: source, offset: section.offset, length: section.length, limits: limits)

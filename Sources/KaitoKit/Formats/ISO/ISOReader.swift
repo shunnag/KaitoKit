@@ -118,6 +118,20 @@ final class ISOReader: FormatReader {
         nameCodec = finalized.2
     }
 
+    private init(source: any ByteSource, entries: [ArchiveEntry], nameCodec: ArchiveNameEncoding?,
+                 records: [Record], udf: UDFFileSystem?) {
+        self.source = source
+        self.entries = entries
+        self.nameCodec = nameCodec
+        self.records = records
+        self.udf = udf
+    }
+
+    func reopened(options: ReaderOptions) -> sending (any FormatReader)? {
+        // 一覧、extent の表、UDF の木は不変。decoder は stream ごとに作る。
+        ISOReader(source: source, entries: entries, nameCodec: nameCodec, records: records, udf: udf)
+    }
+
     func stream(for entry: ArchiveEntry, limits: ReadLimits) throws -> EntryStream {
         if let udf { return try udf.stream(for: entry, limits: limits) }
         try recordIndex(of: entry, label: "iso")
@@ -133,7 +147,8 @@ final class ISOReader: FormatReader {
             return try EntryStream(source: source, offset: record.sections[0].offset,
                                    length: record.sections[0].length, limits: limits)
         }
-        return try EntryStream(decompressor: ISOSectionDecompressor(source: source, sections: record.sections),
+        // ECMA-119 §6.5: section の実 byte 長だけを順に返し、block padding を混ぜない。
+        return try EntryStream(decompressor: ByteRunDecompressor(source: source, segments: record.sections.map { .range($0) }),
                                length: record.totalLength, expectedCRC32: nil, entryIndex: entry.index, limits: limits)
     }
 
@@ -316,15 +331,23 @@ final class ISOReader: FormatReader {
                                  budget: MetadataBudget) throws -> ([ArchiveEntry], [Record], ArchiveNameEncoding?) {
         let names = ArchiveNameResolver(undeclaredNames: joliet ? [] : pending.map(\.bytes), policy: options.encodingPolicy,
                                         limits: options.limits)
-        var paths: [Int: [String]] = [:]
-        var rawPaths: [Int: [UInt8]] = [:]
-        var kept: [Int] = []
-        var duplicates: [Int: Int] = [:]
+        /// 公開する entry。`item` は `pending` の添字。
+        struct Kept {
+            let item: Int
+            let components: [String]
+            let path: String
+            let raw: [UInt8]
+            let specific: [String: String]
+            var skippedOlderVersions = 0
+        }
+        var kept: [Kept] = []
+        // pending の添字 → kept の位置。捨てた entry は nil のままで、その子孫も捨てる。
+        var positions = [Int?](repeating: nil, count: pending.count)
         var seen: [String: Int] = [:]
-        var specificByIndex: [Int: [String: String]] = [:]
         for (index, item) in pending.enumerated() {
             try checkCancellation(every: index)
-            if let parent = item.parent, paths[parent] == nil { continue }
+            let parent = item.parent.flatMap { positions[$0] }
+            if item.parent != nil, parent == nil { continue }
             var name = joliet ? ISOBytes.joliet(item.bytes) : names.resolve(item.bytes)
             if !item.rrName {
                 if let semicolon = name.lastIndex(of: ";") {
@@ -339,13 +362,13 @@ final class ISOReader: FormatReader {
             guard !name.isEmpty, name != ".", name != "..", !name.utf8.contains(where: { $0 == 0 || $0 == 0x2F }) else {
                 throw KaitoError.malformed("iso name")
             }
-            var components = item.parent.flatMap { paths[$0] } ?? []
+            var components = parent.map { kept[$0].components } ?? []
             components.append(name)
             guard components.count <= options.limits.maxPathComponentCount else { throw KaitoError.limitExceeded("iso path component count") }
             let path = components.joined(separator: "/")
-            if let prior = seen[path] { duplicates[prior, default: 0] += 1; continue }
-            seen[path] = index
-            var raw = item.parent.flatMap { rawPaths[$0] } ?? []
+            if let prior = seen[path] { kept[prior].skippedOlderVersions += 1; continue }
+            seen[path] = kept.count
+            var raw = parent.map { kept[$0].raw } ?? []
             if !raw.isEmpty { raw += joliet ? [0, 47] : [47] }
             raw += item.bytes
             var specific = item.specific
@@ -359,20 +382,21 @@ final class ISOReader: FormatReader {
             for component in components { cost = try Checked.add(cost, UInt64(component.utf8.count)) }
             for (key, value) in specific { cost = try Checked.add(cost, UInt64(key.utf8.count + value.utf8.count)) }
             try budget.charge(cost)
-            paths[index] = components; rawPaths[index] = raw; specificByIndex[index] = specific
-            kept.append(index)
+            positions[index] = kept.count
+            kept.append(Kept(item: index, components: components, path: path, raw: raw, specific: specific))
         }
         var entries: [ArchiveEntry] = []
         var records: [Record] = []
-        for (position, index) in kept.enumerated() {
+        entries.reserveCapacity(kept.count)
+        records.reserveCapacity(kept.count)
+        for (position, entry) in kept.enumerated() {
             try checkCancellation(every: position)
-            let item = pending[index]
-            let components = paths[index]!
-            var specific = specificByIndex[index]!
-            if let count = duplicates[index] { specific["skippedOlderVersions"] = String(count) }
+            let item = pending[entry.item]
+            var specific = entry.specific
+            if entry.skippedOlderVersions > 0 { specific["skippedOlderVersions"] = String(entry.skippedOlderVersions) }
             entries.append(ArchiveEntry(index: entries.count,
-                rawName: RawName(bytes: rawPaths[index]!, declaredEncoding: joliet ? .utf16BigEndian : nil, isDirectoryHint: item.kind == .directory),
-                name: components.joined(separator: "/"), pathComponents: components, kind: item.kind,
+                rawName: RawName(bytes: entry.raw, declaredEncoding: joliet ? .utf16BigEndian : nil, isDirectoryHint: item.kind == .directory),
+                name: entry.path, pathComponents: entry.components, kind: item.kind,
                 uncompressedSize: item.record.totalLength,
                 compressedSize: item.record.zisofs != nil ? item.record.sections.reduce(0) { $0 + $1.length } : item.record.totalLength,
                 modificationDate: item.date, posixPermissions: item.permissions, isEncrypted: false, solidGroup: -1,

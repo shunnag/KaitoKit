@@ -9,7 +9,7 @@ struct UDFPartition {
         /// block 番号順に並び、`mirror` は main が読めないときの代替。
         case metadata(runs: [UDFMetadataRun], mirror: [UDFMetadataRun]?)
         /// UDF §2.2.9 / §2.2.12: packet 単位の再配置表を通した線形写像。`table` は partition 内の packet
-        /// 先頭 block から絶対 sector への写像（有効な entry だけ）。
+        /// 先頭 block から絶対 sector への写像（有効な entry だけ）で、`original` の昇順に並ぶ。
         case sparable(packetLength: UInt32, table: [UDFSparingEntry])
         /// UDF §2.2.8 / §2.2.11: VAT を通した写像。`table[v]` は物理 partition（reference `physical`）内の
         /// block 番号、#FFFFFFFF は未使用。
@@ -264,12 +264,17 @@ final class UDFVolume {
                     }
                     entries.append(UDFSparingEntry(original: original, mapped: mapped))
                 }
-                return .sparable(packetLength: packetLength, table: entries)
+                return .sparable(packetLength: packetLength, table: Self.sortedByOriginal(entries))
             } catch {
                 if firstError == nil { firstError = error }
             }
         }
         throw firstError ?? KaitoError.malformed("udf sparing table")
+    }
+
+    /// 同じ packet を指す entry が並んでいれば表の先頭に近い方を使うので、同じ `original` の間では記録順を保つ。
+    private static func sortedByOriginal(_ entries: [UDFSparingEntry]) -> [UDFSparingEntry] {
+        entries.enumerated().sorted { ($0.element.original, $0.offset) < ($1.element.original, $1.offset) }.map(\.element)
     }
 
     /// UDF §2.2.11（2.x の header 形式、file type 248）と UDF 1.50 §2.2.10（末尾に regid、file type 0）の
@@ -412,33 +417,60 @@ final class UDFVolume {
 
     /// partition 内の block 番号を絶対 sector 番号に写す。
     func physicalSector(partition reference: Int, block: UInt32) throws -> UInt64 {
+        try blockRun(partition: reference, block: block, limit: 1).sector
+    }
+
+    /// `block` を絶対 sector に写し、そこから block と sector が一つずつ揃って進む数（1 以上）を返す。写像の区間（metadata の
+    /// run、再配置された packet、次の再配置までの線形部分）の終わりで切るので、隣の区間が物理的に続くこともある。
+    /// `limit` は VAT の値を調べる数の上限で、他の写像は区間の残りをそのまま返す。
+    private func blockRun(partition reference: Int, block: UInt32, limit: UInt64) throws -> (sector: UInt64, blocks: UInt64) {
         guard partitions.indices.contains(reference) else { throw KaitoError.malformed("udf partition reference \(reference)") }
         let partition = partitions[reference]
         switch partition.kind {
         case .physical:
             guard block < partition.length else { throw KaitoError.malformed("udf block \(block) outside partition \(reference)") }
-            return UInt64(partition.start) + UInt64(block)
+            return (UInt64(partition.start) + UInt64(block), UInt64(partition.length - block))
         case .metadata(let runs, let mirror):
-            if let run = runs.first(where: { block >= $0.metadataBlock && block - $0.metadataBlock < $0.blocks }) {
-                return UInt64(partition.start) + UInt64(run.physicalBlock) + UInt64(block - run.metadataBlock)
+            func contains(_ run: UDFMetadataRun) -> Bool { block >= run.metadataBlock && block - run.metadataBlock < run.blocks }
+            guard let run = runs.first(where: contains) ?? mirror?.first(where: contains) else {
+                throw KaitoError.malformed("udf metadata block \(block) outside the metadata file")
             }
-            if let mirror, let run = mirror.first(where: { block >= $0.metadataBlock && block - $0.metadataBlock < $0.blocks }) {
-                return UInt64(partition.start) + UInt64(run.physicalBlock) + UInt64(block - run.metadataBlock)
-            }
-            throw KaitoError.malformed("udf metadata block \(block) outside the metadata file")
+            let offset = block - run.metadataBlock
+            return (UInt64(partition.start) + UInt64(run.physicalBlock) + UInt64(offset), UInt64(run.blocks - offset))
         case .sparable(let packetLength, let table):
             guard block < partition.length else { throw KaitoError.malformed("udf block \(block) outside partition \(reference)") }
-            let packet = block - block % packetLength
-            if let entry = table.first(where: { $0.original == packet }) {
-                return UInt64(entry.mapped) + UInt64(block - packet)
+            let offset = block % packetLength
+            // `packet` 以降で最初に再配置された packet。
+            let next = Self.firstEntry(in: table, from: block - offset)
+            if let next, next.original == block - offset {
+                return (UInt64(next.mapped) + UInt64(offset), UInt64(min(packetLength - offset, partition.length - block)))
             }
-            return UInt64(partition.start) + UInt64(block)
+            // 表の `original` は partition の中にある（`sparableKind`）。
+            return (UInt64(partition.start) + UInt64(block), UInt64((next?.original ?? partition.length) - block))
         case .virtual(let table, let physical):
             guard Int(block) < table.count else { throw KaitoError.malformed("udf virtual block \(block) outside the VAT") }
             let mapped = table[Int(block)]
             guard mapped != 0xFFFF_FFFF else { throw KaitoError.malformed("udf virtual block \(block) is unused") }
-            return try physicalSector(partition: physical, block: mapped)
+            let first = try blockRun(partition: physical, block: mapped, limit: limit)
+            let entries = table[Int(block)...].prefix(Int(min(limit, first.blocks)))
+            var expected = mapped
+            for entry in entries {
+                guard entry == expected else { break }
+                expected += 1
+            }
+            return (first.sector, UInt64(expected - mapped))
         }
+    }
+
+    /// `original` の昇順に並ぶ表で、`original` が `packet` 以上の最初の entry。
+    private static func firstEntry(in table: [UDFSparingEntry], from packet: UInt32) -> UDFSparingEntry? {
+        var low = 0
+        var high = table.count
+        while low < high {
+            let middle = (low + high) / 2
+            if table[middle].original < packet { low = middle + 1 } else { high = middle }
+        }
+        return low < table.count ? table[low] : nil
     }
 
     /// partition 内の連続 block 範囲を、物理的に連続する byte 範囲の列に分ける（metadata 空間は run 境界で切る）。
@@ -460,16 +492,17 @@ final class UDFVolume {
             var current = block
             var remaining = length
             while remaining > 0 {
-                let sector = try physicalSector(partition: reference, block: current)
-                // 同じ run の残り block 数まで一括にする。
-                var contiguous: UInt64 = 1
-                while contiguous < (remaining + blockSize64 - 1) / blockSize64,
-                      let next = try? physicalSector(partition: reference, block: current + UInt32(truncatingIfNeeded: contiguous)),
-                      next == sector + contiguous {
-                    contiguous += 1
+                let wanted = (remaining + blockSize64 - 1) / blockSize64
+                let run = try blockRun(partition: reference, block: current, limit: wanted)
+                // 隣の区間が物理的に続く間は一つの範囲にまとめる。写像の無い block は並びを終えるだけで、次の周回で throw する。
+                var contiguous = min(wanted, run.blocks)
+                while contiguous < wanted,
+                      let next = try? blockRun(partition: reference, block: current + UInt32(contiguous), limit: wanted - contiguous),
+                      next.sector == run.sector + contiguous {
+                    contiguous = min(wanted, contiguous + next.blocks)
                 }
                 let bytes = min(remaining, contiguous * blockSize64)
-                sections.append(ByteRange(offset: try Checked.mul(sector, blockSize64), length: bytes))
+                sections.append(ByteRange(offset: try Checked.mul(run.sector, blockSize64), length: bytes))
                 remaining -= bytes
                 current = try UInt32(Checked.add(UInt64(current), contiguous))
             }

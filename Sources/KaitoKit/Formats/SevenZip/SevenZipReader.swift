@@ -517,7 +517,7 @@ final class SevenZipReader: FormatReader {
         entries.reserveCapacity(files.count)
         records.reserveCapacity(files.count)
         var streamIndex = 0
-        var specificCache = FormatSpecificCache()
+        var specificCache = BoundedFIFOCache<FormatSpecificKey, [String: String]>()
         // substream は folder の順に並ぶので、直前の folder の値を持てば folder ごとに一度だけ求まる。
         var folderSummary: (index: Int, isEncrypted: Bool, method: String)?
 
@@ -647,48 +647,28 @@ final class SevenZipReader: FormatReader {
         let symlink: Bool
     }
 
-    /// Bounded per-parse FIFO, matching ZIP's COW dictionary sharing.
-    private struct FormatSpecificCache {
-        private var slots: [(key: FormatSpecificKey, value: [String: String])] = []
-        private var nextReplacement = 0
-        init() { slots.reserveCapacity(8) }
-        func value(for key: FormatSpecificKey) -> [String: String]? {
-            slots.first(where: { $0.key == key })?.value
-        }
-        mutating func insert(_ value: [String: String], for key: FormatSpecificKey) {
-            if slots.count < 8 { slots.append((key, value)) }
-            else {
-                slots[nextReplacement] = (key, value)
-                nextReplacement = (nextReplacement + 1) % 8
-            }
-        }
-    }
-
     /// `ArchiveEntry.formatSpecific` に載せる 7z 固有の値。
     private static func formatSpecific(
         for file: SevenZipFileMetadata,
         kind: EntryKind,
         isEncrypted: Bool,
-        cache: inout FormatSpecificCache
+        cache: inout BoundedFIFOCache<FormatSpecificKey, [String: String]>
     ) -> [String: String] {
         let key = FormatSpecificKey(encrypted: isEncrypted, anti: file.isAnti,
                                     emptyFile: file.isEmptyFile, hasStream: file.hasStream,
                                     attributes: file.windowsAttributes, symlink: kind == .symlink)
-        var specific: [String: String]
-        if let cached = cache.value(for: key) {
-            specific = cached
-        } else {
-            specific = [
+        var specific = cache.value(for: key) {
+            var shared = [
                 "encryption": isEncrypted ? "7zAES-256" : "none",
                 "anti": file.isAnti ? "true" : "false",
                 "emptyFile": file.isEmptyFile ? "true" : "false",
                 "emptyStream": file.hasStream ? "false" : "true"
             ]
             if let attributes = file.windowsAttributes {
-                specific["windowsAttributes"] = hexadecimalAttributes(attributes)
+                shared["windowsAttributes"] = HexEncoding.lowercase(attributes, minimumWidth: 8, prefixed: true)
             }
-            if kind == .symlink { specific["linkTargetStoredAsData"] = "true" }
-            cache.insert(specific, for: key)
+            if kind == .symlink { shared["linkTargetStoredAsData"] = "true" }
+            return shared
         }
         if let startPosition = file.startPosition {
             specific["startPosition"] = String(startPosition)
@@ -700,17 +680,5 @@ final class SevenZipReader: FormatReader {
             specific["accessTime"] = String(accessTime.timeIntervalSince1970)
         }
         return specific
-    }
-
-    /// `String(format: "0x%08x", value)` と同じ表記（小文字、8 桁）。entry 数万件の open で
-    /// Foundation の format 解析を繰り返さない。
-    private static func hexadecimalAttributes(_ value: UInt32) -> String {
-        let digits: [UInt8] = Array("0123456789abcdef".utf8)
-        var bytes: [UInt8] = [0x30, 0x78]
-        bytes.reserveCapacity(10)
-        for shift in stride(from: 28, through: 0, by: -4) {
-            bytes.append(digits[Int((value >> UInt32(shift)) & 0xF)])
-        }
-        return String(decoding: bytes, as: UTF8.self)
     }
 }

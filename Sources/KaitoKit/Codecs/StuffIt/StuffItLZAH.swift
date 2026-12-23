@@ -14,7 +14,9 @@ final class StuffItLZAH: Decompressor {
     private let nodes: UnsafeMutablePointer<Node>
     private let order: UnsafeMutablePointer<Int>
     private let history: UnsafeMutablePointer<UInt8>
-    private let distance: StuffItPrefixTree
+    // 固定表のみを一度構築する。外部入力は try! に渡らない。
+    static let positionCode = StuffItPrefixTree.Shared(try! .canonical(lzhufPositionCodeLengths))
+    private let distance: StuffItPrefixTree.Decoder
     private var position = 0
     private var remaining: UInt64
     private var pending = 0
@@ -25,7 +27,7 @@ final class StuffItLZAH: Decompressor {
         try Checked.size(UInt64(627 * (MemoryLayout<Node>.stride + MemoryLayout<Int>.stride) + 4096)
                          + StuffItPrefixTree.budget(canonicalSymbols: 64), limit: limits.maxDictionarySize)
         self.input = input; remaining = size
-        distance = try .canonical(lzhufPositionCodeLengths)
+        distance = Self.positionCode.decoder
         nodes = .allocate(capacity: 627); nodes.initialize(repeating: Node(), count: 627)
         order = .allocate(capacity: 627)
         for i in 0..<627 {

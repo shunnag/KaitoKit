@@ -3,6 +3,7 @@
 import Darwin
 import Foundation
 @testable import KaitoKit
+import Synchronization
 import XCTest
 
 final class StuffItCodecReferenceDifferentialTests: XCTestCase {
@@ -825,5 +826,82 @@ final class StuffItCodecReferenceDifferentialTests: XCTestCase {
         for (codec, name, stream) in Self.longStreams() where codec != .deflate {
             try write("stuffit-\(codec)-\(name).sit", [(codec == .lzw ? 2 : 14, stream)])
         }
+    }
+}
+
+// MARK: - 共有する定数の木
+
+extension StuffItCodecReferenceDifferentialTests {
+    private struct TreeOutcome: Equatable {
+        var symbols: [Int] = []
+        var error: String?
+        var isAtEnd = false
+    }
+    private func decodeAll(_ tree: StuffItPrefixTree.Decoder, _ bytes: Data, lsb: Bool, limit: Int = .max) throws -> TreeOutcome {
+        let input = try StuffItPackedInput(source: DataByteSource(bytes), offset: 0, size: UInt64(bytes.count))
+        var outcome = TreeOutcome()
+        do { while outcome.symbols.count < limit { outcome.symbols.append(try tree.decode(input, lsb: lsb)) } }
+        catch { outcome.error = String(reflecting: error) }
+        outcome.isAtEnd = input.isAtEnd
+        return outcome
+    }
+    /// 全記号の符号語と乱数の入力を両方の木で読み、記号・誤り・消費した位置が同じことを確かめる。
+    private func assertSame(_ fresh: StuffItPrefixTree, _ shared: StuffItPrefixTree.Shared, words: Data, symbols: [Int],
+                            lsb: Bool, _ name: String) throws {
+        try withExtendedLifetime(fresh) {
+            for tree in [fresh.decoder, shared.decoder] {
+                XCTAssertEqual(try decodeAll(tree, words, lsb: lsb, limit: symbols.count).symbols, symbols, name)
+            }
+            var random = ZipDeterministicRandom(state: 0x5452_4545)
+            for _ in 0..<64 {
+                let bytes = Data((0..<1_024).map { _ in UInt8(random.next(256)) })
+                XCTAssertEqual(try decodeAll(shared.decoder, bytes, lsb: lsb), try decodeAll(fresh.decoder, bytes, lsb: lsb), name)
+            }
+        }
+    }
+
+    func testSharedPresetTreesEqualFreshTrees() throws {
+        for selector in 1...5 {
+            let shared = StuffItMethod13.presetTrees(selector)
+            for (name, lengths, tree) in [("first", StuffItTables.first[selector - 1], shared.first),
+                                          ("second", StuffItTables.second[selector - 1], shared.second),
+                                          ("distance", StuffItTables.distance[selector - 1], shared.distance)] {
+                var writer = BitWriter(), symbols: [Int] = [], code = 0
+                for length in 1...32 {
+                    code <<= 1
+                    for symbol in lengths.indices where lengths[symbol] == length {
+                        writer.code(code, length); symbols.append(symbol); code += 1
+                    }
+                }
+                XCTAssertEqual(symbols.count, lengths.count)
+                try assertSame(.canonical(lengths), tree, words: writer.data, symbols: symbols, lsb: true, "preset \(selector) \(name)")
+            }
+        }
+    }
+
+    func testSharedPositionCodeAndCodebookEqualFreshTrees() throws {
+        // 位置の符号長は記号の順に増えるので、符号語は 0 から順に並ぶ。
+        var words: [(Int, Int)] = [], code = 0, previous = 0
+        for length in lzhufPositionCodeLengths { code <<= length - previous; words.append((code, length)); code += 1; previous = length }
+        try assertSame(.canonical(lzhufPositionCodeLengths), StuffItLZAH.positionCode,
+                       words: StuffItSlice2CodecTests.pack(words, lsb: false), symbols: Array(0..<64), lsb: false, "position")
+        try assertSame(StuffItMethod6.codebook(), StuffItMethod6.sharedCodebook, words: Data(), symbols: [], lsb: false, "codebook")
+        var random = ZipDeterministicRandom(state: 0x434f_4445)
+        let bytes = Data((0..<262_144).map { _ in UInt8(random.next(256)) })
+        XCTAssertEqual(Set(try decodeAll(StuffItMethod6.sharedCodebook.decoder, bytes, lsb: false).symbols).count, 257)
+    }
+
+    func testSharedTreesDecodeConcurrently() throws {
+        let vectors = Self.smallEntryVectors()
+        let expected = try vectors.map { try StuffItTestSupport.decode($0.stream.bytes, method: $0.method, size: $0.stream.size) }
+        let inputs = vectors.map { (method: $0.method, bytes: $0.stream.bytes, size: $0.stream.size) }
+        let mismatches = Mutex(0)
+        DispatchQueue.concurrentPerform(iterations: 512) { index in
+            let (method, bytes, size) = inputs[index % inputs.count]
+            if (try? StuffItTestSupport.decode(bytes, method: method, size: size)) != expected[index % inputs.count] {
+                mismatches.withLock { $0 += 1 }
+            }
+        }
+        XCTAssertEqual(mismatches.withLock { $0 }, 0)
     }
 }

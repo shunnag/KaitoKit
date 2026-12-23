@@ -121,6 +121,23 @@ final class StuffItPrefixTree {
         }
     }
     var decoder: Decoder { Decoder(table: UnsafePointer(table), children: UnsafePointer(children), symbols: UnsafePointer(symbols)) }
+
+    /// 書庫の内容によらない木の、書き換えられない写し。一度だけ組んで process の間保持し、復号中は Decoder で読む
+    /// だけなので、thread 間で共有できる。使った節点だけを写すので、見積りどおりに確保する元の木より小さい。
+    final class Shared: @unchecked Sendable {
+        private let table: UnsafeMutablePointer<UInt32>
+        private let children: UnsafeMutablePointer<Int32>
+        private let symbols: UnsafeMutablePointer<Int32>
+
+        init(_ tree: StuffItPrefixTree) {
+            let slots = 2 << StuffItPrefixTree.width
+            table = .allocate(capacity: slots); table.initialize(from: tree.table, count: slots)
+            children = .allocate(capacity: tree.count * 2); children.initialize(from: tree.children, count: tree.count * 2)
+            symbols = .allocate(capacity: tree.count); symbols.initialize(from: tree.symbols, count: tree.count)
+        }
+        deinit { table.deallocate(); children.deallocate(); symbols.deallocate() }
+        var decoder: Decoder { Decoder(table: UnsafePointer(table), children: UnsafePointer(children), symbols: UnsafePointer(symbols)) }
+    }
     @inline(__always) func decode(_ input: StuffItPackedInput, lsb: Bool) throws -> Int {
         try decoder.decode(input, lsb: lsb)
     }

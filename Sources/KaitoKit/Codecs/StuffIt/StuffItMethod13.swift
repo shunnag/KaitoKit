@@ -8,9 +8,11 @@ import Foundation
 final class StuffItMethod13: Decompressor {
     private static let metaCapacity = 37 * 12 + 1
     private let input: StuffItPackedInput
-    private let first: StuffItPrefixTree
-    private let second: StuffItPrefixTree
-    private let distance: StuffItPrefixTree
+    private let first: StuffItPrefixTree.Decoder
+    private let second: StuffItPrefixTree.Decoder
+    private let distance: StuffItPrefixTree.Decoder
+    // entry の入力から組んだ木。上の三つが指す領域の所有者で、preset では空。
+    private let ownedTrees: [StuffItPrefixTree]
     private let history: UnsafeMutablePointer<UInt8>
     private var position = 0
     private var remaining: UInt64
@@ -18,6 +20,34 @@ final class StuffItMethod13: Decompressor {
     private var pending = 0
     private var copyDistance = 0
     var isFinished: Bool { remaining == 0 }
+
+    struct PresetTrees: Sendable {
+        let first: StuffItPrefixTree.Shared
+        let second: StuffItPrefixTree.Shared
+        let distance: StuffItPrefixTree.Shared
+        fileprivate init(_ index: Int) {
+            // 固定表のみを一度構築する。外部入力は try! に渡らない。
+            first = StuffItPrefixTree.Shared(try! .canonical(StuffItTables.first[index]))
+            second = StuffItPrefixTree.Shared(try! .canonical(StuffItTables.second[index]))
+            distance = StuffItPrefixTree.Shared(try! .canonical(StuffItTables.distance[index]))
+        }
+    }
+    // 書庫が使った preset の木だけを組むよう、別々に遅延初期化する。
+    private static let preset1 = PresetTrees(0)
+    private static let preset2 = PresetTrees(1)
+    private static let preset3 = PresetTrees(2)
+    private static let preset4 = PresetTrees(3)
+    private static let preset5 = PresetTrees(4)
+    /// `selector` は検査済みの 1...5。
+    static func presetTrees(_ selector: Int) -> PresetTrees {
+        switch selector {
+        case 1: preset1
+        case 2: preset2
+        case 3: preset3
+        case 4: preset4
+        default: preset5
+        }
+    }
 
     init(input: StuffItPackedInput, size: UInt64, limits: ReadLimits) throws {
         // 木の未使用枝も含め、構築時の最大領域を先に予算へ計上する。
@@ -27,18 +57,20 @@ final class StuffItMethod13: Decompressor {
         let h = Int(try input.byte()), preset = h >> 4
         guard preset <= 5 else { throw KaitoError.malformed("StuffIt method 13 table selector") }
         if preset > 0 {
-            first = try .canonical(StuffItTables.first[preset - 1])
-            second = try .canonical(StuffItTables.second[preset - 1])
-            distance = try .canonical(StuffItTables.distance[preset - 1])
+            let trees = Self.presetTrees(preset)
+            first = trees.first.decoder; second = trees.second.decoder; distance = trees.distance.decoder
+            ownedTrees = []
         } else {
             let meta = StuffItPrefixTree(capacity: Self.metaCapacity)
             for symbol in 0..<37 {
                 try meta.insert(symbol: symbol, code: UInt64(StuffItTables.metaCodes[symbol]),
                                 length: StuffItTables.metaLengths[symbol], lowBitFirst: true)
             }
-            first = try .canonical(Self.lengths(321, input: input, meta: meta))
-            second = h & 8 != 0 ? first : try .canonical(Self.lengths(321, input: input, meta: meta))
-            distance = try .canonical(Self.lengths((h & 7) + 10, input: input, meta: meta))
+            let first = try StuffItPrefixTree.canonical(Self.lengths(321, input: input, meta: meta))
+            let second = h & 8 != 0 ? first : try .canonical(Self.lengths(321, input: input, meta: meta))
+            let distance = try StuffItPrefixTree.canonical(Self.lengths((h & 7) + 10, input: input, meta: meta))
+            self.first = first.decoder; self.second = second.decoder; self.distance = distance.decoder
+            ownedTrees = [first, second, distance]
         }
         history = .allocate(capacity: 65_536); history.initialize(repeating: 0, count: 65_536)
     }
@@ -69,7 +101,7 @@ final class StuffItMethod13: Decompressor {
         let count = Int(min(UInt64(buffer.count), remaining))
         guard count > 0, let base = buffer.baseAddress else { return 0 }
         let destination = base.assumingMemoryBound(to: UInt8.self)
-        let first = self.first.decoder, second = self.second.decoder, distance = self.distance.decoder
+        let first = self.first, second = self.second, distance = self.distance
         var written = 0
         defer {
             appendLZHistory(window: history, windowMask: 65_535, windowPosition: &position,

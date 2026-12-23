@@ -9,7 +9,9 @@ final class StuffItMethod6: Decompressor {
     private let end: UInt64
     private var position: UInt64
     private let translation: UnsafeMutablePointer<UInt8>
-    private let tree: StuffItPrefixTree
+    // 固定の符号割当だけを一度構築する。外部入力は try! に渡らない。
+    static let sharedCodebook = StuffItPrefixTree.Shared(try! codebook())
+    private let tree: StuffItPrefixTree.Decoder
     private var input: StuffItPackedInput?
     private var huffman = false
     private var intermediate: UInt64 = 0
@@ -24,7 +26,7 @@ final class StuffItMethod6: Decompressor {
         end = try Checked.add(offset, stored)
         guard end <= source.length else { throw KaitoError.truncated }
         self.source = source; position = offset; remaining = size
-        tree = try Self.codebook()
+        tree = Self.sharedCodebook.decoder
         translation = .allocate(capacity: 256); translation.initialize(repeating: 0, count: 256)
     }
     deinit { translation.deallocate() }

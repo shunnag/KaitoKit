@@ -78,6 +78,18 @@ final class SnappyFrameWindowTests: XCTestCase {
         }
     }
 
+    /// 窓一つ分を一回で読み、読んだ byte を読み直さない。変更前は chunk ごとに 2 回読んでいた。
+    func testInputIsReadInWindowSizedRequests() throws {
+        var stream = StreamBuilder().identifier()
+        for index in 0..<64 { stream = stream.stored(noise(count: 65_536, seed: UInt64(index + 20))) }
+        let source = CallCountingByteSource(FaultySource(bytes: stream.bytes))
+        let decoder = try SnappyFrameDecompressor(source: source, limits: ReadLimits())
+        XCTAssertTrue(try drain(decoder, bufferSize: 65_536) == Data(stream.payload))
+        // 窓に残って前へ移るのは、またがった chunk 一つ分（65,544 byte）より短い。ほかに署名の検査で 1 回読む。
+        XCTAssertLessThanOrEqual(source.readCount, 2 + stream.bytes.count / (Self.window - 65_544))
+        XCTAssertEqual(source.readBytes, stream.bytes.count + StreamBuilder.identifierCount)
+    }
+
     // MARK: - 切断と source の失敗
 
     /// 小さな stream をどの byte で切っても、変更前と同じ出力の後に同じ誤りになる。

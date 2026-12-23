@@ -50,7 +50,7 @@ final class StuffItMethod6: Decompressor {
         guard end - position >= 4 else { throw KaitoError.truncated }
         let header = try readByteRange(source: source, offset: position, count: 4)
         // Int64 へ広げてから絶対値を取るため、Int32.min もオーバーフローしない。
-        let signed = Int64(Int32(bitPattern: UInt32(StuffItHeader.be32(header, 0))))
+        let signed = Int64(Int32(bitPattern: BigEndian.uint32(header, at: 0)))
         let extent = UInt64(signed < 0 ? -signed : signed)
         guard extent >= (signed < 0 ? 4 : 10), extent <= end - position else {
             throw KaitoError.malformed("StuffIt method 6 block extent")

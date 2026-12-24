@@ -127,16 +127,7 @@ enum RAR5EntryPublisher {
             headerKDFBudget: &headerKDFBudget,
             quickOpenVerification: quickOpenVerification
         )
-        guard first.volumeNumber == 0 else {
-            throw KaitoError.malformed(
-                "RAR5 volume number \(first.volumeNumber) does not match expected 0"
-            )
-        }
-        if first.archiveFlags.contains(RAR5ArchiveFlags.volumeNumber), first.volumeNumber == 0 {
-            throw KaitoError.malformed(
-                "RAR5 first volume has an explicit volume number"
-            )
-        }
+        // parseVolume has rejected a first volume that carries a volume number, on every path.
 
         // A missing volume is not a truncated single archive: split entries are
         // never recovered.

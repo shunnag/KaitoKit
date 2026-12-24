@@ -111,7 +111,7 @@ final class CabReader: FormatReader {
             let parts = try ArchivePath.components(of: name, limit: limits.maxPathComponentCount, label: "cab path component count")
             try budget.charge(Checked.mul(UInt64(parts.count), UInt64(MemoryLayout<String>.stride)))
             try budget.charge(Checked.mul(UInt64(name.utf8.count), 2))
-            var specific = ["folder": String(file.folderIndex), "attributes": String(format: "%04x", file.attributes),
+            var specific = ["folder": String(file.folderIndex), "attributes": HexEncoding.lowercase(file.attributes, minimumWidth: 4),
                 "setID": String(header.setID), "cabinetIndex": String(header.cabinetIndex)]
             if let continued = file.continued { specific["continued"] = continued }
             // 継続 sentinel は先頭/末尾 folder に対応するが、単独 cabinet では抽出しない。

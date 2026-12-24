@@ -53,6 +53,8 @@ final class RAR20Decoder: Decompressor {
         var lastDistance = 0
         var lastLength = 0
         var previousLengths = [UInt8](repeating: 0, count: RAR20Decoder.maximumTableLength)
+        var levelLengths = [UInt8](repeating: 0, count: RAR20Decoder.levelSymbolCount)
+        let levelTable = RAR20HuffmanTable()
         let mainTable = RAR20HuffmanTable()
         let distanceTable = RAR20HuffmanTable()
         let lengthTable = RAR20HuffmanTable()
@@ -234,14 +236,13 @@ final class RAR20Decoder: Decompressor {
         }
         state.mode = isAudio ? .audio(channels: channels) : .lz
         if !keepPrevious {
-            state.previousLengths = [UInt8](repeating: 0, count: Self.maximumTableLength)
+            state.previousLengths.withUnsafeMutableBufferPointer { $0.update(repeating: 0) }
         }
-        var levelLengths = [UInt8](repeating: 0, count: Self.levelSymbolCount)
-        for index in levelLengths.indices {
-            levelLengths[index] = UInt8(try bits.readRequired(4))
+        for index in 0..<Self.levelSymbolCount {
+            state.levelLengths[index] = UInt8(try bits.readRequired(4))
         }
-        let levelTable = RAR20HuffmanTable()
-        try levelTable.build(levelLengths)
+        let levelTable = state.levelTable
+        try levelTable.build(state.levelLengths)
         var index = 0
         while index < tableSize {
             let symbol = try levelTable.decode(&bits)

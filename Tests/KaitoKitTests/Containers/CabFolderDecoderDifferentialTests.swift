@@ -253,17 +253,22 @@ final class CabFolderDecoderDifferentialTests: XCTestCase {
 
     /// MSZIP の短い block の列。block をまたぐ match は、履歴を戻せなければ展開できない。
     private static func shortMSZIPCabinet() throws -> Cabinet {
+        try mszipCabinet(sizes: [100, 5_000, 1, 32_768, 20_000, 20_000, 32_768, 9_000]) { total in
+            [(0, 100), (90, 5_100), (5_100, 1), (30_000, 40_000), (total - 9_000, 9_000), (0, total)]
+        }
+    }
+
+    private static func mszipCabinet(sizes: [Int], files: (Int) -> [(Int, Int)]) throws -> Cabinet {
         let phrase = Data("the quick brown fox jumps over the lazy dog. ".utf8)
         var plain = Data()
         while plain.count < 120_000 { plain += phrase + Data(String(plain.count).utf8) }
         var blocks: [Cabinet.Block] = [], offset = 0
-        for size in [100, 5_000, 1, 32_768, 20_000, 20_000, 32_768, 9_000] {
+        for size in sizes {
             let dictionary = plain[max(0, offset - 32_768)..<offset]
             blocks.append(Cabinet.Block(payload: try mszip(plain[offset..<(offset + size)], dictionary: dictionary), size: size))
             offset += size
         }
-        let files = [(0, 100), (90, 5_100), (5_100, 1), (30_000, 40_000), (offset - 9_000, 9_000), (0, offset)]
-        return Cabinet(folders: [Cabinet.Folder(type: 1, blocks: blocks)], files: files.enumerated().map { index, file in
+        return Cabinet(folders: [Cabinet.Folder(type: 1, blocks: blocks)], files: files(offset).enumerated().map { index, file in
             Cabinet.File(name: "mszip\(index)", folder: 0, offset: file.0, size: file.1)
         })
     }
@@ -451,13 +456,15 @@ final class CabFolderDecoderDifferentialTests: XCTestCase {
     private static func probeCabinets() throws -> [(name: String, data: Data, bytes: Int)] {
         var cabinets = Dictionary(uniqueKeysWithValues: try cabinets().map { ($0.name, $0.cabinet) })
         cabinets["lzx-slots-w21"] = try Cabinet(parsing: TestFixtures.base64("cab-lzx/slots-w21.cab"))
+        // 7-Zip は、重なる file や、途中に 32 KiB より短い MSZIP の block がある cabinet を受け付けない。
+        cabinets["mszip-text"] = try mszipCabinet(sizes: [32_768, 32_768, 32_768, 9_000]) { [(0, $0)] }
         var random = ZipDeterministicRandom(state: 0x5052_4F42)
         let blocks = (0..<128).map { _ in
             Cabinet.Block(payload: Data((0..<32_768).map { _ in UInt8(random.next(256)) }), size: 32_768)
         }
         cabinets["stored"] = Cabinet(folders: [Cabinet.Folder(type: 0, blocks: blocks)],
                                      files: [Cabinet.File(name: "stored", folder: 0, offset: 0, size: 128 * 32_768)])
-        return try [("stored", 32), ("multiblock", 200), ("built-mszip", 200), ("quantum", 500), ("lzx-verbatim-w15", 200),
+        return try [("stored", 32), ("multiblock", 200), ("mszip-text", 200), ("quantum", 500), ("lzx-verbatim-w15", 200),
                     ("lzx-slots-w21", 16)].map { name, count in
             var cabinet = try XCTUnwrap(cabinets[name])
             let folder = cabinet.folders[0], files = cabinet.files

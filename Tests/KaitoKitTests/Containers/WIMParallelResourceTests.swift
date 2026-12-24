@@ -83,6 +83,11 @@ final class WIMParallelResourceTests: XCTestCase {
         return Data((0..<count).map { _ in UInt8(random.next(256)) })
     }
 
+    /// 四つに三つが 0 の乱数。
+    private static func sparseNoise(_ count: Int) -> Data {
+        Data(noise(count).enumerated().map { $0.offset % 4 == 0 ? $0.element : 0 })
+    }
+
     /// `full` を順に繰り返して `count - 1` 個並べ、短い `last` で終える。
     private static func cycle(_ full: [Chunk], count: Int, last: Chunk) -> [Chunk] {
         (0..<(count - 1)).map { full[$0 % full.count] } + [last]
@@ -102,11 +107,13 @@ final class WIMParallelResourceTests: XCTestCase {
         return Resource("lzx", .lzx, chunkSize: 32_768, cycle(full, count: count, last: try XCTUnwrap(last)))
     }
 
-    private static func xpress(count: Int) throws -> Resource {
+    /// `expanding` は、格納した大きさが chunk size を越える chunk を混ぜる。KaitoKit は展開するが、7-Zip は受け付けない。
+    private static func xpress(count: Int, expanding: Bool = false) throws -> Resource {
         var full = try ["text.txt", "e8.bin", "mixed.bin"].map { try fixtureChunks($0, in: "xpress.wim")[0] }
         let stored = noise(32_768)
         full.append((packed: stored, plain: stored))
-        full.append((packed: WIMImageBuilder.xpressLiterals(stored), plain: stored))
+        let literals = expanding ? stored : sparseNoise(32_768)
+        full.append((packed: WIMImageBuilder.xpressLiterals(literals), plain: literals))
         return Resource("xpress", .xpress, chunkSize: 32_768,
                         cycle(full, count: count, last: try fixtureChunks("text.txt", in: "xpress.wim")[1]))
     }
@@ -126,7 +133,7 @@ final class WIMParallelResourceTests: XCTestCase {
     }
 
     private static func resources() throws -> [Resource] {
-        [try lzx(count: 24), try xpress(count: 24), try xpress4K(count: 150), try xpress64K(count: 18)]
+        [try lzx(count: 24), try xpress(count: 24, expanding: true), try xpress4K(count: 150), try xpress64K(count: 18)]
     }
 
     // MARK: - 比較
@@ -501,14 +508,25 @@ struct WIMImageBuilder {
         directories.append((name: name, files: files.map { File(name: $0.name, resource: $0.resource) }))
     }
 
-    /// 256 個の byte 値に 8 bit の符号を割り当てた XPRESS の chunk。長さ 8 の正準符号は値そのものになる。
+    /// literal だけの XPRESS の chunk。0 に 1 bit、他の値と終端（symbol 256）に 9 bit の正準符号を割り当てる。0 の多い中身は縮む。
+    /// [MS-XCA] の形のとおり、終端の symbol と余分な 1 word で終える。
     static func xpressLiterals(_ plain: Data) -> Data {
-        var packed = Data(repeating: 0x88, count: 128) + Data(count: 128)
-        let bytes = [UInt8](plain) + (plain.count % 2 == 0 ? [] : [0])
-        var words = bytes
-        for index in stride(from: 0, to: bytes.count, by: 2) { words.swapAt(index, index + 1) }
-        packed.append(contentsOf: words)
-        return packed
+        var packed: [UInt8] = [0x91] + [UInt8](repeating: 0x99, count: 127) + [0x09] + [UInt8](repeating: 0, count: 127)
+        var bits: UInt32 = 0, count = 0
+        func put(_ code: UInt32, _ length: Int) {
+            bits = bits << length | code
+            count += length
+            guard count >= 16 else { return }
+            count -= 16
+            packed.appendLittleEndian(UInt16(truncatingIfNeeded: bits >> count))
+        }
+        for byte in plain {
+            if byte == 0 { put(0, 1) } else { put(255 + UInt32(byte), 9) }
+        }
+        put(511, 9)
+        if count > 0 { put(0, 16 - count) }
+        packed += [0, 0]
+        return Data(packed)
     }
 
     private static func header(packed: Int, flags: UInt8, offset: Int, original: Int) -> [UInt8] {
@@ -519,7 +537,8 @@ struct WIMImageBuilder {
         return bytes
     }
 
-    private static func entrySize(_ name: String) -> Int { (102 + name.utf16.count * 2 + 7) / 8 * 8 }
+    /// 空でない名前は UTF-16 の NUL で終わる。名前の長さの欄には数えない。
+    private static func entrySize(_ name: String) -> Int { (102 + name.utf16.count * 2 + (name.isEmpty ? 0 : 2) + 7) / 8 * 8 }
 
     private func directoryEntry(_ name: String, subdirectory: Int?, resource: Int?) -> [UInt8] {
         var bytes: [UInt8] = []
@@ -541,8 +560,10 @@ struct WIMImageBuilder {
         var bytes: [UInt8] = []
         bytes.appendLittleEndian(UInt32(8))
         bytes.appendLittleEndian(UInt32(0))
-        let listing = 8 + Self.entrySize("")
+        // root だけの一覧も、長さ 0 の entry で終わる。
+        let listing = 8 + Self.entrySize("") + 8
         bytes += directoryEntry("", subdirectory: listing, resource: nil)
+        bytes += [UInt8](repeating: 0, count: 8)
         var next = listing + 8 + directories.reduce(0) { $0 + Self.entrySize($1.name) } + files.reduce(0) { $0 + Self.entrySize($1.name) }
         for directory in directories {
             bytes += directoryEntry(directory.name, subdirectory: next, resource: nil)

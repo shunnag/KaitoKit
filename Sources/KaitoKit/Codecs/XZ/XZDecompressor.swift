@@ -30,7 +30,6 @@ final class XZDecompressor: Decompressor {
 
     /// 入力の補充単位と、一回の read で返す出力の上限。`XZNativeDecompressor.holdback` はこの値に合わせる。
     static let chunkSize = 256 * 1_024
-    private static let signature: [UInt8] = [0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00]
 
     private var input: ChunkedSourceInput
     private var stream = compression_stream(
@@ -286,12 +285,9 @@ final class XZDecompressor: Decompressor {
         }
         guard cursor < input.endOffset else { return nil }
         let remaining = try Checked.sub(input.endOffset, cursor)
-        guard remaining >= UInt64(Self.signature.count),
-              try readByteRange(
-                source: input.source,
-                offset: cursor,
-                count: Self.signature.count
-              ) == Self.signature else {
+        let signature = XZStreamLayout.signature
+        guard remaining >= UInt64(signature.count),
+              try readByteRange(source: input.source, offset: cursor, count: signature.count) == signature else {
             throw KaitoError.malformed("XZ stream has trailing bytes")
         }
         return cursor

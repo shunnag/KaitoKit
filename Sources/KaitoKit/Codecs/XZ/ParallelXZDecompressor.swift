@@ -61,7 +61,7 @@ final class ParallelXZDecompressor: Decompressor {
                 Result {
                     let reservation = queued.take()
                     if native, let output = try decodeNatively(job, source: source, stream: stream, limits: limits) {
-                        if last { try validateIndex(source: source, range: stream.indexRange) }
+                        if last { try verifyIndex(of: stream, source: source) }
                         return Decoded(bytes: output, reservation: reservation)
                     }
                     let synthetic = try XZSyntheticStream.make(source: source, stream: stream, blocks: stream.blocks[job.blocks])
@@ -83,7 +83,7 @@ final class ParallelXZDecompressor: Decompressor {
                         }
                     }
                     // 合成した Index では元の CRC を検査できない。最後の job の成功条件に含める。
-                    if last { try validateIndex(source: source, range: stream.indexRange) }
+                    if last { try verifyIndex(of: stream, source: source) }
                     output.removeLast()
                     return Decoded(bytes: output, reservation: reservation)
                 }
@@ -94,19 +94,10 @@ final class ParallelXZDecompressor: Decompressor {
             guard let result = try leaves.take(id) else { throw CancellationError() }
             return try result.get()
         }
-        private func validateIndex(source: any ByteSource, range: Range<UInt64>) throws {
-            let end = try Checked.sub(range.upperBound, 4)
-            var offset = range.lowerBound, crc = CRC32()
-            while offset < end {
-                if isAbandoned { throw CancellationError() }
-                let count = try Checked.toInt(min(UInt64(ParallelXZDecompressor.outputChunkSize), end - offset))
-                crc.update(try readByteRange(source: source, offset: offset, count: count))
-                offset = try Checked.add(offset, UInt64(count))
-            }
-            let bytes = try readByteRange(source: source, offset: end, count: 4)
-            guard crc.value == LittleEndian.uint32(bytes, at: 0) else {
-                throw KaitoError.malformed("invalid XZ stream")
-            }
+        /// 直列の Compression と同じ message で失敗させる。
+        private func verifyIndex(of stream: XZStreamLayout.Stream, source: any ByteSource) throws {
+            try XZNativeDecompressor.verifyIndex(source: source, range: stream.indexRange, mismatch: "invalid XZ stream",
+                                                 isAbandoned: { isAbandoned })
         }
     }
 
@@ -245,10 +236,7 @@ final class ParallelXZDecompressor: Decompressor {
         guard let recorder, recorder.isRecording, let stream else { return }
         for block in stream.blocks[job.blocks] {
             try Task.checkCancellation()
-            let range = block.compressedRange
-            let bytes = try readByteRange(source: source, offset: range.lowerBound,
-                                          count: Checked.toInt(Checked.sub(range.upperBound, range.lowerBound)))
-            bytes.withUnsafeBytes { recorder.consumeXZ($0, at: range.lowerBound) }
+            try XZNativeDecompressor.record(block, source: source, recorder: recorder)
         }
     }
     private static func plan(_ blocks: [XZStreamLayout.Block], target: UInt64) throws -> [Job] {

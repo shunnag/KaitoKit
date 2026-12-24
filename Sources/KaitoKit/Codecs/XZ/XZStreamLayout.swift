@@ -1,5 +1,8 @@
 /// 辞書上限と枠構造を検証済みの XZ stream と block の配置。
 struct XZStreamLayout: Sendable {
+    /// stream header の先頭 6 byte。
+    static let signature: [UInt8] = [0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00]
+
     let streams: [Stream]
 
     var hasRISCVFilter: Bool {

@@ -17,7 +17,7 @@ enum XZResourceValidator {
         repeat {
             let streamStart = reader.offset
             let header = try reader.readBytes(12)
-            guard header.prefix(6) == Data([0xfd, 0x37, 0x7a, 0x58, 0x5a, 0]),
+            guard header.starts(with: XZStreamLayout.signature),
                   header[6] == 0, header[7] & 0xf0 == 0,
                   CRC32.checksum(Data(header[6..<8])) == littleEndian(header, at: 8) else {
                 throw KaitoError.malformed("invalid XZ stream header")

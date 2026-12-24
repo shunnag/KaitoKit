@@ -550,13 +550,13 @@ enum RAR4VolumeParser {
     ) -> [String: String] {
         let flags = fields.flags
         var specific: [String: String] = [
-            "attributes": String(format: "0x%08x", fields.attributes),
+            "attributes": HexEncoding.lowercase(fields.attributes, minimumWidth: 8, prefixed: true),
             "dictionarySize": String(fields.dictionarySize),
-            "flags": String(format: "0x%04x", flags),
+            "flags": HexEncoding.lowercase(flags, minimumWidth: 4, prefixed: true),
             "headerOffset": String(fields.headerOffset),
             "hostOS": hostDescription(fields.hostOS),
             "mainSolid": mainHeader.isSolid ? "true" : "false",
-            "method": String(format: "0x%02x", fields.method),
+            "method": HexEncoding.lowercase(fields.method, minimumWidth: 2, prefixed: true),
             "newVolumeNumbering": mainHeader.flags & RAR4MainFlag.newNumbering != 0
                 ? "true" : "false",
             "splitAfter": flags & RAR4FileFlag.splitAfter != 0 ? "true" : "false",

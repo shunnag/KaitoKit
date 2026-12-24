@@ -51,18 +51,23 @@ final class XarXMLParser {
                 declarationAllowed = false
                 return .text(text)
             }
-            if consume("<!DOCTYPE") { throw KaitoError.malformed("xar toc doctype") }
-            if consume("<!--") {
-                let content = try until("-->")
-                guard !content.windowsContain([45, 45]), content.last != 45 else { throw malformed() }
-                declarationAllowed = false
-                continue
+            // "<" の次の byte で構文が決まる。未知の "<!" と末尾の "<" は、下の要素名の検査が誤りにする。
+            let kind = position + 1 < bytes.count ? bytes[position + 1] : 0
+            if kind == 33 { // !
+                if consume("<!DOCTYPE") { throw KaitoError.malformed("xar toc doctype") }
+                if consume("<!--") {
+                    let content = try until("-->")
+                    guard !content.windowsContain([45, 45]), content.last != 45 else { throw malformed() }
+                    declarationAllowed = false
+                    continue
+                }
+                if consume("<![CDATA[") {
+                    guard !stack.isEmpty else { throw malformed() }
+                    return .text(String(decoding: try until("]]>") , as: UTF8.self))
+                }
             }
-            if consume("<![CDATA[") {
-                guard !stack.isEmpty else { throw malformed() }
-                return .text(String(decoding: try until("]]>") , as: UTF8.self))
-            }
-            if consume("<?") {
+            if kind == 63 { // ?
+                position += 2
                 let target = try name()
                 if target.lowercased() == "xml" {
                     guard target == "xml", declarationAllowed else { throw malformed() }
@@ -78,14 +83,15 @@ final class XarXMLParser {
                 continue
             }
             declarationAllowed = false
-            if consume("</") {
+            if kind == 47 { // /
+                position += 2
                 let name = try name()
                 whitespace()
                 guard consume(">"), stack.last == name else { throw malformed() }
                 stack.removeLast()
                 return .end(name)
             }
-            guard consume("<") else { throw malformed() }
+            position += 1
             let tag = try name()
             guard stack.count < 256 else { throw KaitoError.limitExceeded("xar toc depth") }
             if stack.isEmpty {

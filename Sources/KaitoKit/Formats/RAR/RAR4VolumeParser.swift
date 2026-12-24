@@ -15,6 +15,31 @@ import Foundation
 /// `RAR4EntryRecord` fragments; joining them across volumes is
 /// `RAR4EntryPublisher`'s job.
 enum RAR4VolumeParser {
+    /// Everything that decides a header's published fields except its position.
+    /// Most entries of an archive repeat a few combinations.
+    private struct FormatSpecificKey: Equatable {
+        let flags: UInt16
+        let attributes: UInt32
+        let dictionarySize: UInt64
+        let hostOS: UInt8
+        let unpackVersion: UInt8
+        let method: UInt8
+        let isSymlink: Bool
+        let mainFlags: UInt16
+
+        init(_ fields: RAR4FileHeaderFields, mainHeader: RAR4MainHeader) {
+            flags = fields.flags
+            attributes = fields.attributes
+            dictionarySize = fields.dictionarySize
+            hostOS = fields.hostOS
+            unpackVersion = fields.unpackVersion
+            method = fields.method
+            isSymlink = fields.kind == .symlink
+            mainFlags = mainHeader.flags
+        }
+    }
+    private typealias FormatSpecificCache = BoundedFIFOCache<FormatSpecificKey, [String: String]>
+
     static func parseVolume(
         source: any ByteSource,
         limits: ReadLimits,
@@ -51,6 +76,7 @@ enum RAR4VolumeParser {
         var encryptedHeaderWasValidated = false
         var blockCount = 0
         var timestamps = DOSTimestampDecoder()
+        var specificCache = FormatSpecificCache()
 
         while offset < source.length {
             try checkCancellation(every: blockCount)
@@ -162,7 +188,8 @@ enum RAR4VolumeParser {
                     dataOffset: headerEnd,
                     mainHeader: mainHeader,
                     limits: limits,
-                    timestamps: &timestamps
+                    timestamps: &timestamps,
+                    specificCache: &specificCache
                 )
                 dataSize = parsed.record.packedSize
                 guard pendingEntries.count < limits.maxEntryCount else {
@@ -377,7 +404,8 @@ enum RAR4VolumeParser {
         dataOffset: UInt64,
         mainHeader: RAR4MainHeader,
         limits: ReadLimits,
-        timestamps: inout DOSTimestampDecoder
+        timestamps: inout DOSTimestampDecoder,
+        specificCache: inout FormatSpecificCache
     ) throws -> (entry: RAR4PendingEntry, record: RAR4EntryRecord) {
         guard header.count >= 32 else {
             throw KaitoError.malformed("short RAR4 file header")
@@ -499,16 +527,24 @@ enum RAR4VolumeParser {
                 fileCRC: fileCRC
             ),
             source: source,
-            mainHeader: mainHeader
+            mainHeader: mainHeader,
+            specificCache: &specificCache
         )
     }
 
     private static func makePendingAndRecord(
         _ fields: RAR4FileHeaderFields,
         source: any ByteSource,
-        mainHeader: RAR4MainHeader
+        mainHeader: RAR4MainHeader,
+        specificCache: inout FormatSpecificCache
     ) -> (entry: RAR4PendingEntry, record: RAR4EntryRecord) {
         let flags = fields.flags
+        var specific = specificCache.value(for: FormatSpecificKey(fields, mainHeader: mainHeader)) {
+            formatSpecific(of: fields, mainHeader: mainHeader)
+        }
+        // A cached value has the position of the header it was made for. The
+        // metadata cost is counted from the complete dictionary.
+        specific["headerOffset"] = String(fields.headerOffset)
         let pending = RAR4PendingEntry(
             rawName: fields.rawName,
             fallbackName: fields.decodedName.fallback,
@@ -522,7 +558,7 @@ enum RAR4VolumeParser {
             isEncrypted: flags & RAR4FileFlag.encrypted != 0,
             crc32: fields.fileCRC,
             methodDescription: methodDescription(fields.method),
-            formatSpecific: formatSpecific(of: fields, mainHeader: mainHeader)
+            formatSpecific: specific
         )
         let record = RAR4EntryRecord(
             headerOffset: fields.headerOffset,

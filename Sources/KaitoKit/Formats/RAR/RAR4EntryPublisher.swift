@@ -353,6 +353,8 @@ enum RAR4EntryPublisher {
                 throw KaitoError.limitExceeded("RAR4 path component count")
             }
 
+            var formatSpecific = pending.formatSpecific
+            formatSpecific["nameSource"] = unresolved ? "legacy" : "unicode"
             entries.append(ArchiveEntry(
                 index: index,
                 rawName: RawName(
@@ -371,10 +373,7 @@ enum RAR4EntryPublisher {
                 solidGroup: solidGroups[index],
                 crc32: pending.crc32,
                 methodDescription: pending.methodDescription,
-                formatSpecific: pending.formatSpecific.merging(
-                    ["nameSource": unresolved ? "legacy" : "unicode"],
-                    uniquingKeysWith: { current, _ in current }
-                )
+                formatSpecific: formatSpecific
             ))
         }
         return RAR4ParsedArchive(

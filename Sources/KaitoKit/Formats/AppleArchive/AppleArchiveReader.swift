@@ -371,7 +371,7 @@ final class AppleArchiveReader: FormatReader {
                     }
                 case let .hash(key, hashFunction, bytes):
                     if key == Self.keySH2, hashFunction == .sha256, bytes.count == 32 {
-                        expectedSHA256 = bytes.map { String(format: "%02x", $0) }.joined()
+                        expectedSHA256 = HexEncoding.lowercase(bytes)
                     } else if key == Self.keyCKS, hashFunction == .crc32, bytes.count == 4 {
                         // AADefs.h: POSIX 1003.2-1992 の 32 bit CRC。little-endian で格納される。
                         expectedCksum = LittleEndian.uint32(Array(bytes), at: 0)

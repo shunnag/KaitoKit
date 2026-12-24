@@ -247,6 +247,8 @@ enum NameEncodingScorer {
         default: return []
         }
     }
+    // vowels・acuteVowels・専用字の集合の最大値。これより上の scalar では集合を引かずに済む。
+    private static let lastListedLetter = vowels.union(acuteVowels).union(southSlavicLetters).union(eastSlavicLetters).max()!
     static let basicTraits: [Traits] = makeBasicTraits()
     static func traits(_ value: UInt32) -> Traits {
         value <= 0xFFFF ? basicTraits[Int(value)] : makeTraits(value)
@@ -288,7 +290,8 @@ enum NameEncodingScorer {
         let category = ScalarCategory(p.generalCategory)
         let bad = category == .control || category == .privateUse || category == .unassigned || category == .surrogate
         let letter = category == .uppercaseLetter || category == .lowercaseLetter || category == .titlecaseLetter || category == .otherLetter || category == .modifierLetter
-        var vowel = vowels.contains(value)
+        let listed = value <= lastListedLetter
+        var vowel = listed && vowels.contains(value)
         if !vowel, script(value) == .latin || script(value) == .greek {
             if let base = String(scalar).decomposedStringWithCanonicalMapping.unicodeScalars.first {
                 vowel = vowels.contains(base.value)
@@ -298,13 +301,15 @@ enum NameEncodingScorer {
         let mark = category == .nonspacingMark || category == .spacingMark || category == .enclosingMark
         return Traits(scalar: value, category: category, mainMask: mainMask, auxiliaryMask: auxiliaryMask, script: script(value), letter: letter, number: number, mark: mark,
                       upper: p.isUppercase, lower: p.isLowercase, vowel: vowel, bad: bad,
-                      acute: acuteVowels.contains(value),
+                      acute: listed && acuteVowels.contains(value),
                       alphabetFlags: alphabetFlags(value))
     }
     private static func alphabetFlags(_ value: UInt32) -> AlphabetFlags {
         var flags: AlphabetFlags = []
-        if southSlavicLetters.contains(value) { flags.insert(.southSlavic) }
-        if eastSlavicLetters.contains(value) { flags.insert(.eastSlavic) }
+        if value <= lastListedLetter {
+            if southSlavicLetters.contains(value) { flags.insert(.southSlavic) }
+            if eastSlavicLetters.contains(value) { flags.insert(.eastSlavic) }
+        }
         switch value {
         case 0x44A, 0x42A: flags.insert(.hardSign)
         case 0x449, 0x429: flags.insert(.shcha)

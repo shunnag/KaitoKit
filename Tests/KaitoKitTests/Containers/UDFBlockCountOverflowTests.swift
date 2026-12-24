@@ -197,4 +197,10 @@ final class UDFBlockCountOverflowTests: XCTestCase {
             XCTAssertEqual(try Self.inlineTable(informationLength: length), Self.table, "\(String(describing: length))")
         }
     }
+
+    func testInlineVATLengthBeyondIntIsRejected() throws {
+        XCTAssertThrowsError(try Self.inlineTable(informationLength: UInt64(Int.max) + 1)) {
+            XCTAssertEqual($0 as? KaitoError, .limitExceeded("value does not fit in Int"))
+        }
+    }
 }

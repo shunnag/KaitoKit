@@ -304,7 +304,7 @@ final class UDFVolume {
         try budget.charge(entry.informationLength)
         var bytes: [UInt8] = []
         if entry.allocationType == 3 {
-            bytes = Array(entry.allocationDescriptors.prefix(Int(entry.informationLength)))
+            bytes = try Array(entry.allocationDescriptors.prefix(Checked.toInt(entry.informationLength)))
         } else {
             guard entry.allocationType == 0 || entry.allocationType == 1 else { throw KaitoError.malformed("udf VAT allocation descriptors") }
             var remaining = entry.informationLength

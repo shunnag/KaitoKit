@@ -193,6 +193,15 @@ final class HFSPlusVolume {
         }
     }
 
+    /// 解析済みの header と追加 extent を受け取り、`source` から読む volume。
+    init(source: any ByteSource, baseOffset: UInt64, header: HFSVolumeHeader, overflow: [UInt64: [HFSExtent]]) {
+        self.source = source
+        self.baseOffset = baseOffset
+        self.header = header
+        self.overflow = overflow
+        blockSize = UInt64(header.blockSize)
+    }
+
     /// fork の `offset` から `count` byte を読む（extent の切れ目をまたぐ）。
     func readFork(fork: HFSForkData, extents: [HFSExtent], offset: UInt64, count: Int) throws -> [UInt8] {
         guard try Checked.add(offset, UInt64(count)) <= max(fork.logicalSize, UInt64(fork.totalBlocks) * blockSize) else {

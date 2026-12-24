@@ -41,6 +41,10 @@ final class DMGReopenSharingTests: XCTestCase {
         try reader.entries.map { entry in try Outcome { try reader.read(entry) } }
     }
 
+    private static func outcomes(_ reader: any FormatReader, limits: ReadLimits) throws -> [Outcome] {
+        try reader.entries.map { entry in try Outcome { try reader.stream(for: entry, limits: limits).readAll() } }
+    }
+
     private static func options(threads: Int?, memory: UInt64?) -> ReaderOptions {
         var options = ReaderOptions(decodeThreads: threads)
         options.limits.parallelDecodeMemory = memory
@@ -51,13 +55,16 @@ final class DMGReopenSharingTests: XCTestCase {
 
     func testReopenMatchesAFreshOpen() throws {
         for image in try Self.hfsImages() {
-            let primary = try ArchiveReader.open(data: image.data, options: Self.options(threads: 2, memory: nil))
+            let source = CountingByteSource(DataByteSource(image.data))
+            let primary = try ArchiveReader.open(source: source, options: Self.options(threads: 2, memory: nil))
             XCTAssertEqual(primary.format, .dmg, image.name)
             let expected = try Self.outcomes(primary)
             for (threads, memory) in [(1, nil), (16, nil), (16, 0), (4, 3 << 20), (nil, 8 << 20)] as [(Int?, UInt64?)] {
                 let label = "\(image.name) threads \(String(describing: threads)) memory \(String(describing: memory))"
                 let options = Self.options(threads: threads, memory: memory)
+                source.reset()
                 let reopened = try primary.reopen(options: options)
+                XCTAssertEqual(source.bytesRead, 0, "\(label): reopen must share the parsed image")
                 let fresh = try ArchiveReader.open(data: image.data, options: options)
                 for reader in [reopened, fresh] {
                     XCTAssertEqual(reader.format, primary.format, label)
@@ -65,7 +72,9 @@ final class DMGReopenSharingTests: XCTestCase {
                     XCTAssertEqual(reader.nameEncoding, primary.nameEncoding, label)
                     XCTAssertEqual(try Self.outcomes(reader), expected, label)
                 }
+                source.reset()
                 let again = try reopened.reopen()
+                XCTAssertEqual(source.bytesRead, 0, "\(label): successive reopen must share the parsed image")
                 XCTAssertEqual(again.entries, primary.entries, label)
                 XCTAssertEqual(try Self.outcomes(again), expected, label)
             }
@@ -84,6 +93,27 @@ final class DMGReopenSharingTests: XCTestCase {
     }
 
     // MARK: - 復号の状態
+
+    /// 展開済みの chunk は reader ごとに持つ。
+    func testChunkCacheIsNotSharedBetweenReaders() throws {
+        for name in ["hfs-zlib.dmg", "hfs-bzip2.dmg", "hfs-lzfse.dmg", "hfs-lzma.dmg"] {
+            let source = CountingByteSource(DataByteSource(try TestFixtures.gzipBase64("dmg/\(name)")))
+            let primary = try ArchiveReader.open(source: source, options: Self.options(threads: 1, memory: nil))
+            let entry = try XCTUnwrap(primary.entries.first { $0.name == "data.bin" })
+            let expected = try primary.read(entry)
+            source.reset()
+            XCTAssertEqual(try primary.read(entry), expected, name)
+            XCTAssertEqual(source.bytesRead, 0, "\(name): the primary keeps its decoded chunks")
+            let reopened = try primary.reopen()
+            XCTAssertEqual(source.bytesRead, 0, name)
+            XCTAssertEqual(try reopened.read(entry), expected, name)
+            XCTAssertGreaterThan(source.bytesRead, 0, "\(name): the reopened reader decodes its own chunks")
+            source.reset()
+            XCTAssertEqual(try reopened.read(entry), expected, name)
+            XCTAssertEqual(try primary.read(entry), expected, name)
+            XCTAssertEqual(source.bytesRead, 0, name)
+        }
+    }
 
     /// 並列に復号するかは、開いた時でなく reopen の option で決まる。一覧を読み直すかどうかに依らないよう、reopen と本文の両方を数える。
     func testReopenUsesTheNewThreadCountAndMemory() throws {
@@ -106,6 +136,21 @@ final class DMGReopenSharingTests: XCTestCase {
             try ParallelDecodeMemoryBudget.$active.withValue(ParallelDecodeMemoryBudget(capacity: 0)) { try primary.reopen() }
         }, 0)
         XCTAssertGreaterThan(try submissions { try primary.reopen() }, 0)
+    }
+
+    /// 共有した chunk 表も、新しい上限で復号する。
+    func testReopenedDiskDecodesWithTheNewLimits() throws {
+        let source = DataByteSource(try TestFixtures.gzipBase64("dmg/hfs-lzma.dmg"))
+        let tight = ReaderOptions(limits: ReadLimits(maxDictionarySize: 1), decodeThreads: 1)
+        var rejection: KaitoError?
+        XCTAssertThrowsError(try DMGReader(source: source, options: tight)) { rejection = $0 as? KaitoError }
+        guard case .limitExceeded = rejection else { return XCTFail("\(String(describing: rejection))") }
+        let primary = try DMGReader(source: source, options: ReaderOptions(decodeThreads: 1))
+        let reopened = try XCTUnwrap(primary.reopened(options: tight))
+        XCTAssertEqual(reopened.entries, primary.entries)
+        let entry = try XCTUnwrap(primary.entries.first { $0.name == "data.bin" })
+        XCTAssertThrowsError(try reopened.stream(for: entry, limits: tight.limits).readAll()) { XCTAssertEqual($0 as? KaitoError, rejection) }
+        XCTAssertEqual(try primary.stream(for: entry, limits: ReadLimits()).readAll().count, Int(entry.uncompressedSize ?? 0))
     }
 
     // MARK: - 上限
@@ -136,6 +181,36 @@ final class DMGReopenSharingTests: XCTestCase {
                     XCTAssertEqual($0 as? KaitoError, .unsupportedMethod("reopen cannot change limits (only parallelDecodeMemory may change)"))
                 }
                 XCTAssertEqual(source.bytesRead, 0, image.name)
+            }
+        }
+    }
+
+    /// 共有した一覧からの stream も、呼出しごとの上限を開き直した reader と同じように当てる。
+    func testReopenedFormatReaderAppliesTheLimitsOfEachStream() throws {
+        for image in try Self.hfsImages() {
+            let options = ReaderOptions(decodeThreads: 2), source = DataByteSource(image.data)
+            let reopened = try XCTUnwrap(DMGReader(source: source, options: options).reopened(options: options), image.name)
+            let fresh = try DMGReader(source: source, options: options)
+            XCTAssertEqual(reopened.entries, fresh.entries, image.name)
+            var rejected = 0
+            for limits in [ReadLimits(maxEntrySize: 0), ReadLimits(maxEntrySize: 20_000), ReadLimits(maxInMemorySize: 100), ReadLimits(maxMetadataSize: 3)] {
+                let expected = try Self.outcomes(fresh, limits: limits)
+                XCTAssertEqual(try Self.outcomes(reopened, limits: limits), expected, image.name)
+                rejected += expected.count(where: \.isLimitExceeded)
+            }
+            XCTAssertGreaterThan(rejected, 0, image.name)
+        }
+    }
+
+    func testForeignEntriesAreRejectedByAReopenedReader() throws {
+        let options = ReaderOptions()
+        let primary = try DMGReader(source: DataByteSource(TestFixtures.gzipBase64("dmg/hfs-raw.dmg")), options: options)
+        let foreign = try ArchiveReader.open(data: TestFixtures.gzipBase64("dmg/hfs-decmpfs.dmg")).entries
+        for reader in [primary, try XCTUnwrap(primary.reopened(options: options))] as [any FormatReader] {
+            for entry in foreign {
+                XCTAssertThrowsError(try reader.stream(for: entry, limits: ReadLimits())) {
+                    XCTAssertEqual($0 as? KaitoError, .notFound("hfs+ entry index \(entry.index)"))
+                }
             }
         }
     }

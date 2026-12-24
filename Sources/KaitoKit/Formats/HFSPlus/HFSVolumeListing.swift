@@ -24,7 +24,7 @@ final class HFSVolumeListing {
     }
 
     let entries: [ArchiveEntry]
-    private let volume: HFSPlusVolume
+    let volume: HFSPlusVolume
     private let records: [Record]
 
     init(volume: HFSPlusVolume, options: ReaderOptions) throws {
@@ -44,6 +44,18 @@ final class HFSVolumeListing {
         try Self.walk(catalog, folderID: 2, components: [], depth: 0, entries: &entries, records: &records, visited: &visited)
         self.entries = entries
         self.records = records
+    }
+
+    private init(volume: sending HFSPlusVolume, entries: [ArchiveEntry], records: [Record]) {
+        self.volume = volume
+        self.entries = entries
+        self.records = records
+    }
+
+    /// 一覧と extent の表を共有し、本文を `source` から読む一覧。HFSPlusVolume は可変の class なので共有せず、値だけを渡す。
+    func reopened(source: any ByteSource) -> sending HFSVolumeListing {
+        HFSVolumeListing(volume: HFSPlusVolume(source: source, baseOffset: volume.baseOffset, header: volume.header, overflow: volume.overflow),
+                         entries: entries, records: records)
     }
 
     private static func index(_ items: [HFSCatalogItem], attributes: [UInt32: HFSDecmpfsAttribute], limits: ReadLimits) -> Catalog {

@@ -124,6 +124,22 @@ final class DMGReader: FormatReader {
         throw KaitoError.unsupportedMethod("disk image without an HFS+, ISO 9660 or UDF volume")
     }
 
+    private init(listing: HFSVolumeListing) {
+        body = .volume(listing)
+        entries = listing.entries
+    }
+
+    func reopened(options: ReaderOptions) -> sending (any FormatReader)? {
+        // ISO 9660 / UDF の reader は展開した disk とその chunk cache を自分で持つので、source から開き直す。
+        guard case .volume(let listing) = body else { return nil }
+        // chunk 表・volume header・一覧は不変。UDIF なら新しい並列数と予算の chunk cache を作り、生の image は source を共有する。
+        var disk = listing.volume.source
+        if let udif = disk as? UDIFDiskByteSource {
+            disk = UDIFDiskByteSource(sharing: udif, limits: options.limits, decodeThreads: options.resolvedDecodeThreads)
+        }
+        return DMGReader(listing: listing.reopened(source: disk))
+    }
+
     func stream(for entry: ArchiveEntry, limits: ReadLimits) throws -> EntryStream {
         switch body {
         case .volume(let listing): return try listing.stream(for: entry, limits: limits)

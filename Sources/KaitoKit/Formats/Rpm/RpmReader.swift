@@ -8,7 +8,7 @@ final class RpmReader: FormatReader {
     let entries: [ArchiveEntry]
     var nameCodec: ArchiveNameEncoding? { stripped == nil ? cpio?.nameCodec : .foundation(.utf8) }
     private let payload: any ByteSource
-    private let cpio: CpioReader?
+    private let cpio: (any FormatReader)?
     private let stripped: RpmStrippedPayload?
 
     init(source: any ByteSource, options: ReaderOptions) throws {
@@ -128,6 +128,21 @@ final class RpmReader: FormatReader {
             try account(entry, specific: entry.formatSpecific)
             entries = [entry]
         }
+    }
+
+    private init(entries: [ArchiveEntry], payload: any ByteSource, cpio: (any FormatReader)?, stripped: RpmStrippedPayload?) {
+        self.entries = entries
+        self.payload = payload
+        self.cpio = cpio
+        self.stripped = stripped
+    }
+
+    func reopened(options: ReaderOptions) throws -> sending (any FormatReader)? {
+        // 一覧、payload の位置、07070X の record は不変。中の cpio と stripped の source は展開済みの payload なので、
+        // 復号も一時 file への書き出しもやり直さない。
+        guard let cpio else { return RpmReader(entries: entries, payload: payload, cpio: nil, stripped: stripped) }
+        guard let reopenedCpio = try cpio.reopened(options: options) else { return nil }
+        return RpmReader(entries: entries, payload: payload, cpio: reopenedCpio, stripped: stripped)
     }
 
     func stream(for entry: ArchiveEntry, limits: ReadLimits) throws -> EntryStream {

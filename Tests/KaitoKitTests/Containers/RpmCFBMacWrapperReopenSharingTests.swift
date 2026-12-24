@@ -39,7 +39,7 @@ final class RpmCFBMacWrapperReopenSharingTests: XCTestCase {
 
     // MARK: - RPM
 
-    private static let rpmSharesIndex = false
+    private static let rpmSharesIndex = true
 
     private static func rpm(_ variant: String) throws -> Data { try TestFixtures.base64("container/rpm-\(variant).rpm") }
 

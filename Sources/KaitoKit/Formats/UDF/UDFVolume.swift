@@ -304,7 +304,7 @@ final class UDFVolume {
         try budget.charge(entry.informationLength)
         var bytes: [UInt8] = []
         if entry.allocationType == 3 {
-            bytes = Array(entry.allocationDescriptors.prefix(Int(entry.informationLength)))
+            bytes = try Array(entry.allocationDescriptors.prefix(Checked.toInt(entry.informationLength)))
         } else {
             guard entry.allocationType == 0 || entry.allocationType == 1 else { throw KaitoError.malformed("udf VAT allocation descriptors") }
             var remaining = entry.informationLength
@@ -391,13 +391,22 @@ final class UDFVolume {
                 throw KaitoError.malformed("udf metadata file extent outside the partition")
             }
             runs.append(UDFMetadataRun(metadataBlock: metadataBlock, physicalBlock: allocation.block, blocks: blocks))
-            metadataBlock = try UInt32(Checked.add(UInt64(metadataBlock), UInt64(blocks)))
+            // partition は 2^32 block に届かないので、合計が 32 bit に収まらない metadata file は extent が重なっている。
+            metadataBlock = try Self.block(metadataBlock, advancedBy: UInt64(blocks), label: "metadata file")
         }
         guard !runs.isEmpty else { throw KaitoError.malformed("udf metadata file is empty") }
         return runs
     }
 
     // MARK: - block access
+
+    /// `block` から `count` だけ先の block 番号。4/7.1 の lb_addr は block 番号を 32 bit で持つので、収まらなければ誤りにする。
+    static func block(_ block: UInt32, advancedBy count: UInt64, label: String) throws -> UInt32 {
+        guard let result = UInt32(exactly: try Checked.add(UInt64(block), count)) else {
+            throw KaitoError.malformed("udf \(label) block number overflow")
+        }
+        return result
+    }
 
     /// ICB entry の読み取りで予算に加算する量。block 全体ではなく保持する descriptor 相当。
     static let entryCharge: UInt64 = 512
@@ -497,14 +506,16 @@ final class UDFVolume {
                 // 隣の区間が物理的に続く間は一つの範囲にまとめる。写像の無い block は並びを終えるだけで、次の周回で throw する。
                 var contiguous = min(wanted, run.blocks)
                 while contiguous < wanted,
-                      let next = try? blockRun(partition: reference, block: current + UInt32(contiguous), limit: wanted - contiguous),
+                      let following = try? Self.block(current, advancedBy: contiguous, label: "extent"),
+                      let next = try? blockRun(partition: reference, block: following, limit: wanted - contiguous),
                       next.sector == run.sector + contiguous {
                     contiguous = min(wanted, contiguous + next.blocks)
                 }
                 let bytes = min(remaining, contiguous * blockSize64)
                 sections.append(ByteRange(offset: try Checked.mul(run.sector, blockSize64), length: bytes))
                 remaining -= bytes
-                current = try UInt32(Checked.add(UInt64(current), contiguous))
+                // extent が番号 2^32 − 1 の block で終わるとき、次の番号は無い。
+                if remaining > 0 { current = try Self.block(current, advancedBy: contiguous, label: "extent") }
             }
             return sections
         }

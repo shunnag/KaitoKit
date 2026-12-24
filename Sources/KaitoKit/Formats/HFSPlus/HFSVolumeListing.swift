@@ -12,6 +12,25 @@ final class HFSVolumeListing {
         var decmpfs: (header: DecmpfsHeader, payload: [UInt8])? = nil
     }
 
+    /// Finder の type / creator のうち、link を表すもの。
+    private enum OSType {
+        static let fileLink: UInt32 = 0x686C_6E6B            // hlnk
+        static let fileLinkCreator: UInt32 = 0x6866_732B     // hfs+
+        static let folderLink: UInt32 = 0x6664_7270          // fdrp
+        static let folderLinkCreator: UInt32 = 0x4D41_4353   // MACS
+
+        /// 4 文字の表記。表示できない文字は `?` にする。
+        static func text(_ value: UInt32) -> String {
+            String(unsafeUninitializedCapacity: 4) { buffer in
+                for index in 0..<4 {
+                    let byte = UInt8(truncatingIfNeeded: value >> UInt32(24 - index * 8))
+                    buffer[index] = byte < 0x20 || byte > 0x7E ? 0x3F : byte
+                }
+                return 4
+            }
+        }
+    }
+
     /// catalog の索引。walk はこれだけを読む。
     private struct Catalog {
         let children: [UInt32: [HFSCatalogItem]]
@@ -102,7 +121,7 @@ final class HFSVolumeListing {
             var specific: [String: String] = [:]
             if let rootName = catalog.rootName { specific["volumeName"] = rootName }
             if item.kind == .folder {
-                if item.fileType == Array("fdrp".utf8), item.creator == Array("MACS".utf8) {
+                if item.fileType == OSType.folderLink, item.creator == OSType.folderLinkCreator {
                     specific["directoryHardLink"] = String(item.special)
                 }
                 entries.append(ArchiveEntry(index: entries.count,
@@ -117,16 +136,16 @@ final class HFSVolumeListing {
             }
             // file: hard link は indirect node file の fork を使う。
             var target = item
-            if item.fileType == Array("hlnk".utf8), item.creator == Array("hfs+".utf8) {
+            if item.fileType == OSType.fileLink, item.creator == OSType.fileLinkCreator {
                 specific["hardLink"] = String(item.special)
                 if let inode = catalog.inodes[item.special] { target = inode } else { specific["danglingHardLink"] = "true" }
             }
             let isSymlink = target.fileMode & 0o170000 == 0o120000
             let compressed = target.ownerFlags & 0x20 != 0          // UF_COMPRESSED（chflags(2)）
             if compressed { specific["hfsCompressed"] = "true" }
-            if target.fileType.contains(where: { $0 != 0 }) {
-                specific["macType"] = String(decoding: target.fileType.map { $0 < 0x20 || $0 > 0x7E ? 0x3F : $0 }, as: UTF8.self)
-                specific["macCreator"] = String(decoding: target.creator.map { $0 < 0x20 || $0 > 0x7E ? 0x3F : $0 }, as: UTF8.self)
+            if target.fileType != 0 {
+                specific["macType"] = OSType.text(target.fileType)
+                specific["macCreator"] = OSType.text(target.creator)
             }
             if isSymlink { specific["linkTargetStoredAsData"] = "true" }
             let dataSize = target.dataFork?.logicalSize ?? 0

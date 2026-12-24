@@ -96,7 +96,7 @@ final class HFSCatalogWalkTests: XCTestCase {
     private static func row(_ item: HFSCatalogItem) -> ItemRow {
         ItemRow(isFolder: item.kind == .folder, parentID: item.parentID, name: Array(item.name.utf8), nodeID: item.nodeID,
                 modificationDate: item.modificationDate, createDate: item.createDate, fileMode: item.fileMode,
-                ownerFlags: item.ownerFlags, special: item.special, fileType: osType(item.fileType), creator: osType(item.creator),
+                ownerFlags: item.ownerFlags, special: item.special, fileType: item.fileType, creator: item.creator,
                 dataFork: item.dataFork.map { row($0) }, resourceFork: item.resourceFork.map { row($0) })
     }
 

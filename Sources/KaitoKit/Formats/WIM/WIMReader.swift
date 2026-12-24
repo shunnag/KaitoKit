@@ -23,7 +23,7 @@ final class WIMReader: FormatReader {
     private let source: any ByteSource
     private let header: WIMHeader
     private let compression: WIMCompression
-    private let options: ReaderOptions
+    private let decodeThreads: Int
     private let records: [Record]
 
     static let attributeDirectory: UInt32 = 0x10
@@ -38,7 +38,7 @@ final class WIMReader: FormatReader {
 
     init(source: any ByteSource, options: ReaderOptions) throws {
         self.source = source
-        self.options = options
+        decodeThreads = options.resolvedDecodeThreads
         header = try WIMHeader(try readByteRange(source: source, offset: 0, count: WIMHeader.size))
         compression = try header.compression
         guard header.totalParts <= 1 || header.partNumber == 1 else {
@@ -74,7 +74,7 @@ final class WIMReader: FormatReader {
                 throw KaitoError.unsupportedMethod("WIM metadata in another part")
             }
             let bytes = try Self.readResource(image.header, source: source, chunkSize: header.chunkSize, compression: compression,
-                                              limits: options.limits, budget: budget)
+                                              limits: options.limits, budget: budget, workers: decodeThreads)
             var root: Int?
             if metadata.count > 1 {
                 root = pending.count
@@ -87,18 +87,34 @@ final class WIMReader: FormatReader {
         (entries, records) = try Self.finalize(pending, compression: compression, options: options, budget: budget)
     }
 
+    private init(source: any ByteSource, header: WIMHeader, compression: WIMCompression, decodeThreads: Int,
+                 entries: [ArchiveEntry], records: [Record]) {
+        self.source = source
+        self.header = header
+        self.compression = compression
+        self.decodeThreads = decodeThreads
+        self.entries = entries
+        self.records = records
+    }
+
+    func reopened(options: ReaderOptions) -> sending (any FormatReader)? {
+        // 一覧と resource の対応は不変。chunk 表と復号器は stream ごとに作る。
+        WIMReader(source: source, header: header, compression: compression, decodeThreads: options.resolvedDecodeThreads,
+                  entries: entries, records: records)
+    }
+
     /// resource を全部読む（metadata 用）。1 つの metadata resource は `maxTotalMetadataSize` 以内
     /// （install.wim の metadata は数十 MB）。buffer は image を辿った後に捨てるので累積予算には entry 由来の
     /// 費用だけを加え、buffer 自体は image ごとの上限で抑える。
     private static func readResource(_ resource: WIMResourceHeader, source: any ByteSource, chunkSize: UInt32,
-                                     compression: WIMCompression, limits: ReadLimits, budget: MetadataBudget) throws -> [UInt8] {
+                                     compression: WIMCompression, limits: ReadLimits, budget: MetadataBudget, workers: Int = 1) throws -> [UInt8] {
         try Checked.size(resource.originalSize, limit: limits.maxTotalMetadataSize)
         if !resource.isCompressed {
             guard resource.packedSize == resource.originalSize else { throw KaitoError.malformed("wim stored resource size") }
             return try readByteRange(source: source, offset: resource.offset, count: Int(resource.originalSize))
         }
         let decompressor = try WIMResourceDecompressor(source: source, resource: resource, chunkSize: chunkSize,
-                                                       compression: compression, limits: limits)
+                                                       compression: compression, limits: limits, workers: workers)
         var output = [UInt8](repeating: 0, count: Int(resource.originalSize))
         var filled = 0
         while filled < output.count {
@@ -245,7 +261,7 @@ final class WIMReader: FormatReader {
                     record.unsupported = "WIM encrypted (EFS) file"
                 }
                 if !isDirectory, kind == .file, mainHash != zeroHash {
-                    specific["sha1"] = Self.hexadecimal(mainHash)
+                    specific["sha1"] = HexEncoding.lowercase(mainHash)
                     if let resource = byHash[mainHash] {
                         record.resource = resource
                         if resource.partNumber != header.partNumber {
@@ -268,7 +284,7 @@ final class WIMReader: FormatReader {
                     streamSpecific["stream"] = stream.name
                     streamSpecific.removeValue(forKey: "unsupported")
                     var streamRecord = Record()
-                    if stream.hash != zeroHash { streamSpecific["sha1"] = Self.hexadecimal(stream.hash) }
+                    if stream.hash != zeroHash { streamSpecific["sha1"] = HexEncoding.lowercase(stream.hash) }
                     if let resource = byHash[stream.hash] {
                         streamRecord.resource = resource
                         if resource.partNumber != header.partNumber {
@@ -326,18 +342,19 @@ final class WIMReader: FormatReader {
 
     private static func finalize(_ pending: [Pending], compression: WIMCompression, options: ReaderOptions,
                                  budget: MetadataBudget) throws -> ([ArchiveEntry], [Record]) {
-        var paths: [Int: [String]] = [:]
         var entries: [ArchiveEntry] = []
         var records: [Record] = []
+        entries.reserveCapacity(pending.count)
+        records.reserveCapacity(pending.count)
         for (index, item) in pending.enumerated() {
             try checkCancellation(every: index)
             guard !item.name.isEmpty, item.name != ".", item.name != "..", !item.name.utf8.contains(where: { $0 == 0 || $0 == 0x2F }) else {
                 throw KaitoError.malformed("wim name")
             }
-            var components = item.parent.flatMap { paths[$0] } ?? []
+            // 親は子より前に並び、entry の番号は pending の番号と同じ。
+            var components = item.parent.map { entries[$0].pathComponents } ?? []
             components.append(item.name)
             guard components.count <= options.limits.maxPathComponentCount else { throw KaitoError.limitExceeded("wim path component count") }
-            paths[index] = components
             let path = components.joined(separator: "/")
             try budget.charge(UInt64(path.utf8.count + 64))
             let size: UInt64? = item.kind == .directory ? 0 : (item.record.resource?.header.originalSize ?? (item.record.unsupported == nil ? 0 : nil))
@@ -354,17 +371,6 @@ final class WIMReader: FormatReader {
         return (entries, records)
     }
 
-    private static func hexadecimal(_ bytes: [UInt8]) -> String {
-        let digits = Array("0123456789abcdef".utf8)
-        return String(unsafeUninitializedCapacity: bytes.count * 2) { buffer in
-            for (index, byte) in bytes.enumerated() {
-                buffer[index * 2] = digits[Int(byte >> 4)]
-                buffer[index * 2 + 1] = digits[Int(byte & 0x0F)]
-            }
-            return bytes.count * 2
-        }
-    }
-
     func stream(for entry: ArchiveEntry, limits: ReadLimits) throws -> EntryStream {
         try recordIndex(of: entry, label: "wim")
         let record = records[entry.index]
@@ -375,7 +381,7 @@ final class WIMReader: FormatReader {
         let inner: any Decompressor
         if resource.header.isCompressed {
             inner = try WIMResourceDecompressor(source: source, resource: resource.header, chunkSize: header.chunkSize,
-                                                compression: compression, limits: limits)
+                                                compression: compression, limits: limits, workers: decodeThreads)
         } else {
             guard resource.header.packedSize == resource.header.originalSize else { throw KaitoError.malformed("wim stored resource size") }
             inner = try CopyDecompressor(source: source, offset: resource.header.offset, compressedSize: resource.header.originalSize)

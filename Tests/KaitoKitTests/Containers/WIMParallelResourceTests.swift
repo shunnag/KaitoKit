@@ -338,6 +338,33 @@ final class WIMParallelResourceTests: XCTestCase {
         }
     }
 
+    /// open で読む metadata も大きければ葉を使い、一覧と誤りは直列と同じ。
+    func testLargeMetadataUsesLeaves() throws {
+        var builder = WIMImageBuilder(compression: .xpress)
+        builder.compressesMetadata = true
+        for file in 0..<9_000 { builder.file("file-\(file).txt", resource: nil) }
+        let archive = builder.build(), bytes = [UInt8](archive)
+        let header = try WIMHeader(Array(bytes.prefix(WIMHeader.size)))
+        let metadata = WIMLookupEntry(bytes, Int(header.lookupTable.offset)).header
+        XCTAssertGreaterThan(metadata.originalSize, 1 << 20)
+        func open(_ data: Data, threads: Int) throws -> ArchiveReader {
+            try ArchiveReader.open(data: data, options: ReaderOptions(limits: ReadLimits(parallelDecodeMemory: 64 << 20), decodeThreads: threads))
+        }
+        let serial = try open(archive, threads: 1).entries
+        XCTAssertEqual(serial.count, 9_000)
+        XCTAssertEqual(try leaves { XCTAssertEqual(try open(archive, threads: 1).entries, serial) }, 0)
+        XCTAssertGreaterThan(try leaves { XCTAssertEqual(try open(archive, threads: 8).entries, serial) }, 1)
+        // 途中の chunk の符号長の表を 0 にする。
+        let table = Int(metadata.offset), count = Int((metadata.originalSize - 1) / 32_768), middle = count / 2
+        let chunk = table + count * 4 + Int(WIMBytes.u32(bytes, table + middle * 4))
+        var damaged = archive
+        damaged.replaceSubrange(chunk..<(chunk + 256), with: Data(count: 256))
+        let errors = [1, 2, 8].map { threads in ZipTestOutcome { try open(damaged, threads: threads).entries } }
+        guard case .failure = errors[0] else { return XCTFail("damaged metadata opened") }
+        XCTAssertEqual(errors[1], errors[0])
+        XCTAssertEqual(errors[2], errors[0])
+    }
+
     // MARK: - 計測
 
     private struct ProbeArchive {

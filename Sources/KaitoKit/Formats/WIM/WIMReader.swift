@@ -74,7 +74,7 @@ final class WIMReader: FormatReader {
                 throw KaitoError.unsupportedMethod("WIM metadata in another part")
             }
             let bytes = try Self.readResource(image.header, source: source, chunkSize: header.chunkSize, compression: compression,
-                                              limits: options.limits, budget: budget)
+                                              limits: options.limits, budget: budget, workers: decodeThreads)
             var root: Int?
             if metadata.count > 1 {
                 root = pending.count
@@ -107,14 +107,14 @@ final class WIMReader: FormatReader {
     /// （install.wim の metadata は数十 MB）。buffer は image を辿った後に捨てるので累積予算には entry 由来の
     /// 費用だけを加え、buffer 自体は image ごとの上限で抑える。
     private static func readResource(_ resource: WIMResourceHeader, source: any ByteSource, chunkSize: UInt32,
-                                     compression: WIMCompression, limits: ReadLimits, budget: MetadataBudget) throws -> [UInt8] {
+                                     compression: WIMCompression, limits: ReadLimits, budget: MetadataBudget, workers: Int = 1) throws -> [UInt8] {
         try Checked.size(resource.originalSize, limit: limits.maxTotalMetadataSize)
         if !resource.isCompressed {
             guard resource.packedSize == resource.originalSize else { throw KaitoError.malformed("wim stored resource size") }
             return try readByteRange(source: source, offset: resource.offset, count: Int(resource.originalSize))
         }
         let decompressor = try WIMResourceDecompressor(source: source, resource: resource, chunkSize: chunkSize,
-                                                       compression: compression, limits: limits)
+                                                       compression: compression, limits: limits, workers: workers)
         var output = [UInt8](repeating: 0, count: Int(resource.originalSize))
         var filled = 0
         while filled < output.count {

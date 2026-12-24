@@ -133,6 +133,24 @@ final class CabReader: FormatReader {
         hasNextCabinet = header.flags & 2 != 0
     }
 
+    private init(source: any ByteSource, entries: [ArchiveEntry], nameCodec: ArchiveNameEncoding?, folders: [CabFolder], files: [CabFile],
+                 blocks: [[CabDataBlock]], folderSizes: [UInt64], hasNextCabinet: Bool) {
+        self.source = source
+        self.entries = entries
+        self.nameCodec = nameCodec
+        self.folders = folders
+        self.files = files
+        self.blocks = blocks
+        self.folderSizes = folderSizes
+        self.hasNextCabinet = hasNextCabinet
+    }
+
+    func reopened(options: ReaderOptions) -> sending (any FormatReader)? {
+        // 一覧と block の位置は不変。folder の復号器は reader ごとに持つ。
+        CabReader(source: source, entries: entries, nameCodec: nameCodec, folders: folders, files: files,
+                  blocks: blocks, folderSizes: folderSizes, hasNextCabinet: hasNextCabinet)
+    }
+
     func stream(for entry: ArchiveEntry, limits: ReadLimits) throws -> EntryStream {
         try recordIndex(of: entry, label: "cab")
         let file = files[entry.index]

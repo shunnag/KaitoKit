@@ -203,10 +203,7 @@ final class HFSVolumeListing {
     }
 
     func stream(for entry: ArchiveEntry, limits: ReadLimits) throws -> EntryStream {
-        guard entries.indices.contains(entry.index), entries[entry.index] == entry else {
-            throw KaitoError.notFound("hfs+ entry index \(entry.index)")
-        }
-        let record = records[entry.index]
+        let record = records[try entries.recordIndex(of: entry, label: "hfs+")]
         if let error = record.error { throw error }
         if let compression = record.decmpfs {
             var resource: DecmpfsDecompressor.ResourceFork?

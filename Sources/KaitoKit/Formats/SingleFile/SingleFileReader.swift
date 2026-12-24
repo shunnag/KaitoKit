@@ -18,6 +18,7 @@ final class SingleFileReader: FormatReader {
     /// open 時に枠を歩いた結果。stream ごとに歩き直さず、並列の単位をここから作る。
     private struct ScanIndex: Sendable {
         var zstd: ZstdFrameIndex?
+        var lzip: LzipMemberIndex?
         var pbzx: PbzxChunkIndex?
     }
 
@@ -83,7 +84,9 @@ final class SingleFileReader: FormatReader {
 
         case .lzip:
             // 末尾の member size を辿る索引で全 member の構造と合計サイズを open 時に確定する。
-            uncompressedSize = try LzipMemberIndex(source: source, limits: options.limits).totalDataSize
+            let index = try LzipMemberIndex(source: source, limits: options.limits)
+            uncompressedSize = index.totalDataSize
+            scanIndex.lzip = index
 
         case .brotli:
             // header の window を辞書上限と照合する。サイズと checksum は形式に無い。
@@ -194,7 +197,7 @@ final class SingleFileReader: FormatReader {
         } else if format == .lz4 {
             return try LZ4FrameDecompressor.parallel(source: source, limits: limits, workers: decodeThreads)
         } else if format == .lzip {
-            return try LzipDecompressor.parallel(source: source, limits: limits, workers: decodeThreads)
+            return try LzipDecompressor.parallel(source: source, limits: limits, workers: decodeThreads, index: index.lzip)
         } else if format == .pbzx {
             return try PbzxDecompressor.parallel(source: source, limits: limits, workers: decodeThreads, index: index.pbzx)
         } else {

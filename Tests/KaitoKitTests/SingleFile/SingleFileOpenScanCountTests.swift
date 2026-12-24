@@ -312,12 +312,14 @@ final class SingleFileOpenScanCountTests: XCTestCase {
             let scan = 1 + 2 * members
             XCTAssertEqual(try LzipMemberIndex(source: source, limits: ReadLimits()).members.count, members)
             XCTAssertEqual(source.readCount, scan)
+            // 本文は member ごとに一度で読める長さ。並列の単位も直列の decoder も、同じ索引を使う。
             let fresh = try reads(source) { try LzipDecompressor.parallel(source: source, limits: ReadLimits(), workers: 8) }
-            // 直列に戻るときは、並列の単位を作る走査の後に decoder がもう一度走査する。
-            XCTAssertEqual(fresh.creating, members == 1 ? 2 * scan : scan)
-            let actual = try readerReads(.lzip, bytes)
-            XCTAssertEqual(actual.opening, scan)
-            XCTAssertEqual(actual.streams, [fresh, fresh])
+            XCTAssertEqual(fresh, StreamReads(creating: scan, draining: members))
+            for threads in [1, 8] {
+                let actual = try readerReads(.lzip, bytes, threads: threads), reused = StreamReads(creating: 0, draining: members)
+                XCTAssertEqual(actual.opening, scan)
+                XCTAssertEqual(actual.streams, [reused, reused])
+            }
         }
     }
 
@@ -345,16 +347,15 @@ final class SingleFileOpenScanCountTests: XCTestCase {
     }
 
     /// 公開 API で開き、stream を作り、最初の 1 byte を読むまでの回数。
-    /// 単位が一つの入力は thread 数によらず直列なので、回数が決まる。
+    /// 単位が一つの入力は thread 数によらず直列で、並列の単位を集める走査が加わらない。
     func testArchiveReaderReadsUntilTheFirstByte() throws {
         let tar = try TarTestSupport.makeTar(entries: [HandTarEntry(name: "a.bin", contents: Data(Self.body.prefix(64_000)))])
         let packedTar = Self.zstdFrame(tar)
         let member = try TestFixtures.base64("lzip/text.lz")
-        // 二つ目の値は、並列の単位を集めるために枠をもう一度歩く回数。
-        let inputs: [(name: String, bytes: Data, rescan: Int)] = [
-            ("body.zst", Self.zstdFrame(), 0), ("bundle.tar.zst", packedTar, 0),
-            ("text.lz", member, 3), ("bundle.tar.lz", try TestFixtures.base64("lzip/bundle.tar.lz"), 3),
-            ("Payload", Self.pbzx(Self.rawChunk()), 0)
+        let inputs: [(name: String, bytes: Data)] = [
+            ("body.zst", Self.zstdFrame()), ("bundle.tar.zst", packedTar),
+            ("text.lz", member), ("bundle.tar.lz", try TestFixtures.base64("lzip/bundle.tar.lz")),
+            ("Payload", Self.pbzx(Self.rawChunk()))
         ]
         for item in inputs {
             func count(threads: Int) throws -> Int {
@@ -367,9 +368,7 @@ final class SingleFileOpenScanCountTests: XCTestCase {
                 XCTAssertEqual(try withUnsafeMutableBytes(of: &byte) { try stream.read(into: $0) }, 1, item.name)
                 return source.readCount
             }
-            // pbzx は open の中で展開してから、もう一度 stream を作る。
-            let streams = item.name == "Payload" ? 2 : 1
-            XCTAssertEqual(try count(threads: 8), try count(threads: 1) + streams * item.rescan, item.name)
+            XCTAssertEqual(try count(threads: 8), try count(threads: 1), item.name)
         }
     }
 }

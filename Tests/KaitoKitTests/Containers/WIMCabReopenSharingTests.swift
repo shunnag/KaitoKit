@@ -2,7 +2,7 @@ import Foundation
 @testable import KaitoKit
 import XCTest
 
-/// WIM と CAB の reopen が、同じ options で新しく開いた reader と一覧・本文・誤りで区別できないこと。
+/// WIM の reopen が解析済みの一覧を共有し、WIM も CAB も同じ options で新しく開いた reader と一覧・本文・誤りで区別できないこと。
 /// KAITOKIT_WIM_CAB_SCALE_PROBE=1 で、30,000 entry の WIM と CAB の open（読む回数と byte 数も）と reopen の時間を `KAITOKIT-PROBE` 行で出す。
 /// KAITOKIT_WIM_CAB_SCALE_PROBE_DIR=<dir> は、同じ書庫を外の道具で測るために書き出す（どちらも無ければ skip）。
 final class WIMCabReopenSharingTests: XCTestCase {
@@ -95,9 +95,13 @@ final class WIMCabReopenSharingTests: XCTestCase {
                 options.decodeThreads = threads
                 options.inputLatency = latency
                 options.limits.parallelDecodeMemory = memory
+                source.reset()
                 let reopened = try primary.reopen(options: options)
+                if !fixture.isCab { XCTAssertEqual(source.bytesRead, 0, label) }
                 assertSame(reopened, try ArchiveReader.open(data: fixture.bytes, options: options), label)
+                source.reset()
                 let again = try reopened.reopen()
+                if !fixture.isCab { XCTAssertEqual(source.bytesRead, 0, label) }
                 XCTAssertEqual(again.entries, primary.entries, label)
                 XCTAssertEqual(contents(again), first, label)
             }

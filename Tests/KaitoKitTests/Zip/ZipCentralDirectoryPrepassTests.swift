@@ -410,6 +410,9 @@ final class ZipCentralDirectoryPrepassTests: XCTestCase {
             let source = CallCountingByteSource(DataByteSource(bytes))
             XCTAssertEqual(try ZipReader(source: source, options: ReaderOptions()).entries.map(\.name), ["a.txt", "b.txt"],
                            "distance=\(distance)")
+            // 窓に入らないときだけ locator を読む。読まずに済ませても広い探索が見つけるので、読取そのものを確かめる。
+            let end = UInt64(layout.endRecordOffset)
+            XCTAssertEqual(source.readRanges.contains(end - 20..<end), distance < 20, "distance=\(distance)")
         }
     }
 

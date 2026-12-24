@@ -12,6 +12,8 @@ final class LZWDecoder: Decompressor {
     /// code の一組（最大 8 個、幅と同じ byte 数）ずつ進む入力。
     private struct CodeReader {
         let source: any ByteSource
+        /// file と memory は窓の全体を読む。どこかが読めなければ、その窓の組は一つも渡さない。
+        let readsWholeWindow: Bool
         let endOffset: UInt64
         /// `LZWDecoder` が持つ固定長の窓。`read(into:)` は CodeReader を local に写すので、領域そのものは持たない。
         let window: UnsafeMutableBufferPointer<UInt8>
@@ -45,9 +47,11 @@ final class LZWDecoder: Decompressor {
 
         /// 使い終えた組を捨て、窓に少なくとも次の一組の `count` byte を入れる。
         ///
-        /// 先読みした範囲の失敗は、そこまでの組の出力より先に報告してはならない。先読みが失敗したら一組だけを
-        /// 読み直し、その結果に従う。同じ範囲を何度も先読みしないよう、範囲を抜けるまで続ける。
+        /// file と memory 以外の source（分割巻、container の中の範囲など）では、先読みした範囲の失敗を、そこまでの
+        /// 組の出力より先に報告してはならない。先読みが失敗したら一組だけを読み直し、その結果に従う。同じ範囲を
+        /// 何度も先読みしないよう、範囲を抜けるまで続ける。
         private mutating func refill(count: Int, remaining: Int) throws {
+            if readsWholeWindow { return try refillWholeWindow(remaining: remaining) }
             let base = window.baseAddress!
             let kept = windowCount - groupEnd
             if kept > 0 { memmove(base, base + groupEnd, kept) }
@@ -74,6 +78,25 @@ final class LZWDecoder: Decompressor {
                 guard actual > 0, actual <= missing else { throw KaitoError.truncated }
                 windowCount += actual
             }
+        }
+
+        /// 次の組の位置から窓の大きさまでを、`readByteRange` と同じ続け方と誤りで読む。
+        private mutating func refillWholeWindow(remaining: Int) throws {
+            // 失敗した後にもう一度呼ばれたら、途中まで入った窓を使わず、同じ範囲を初めから読む。
+            windowCount = 0
+            groupEnd = 0
+            let limit = min(remaining, window.count)
+            var filled = 0
+            while filled < limit {
+                let room = limit - filled
+                let actual = try source.read(
+                    into: UnsafeMutableRawBufferPointer(start: window.baseAddress! + filled, count: room),
+                    at: try Checked.add(sourceOffset, UInt64(filled))
+                )
+                guard actual > 0, actual <= room else { throw KaitoError.truncated }
+                filled += actual
+            }
+            windowCount = limit
         }
 
         mutating func nextCode() throws -> Int? {
@@ -144,7 +167,13 @@ final class LZWDecoder: Decompressor {
         let codesOffset = try Checked.add(offset, 3)
         // 窓は圧縮範囲の終わりを越えて読まない。
         self.window = .allocate(capacity: Int(min(UInt64(Self.windowSize), max(1, end - codesOffset))))
-        self.codeReader = CodeReader(source: source, endOffset: end, window: window, sourceOffset: codesOffset)
+        self.codeReader = CodeReader(
+            source: source,
+            readsWholeWindow: source is FileByteSource || source is DataByteSource,
+            endOffset: end,
+            window: window,
+            sourceOffset: codesOffset
+        )
         self.phrases = Array(repeating: Phrase(prefix: 0, length: 0, first: 0, last: 0), count: maximumCodeCount)
         self.nextDictionaryCode = firstDictionaryCode
     }

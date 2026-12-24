@@ -125,7 +125,7 @@ struct WIMHeader {
 }
 
 /// 圧縮 resource を chunk 単位で展開する。chunk 表（元サイズが 4 GiB 超なら 8 byte、それ以外 4 byte の
-/// 次 chunk 開始位置）→ chunk 列。格納サイズが展開後サイズと同じ chunk は無圧縮（黒箱で確定）。
+/// 次 chunk 開始位置）→ chunk 列。表は最初の read で読む。
 final class WIMResourceDecompressor: Decompressor {
     private let source: any ByteSource
     private let resource: WIMResourceHeader
@@ -134,11 +134,7 @@ final class WIMResourceDecompressor: Decompressor {
     private let limits: ReadLimits
     private let chunkCount: Int
     private let tableEntrySize: Int
-    private var chunkOffsets: [UInt64]?
-    private var nextChunk = 0
-    private var pending: [UInt8] = []
-    private var pendingOffset = 0
-    private var produced: UInt64 = 0
+    private var decoder: (any Decompressor)?
 
     init(source: any ByteSource, resource: WIMResourceHeader, chunkSize: UInt32, compression: WIMCompression, limits: ReadLimits) throws {
         self.source = source
@@ -165,10 +161,9 @@ final class WIMResourceDecompressor: Decompressor {
         guard try Checked.add(resource.offset, resource.packedSize) <= source.length else { throw KaitoError.truncated }
     }
 
-    var isFinished: Bool { produced == resource.originalSize && pendingOffset == pending.count }
+    var isFinished: Bool { decoder?.isFinished ?? (chunkCount == 0) }
 
-    private func loadTable() throws -> [UInt64] {
-        if let chunkOffsets { return chunkOffsets }
+    private func loadTable() throws -> WIMChunkTable {
         let tableBytes = try Checked.mul(UInt64(max(chunkCount - 1, 0)), UInt64(tableEntrySize))
         try Checked.size(tableBytes, limit: limits.maxMetadataSize)
         guard tableBytes <= resource.packedSize else { throw KaitoError.malformed("wim chunk table exceeds the resource") }
@@ -183,53 +178,16 @@ final class WIMResourceDecompressor: Decompressor {
             offsets.append(value)
         }
         offsets.append(resource.packedSize - tableBytes)
-        chunkOffsets = offsets
-        return offsets
+        return WIMChunkTable(source: source, resource: resource, base: try Checked.add(resource.offset, tableBytes), offsets: offsets,
+                             chunkSize: chunkSize, compression: compression, dictionarySizeLimit: limits.maxDictionarySize)
     }
 
     func read(into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
         guard !buffer.isEmpty, !isFinished else { return 0 }
-        if pendingOffset == pending.count {
-            try decodeNextChunk()
+        if decoder == nil {
+            let table = try loadTable()
+            decoder = WIMChunkDecompressor(table: table, chunks: 0..<table.count)
         }
-        let count = min(buffer.count, pending.count - pendingOffset)
-        pending.withUnsafeBytes { bytes in
-            buffer.baseAddress!.copyMemory(from: bytes.baseAddress!.advanced(by: pendingOffset), byteCount: count)
-        }
-        pendingOffset += count
-        return count
-    }
-
-    private func decodeNextChunk() throws {
-        let offsets = try loadTable()
-        guard nextChunk < chunkCount else { throw KaitoError.truncated }
-        let tableBytes = UInt64(max(chunkCount - 1, 0) * tableEntrySize)
-        let start = try Checked.add(Checked.add(resource.offset, tableBytes), offsets[nextChunk])
-        let length = offsets[nextChunk + 1] - offsets[nextChunk]
-        let remaining = resource.originalSize - produced
-        let outputSize = Int(min(UInt64(chunkSize), remaining))
-        guard length <= UInt64(chunkSize) + 1024 * 64 else { throw KaitoError.malformed("wim compressed chunk too large") }
-        let input = try readByteRange(source: source, offset: start, count: Int(length))
-        let output: [UInt8]
-        if input.count == outputSize {
-            output = input
-        } else {
-            switch compression {
-            case .none:
-                throw KaitoError.malformed("wim stored chunk size")
-            case .lzx:
-                // 黒箱で確定した WIM 変種: E8 header bit 無し、変換サイズ 12,000,000、window 32 KiB。
-                let decoder = try LZXDecoder(windowBits: 15, outputSize: UInt64(outputSize), dictionarySizeLimit: limits.maxDictionarySize,
-                                             intelHeader: false, fixedTranslationSize: 12_000_000, wimVariant: true)
-                output = try decoder.decodeFrame(input: input, outputSize: outputSize)
-            case .xpress:
-                output = try XpressHuffmanDecoder.decode(input, outputSize: outputSize)
-            }
-        }
-        guard output.count == outputSize else { throw KaitoError.malformed("wim chunk expanded to \(output.count) bytes") }
-        pending = output
-        pendingOffset = 0
-        produced += UInt64(outputSize)
-        nextChunk += 1
+        return try decoder!.read(into: buffer)
     }
 }

@@ -1,9 +1,11 @@
+import Darwin
 import Foundation
 @testable import KaitoKit
 import XCTest
 
-/// `.Z` の入力を窓で読んでも、code の一組（幅と同じ byte 数）ずつ読む変更前の decoder と同じ位置まで復号し、
-/// 同じ誤りになることを確かめる。包んだ source と分割巻が対象。
+/// `.Z` の入力をどの source からも一つの窓で読んでも、変更前の decoder と同じ位置まで復号し、同じ誤りになることを
+/// 確かめる。包んだ source と分割巻は失敗した組（幅と同じ byte 数）の手前まで、file と memory は失敗した 64 KiB の
+/// 窓の手前までを返す。
 final class LZWSourceWindowPrefixTests: XCTestCase {
     private static let window = 64 * 1_024
 
@@ -41,6 +43,108 @@ final class LZWSourceWindowPrefixTests: XCTestCase {
                 // 境目より後ろの失敗でも、二つの区間をまたぐ読み出しは全体が throw する。
                 try compare(joined(faulty, at: UInt64(max(4, fault - random.int(min(fault, 30) + 1)))), label)
             }
+        }
+    }
+
+    /// file は、読めない byte を含む窓からは何も出さない。値は変更前の decoder で確かめた。
+    func testFailingFileDeliversNothingFromTheFailingWindow() throws {
+        let directory = try TestFixtures.makeTemporaryDirectory(label: "lzw-file")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // 幅 9 の組は窓の終わりで 7 byte 余る。窓は 3、65_532、131_061 から始まる。
+        let literals = noise(count: 130_000, seed: 5)
+        let literalStream = LZWStreamWriter.literals(literals)
+        XCTAssertEqual(literalStream.count, 146_253)
+        // `ends` の最後が読めない位置。手前の値は、そこで読み出しが一度短く終わって続きが読めることを表す。
+        for (ends, count) in [
+            ([3], 0), ([4], 0), ([30_000], 0), ([20_000, 65_538], 0),
+            ([65_539], 58_248), ([65_541], 58_248), ([40_000, 100_000], 58_248), ([131_067], 58_248),
+            ([131_068], 116_496), ([20_000, 90_000, 140_000], 116_496), ([146_252], 116_496)
+        ] {
+            try expectFile(literalStream, ends: ends, chunk: 8, prefix: literals[..<count], in: directory)
+        }
+        // 窓は幅 16 で 65_539 から、CLEAR を挟んで幅 15 で 131_062 から始まる。
+        let phrases = longPayload()
+        let phraseStream = try LZWStreamWriter.encode(phrases, maximumBits: 16, clearAt: [90_000])
+        XCTAssertEqual(phraseStream.count, 150_336)
+        for (ends, count) in [
+            ([65_538], 0), ([65_539], 51_299), ([30_000, 131_074], 51_299), ([131_075], 113_330)
+        ] {
+            try expectFile(phraseStream, ends: ends, chunk: 1, prefix: phrases[..<count], in: directory)
+        }
+    }
+
+    func testFailingFilesMatchTheFrozenDecoder() throws {
+        let directory = try TestFixtures.makeTemporaryDirectory(label: "lzw-file")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let payload = longPayload()
+        let stream = try LZWStreamWriter.encode(payload, maximumBits: 16, clearAt: [90_000])
+        let whole = try compareFile(stream, ends: [stream.count], in: directory)
+        XCTAssertTrue(whole.outcome.output == payload)
+        // 先頭は header。残りが窓。
+        let windows = whole.reads.dropFirst()
+        XCTAssertEqual(windows.map(\.count), [Self.window, Self.window, stream.count - windows.last!.lowerBound])
+
+        var random = Generator(state: 0x2026_1224_90)
+        var positions = Set(3..<14)
+        for window in windows {
+            positions.formUnion(window.lowerBound - 1...window.lowerBound + 1)
+            positions.formUnion(window.upperBound - 1...window.upperBound + 1)
+        }
+        for _ in 0..<16 { positions.insert(random.int(stream.count)) }
+        for fault in positions.sorted() where (3..<stream.count).contains(fault) {
+            let pieces = Set((0..<3).map { _ in 1 + random.int(fault) } + [fault]).sorted()
+            for ends in [[fault], pieces] {
+                for mode in [FaultySource.Mode.failing, .missing] {
+                    try compareFile(stream, ends: ends, mode: mode, in: directory)
+                }
+            }
+        }
+        // 短く終わる読み出しが続いても、全部読めれば窓の境目は変わらない。
+        try compareFile(stream, ends: [2, 9, 30_000, 65_539, 65_540, 131_000, stream.count], in: directory)
+    }
+
+    /// 失敗の後にもう一度読むと、途中まで入った窓を使わずに、失敗した窓の初めから読み直す。
+    func testReadingAgainAfterAFileFailureStartsAtTheFailingWindow() throws {
+        let directory = try TestFixtures.makeTemporaryDirectory(label: "lzw-file")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let payload = noise(count: 130_000, seed: 5)
+        let stream = LZWStreamWriter.literals(payload)
+        let file = try StagedFile(stream, ends: [100_000], mode: .missing, in: directory)
+        let decoder = try LZWDecoder(source: file.source)
+        let first = try outcome(decoder, chunk: 8)
+        XCTAssertEqual(first.output.count, 58_248)
+        XCTAssertEqual(first.error, "\(KaitoError.truncated)")
+        let second = try outcome(decoder, chunk: 8)
+        XCTAssertEqual(second.output.count, 0)
+        XCTAssertEqual(second.error, "\(KaitoError.truncated)")
+        file.extend(to: stream.count)
+        let rest = try outcome(decoder, chunk: 8)
+        XCTAssertNil(rest.error)
+        XCTAssertTrue(first.output + rest.output == payload)
+    }
+
+    /// file を包んだ source は file として扱わず、失敗した組の手前まで返す。
+    func testWrappedFilesStillDeliverUpToTheFailingGroup() throws {
+        let directory = try TestFixtures.makeTemporaryDirectory(label: "lzw-file")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let payload = noise(count: 130_000, seed: 5)
+        let stream = LZWStreamWriter.literals(payload)
+        for fault in [3, 30_000, 65_538, 65_541, 100_000, 131_068, 146_252] {
+            let file = try StagedFile(stream, ends: [fault], mode: .missing, in: directory)
+            let wrapped = try BoundedByteSource(source: file.source, baseOffset: 0, length: file.source.length)
+            let result = try outcome(LZWDecoder(source: wrapped), chunk: 8)
+            XCTAssertTrue(result.output == Array(payload[..<((fault - 3) / 9 * 8)]), "\(fault): \(result.output.count)")
+            XCTAssertEqual(result.error, "\(KaitoError.truncated)", "\(fault)")
+        }
+    }
+
+    /// memory の読み出しは失敗しない。途中で切れた stream も含めて、出力と誤りだけを比べる。
+    func testMemorySourcesMatchTheFrozenDecoder() throws {
+        let payload = longPayload()
+        let stream = try LZWStreamWriter.encode(payload, maximumBits: 16, clearAt: [90_000])
+        XCTAssertTrue(try outcome(LZWDecoder(source: DataByteSource(data: Data(stream))), chunk: 65_536).output == payload)
+        for cut in [3, 4, 12, 65_538, 65_539, 65_540, 131_061, 131_075, stream.count - 1, stream.count] {
+            try compare(DataByteSource(data: Data(stream[..<cut])), "cut \(cut)")
         }
     }
 
@@ -128,6 +232,50 @@ final class LZWSourceWindowPrefixTests: XCTestCase {
             + "expected \(reference.output.count) byte", file: file, line: line)
     }
 
+    private func expectFile(_ stream: [UInt8], ends: [Int], chunk: Int, prefix: ArraySlice<UInt8>, in directory: URL,
+                            file: StaticString = #filePath, line: UInt = #line) throws {
+        let failures: [(FaultySource.Mode, KaitoError)] = [(.failing, .io(EBADF)), (.missing, .truncated)]
+        for (mode, error) in failures {
+            let result = try fileOutcome(stream, ends: ends, mode: mode, chunk: chunk, in: directory) {
+                try LZWDecoder(source: $0)
+            }.outcome
+            XCTAssertEqual(result.output.count, prefix.count, "\(mode) at \(ends)", file: file, line: line)
+            XCTAssertTrue(result.output == Array(prefix), "\(mode) at \(ends)", file: file, line: line)
+            XCTAssertEqual(result.error, "\(error)", "\(mode) at \(ends)", file: file, line: line)
+        }
+    }
+
+    /// 出力と誤りに加えて、file のどの範囲を読んだかも比べる。
+    @discardableResult
+    private func compareFile(_ stream: [UInt8], ends: [Int], mode: FaultySource.Mode = .missing, in directory: URL,
+                             file: StaticString = #filePath, line: UInt = #line) throws
+        -> (outcome: Outcome, reads: [Range<Int>]) {
+        let reference = try fileOutcome(stream, ends: ends, mode: mode, chunk: 4_096, in: directory) {
+            try FrozenLZWDecoder(source: $0)
+        }
+        let actual = try fileOutcome(stream, ends: ends, mode: mode, chunk: 4_096, in: directory) {
+            try LZWDecoder(source: $0)
+        }
+        let label = "\(mode) at \(ends)"
+        XCTAssertEqual(actual.outcome.error, reference.outcome.error, label, file: file, line: line)
+        XCTAssertTrue(actual.outcome == reference.outcome, "\(label): \(actual.outcome.output.count) byte, "
+            + "expected \(reference.outcome.output.count) byte", file: file, line: line)
+        XCTAssertEqual(actual.reads, reference.reads, label, file: file, line: line)
+        return actual
+    }
+
+    private func fileOutcome(_ stream: [UInt8], ends: [Int], mode: FaultySource.Mode, chunk: Int, in directory: URL,
+                             decoder: (FileByteSource) throws -> any Decompressor) throws
+        -> (outcome: Outcome, reads: [Range<Int>]) {
+        let file = try StagedFile(stream, ends: ends, mode: mode, in: directory)
+        let result = try FileByteSource.$testingDidRead.withValue({ _, offset, count in
+            file.didRead(at: Int(offset), count: count)
+        }) {
+            try outcome(decoder(file.source), chunk: chunk)
+        }
+        return (result, file.reads)
+    }
+
     private func outcome(_ decoder: any Decompressor, chunk: Int) throws -> Outcome {
         var result = Outcome()
         var buffer = [UInt8](repeating: 0xA5, count: chunk)
@@ -163,6 +311,11 @@ final class LZWSourceWindowPrefixTests: XCTestCase {
             + (0..<30_000).map { UInt8(truncatingIfNeeded: $0 &* 73 &+ $0 / 251) }
     }
 
+    /// 窓が三つ要る長さ。
+    private func longPayload() -> [UInt8] {
+        noise(count: 60_000, seed: 3) + [UInt8](repeating: 0x41, count: 9_000) + noise(count: 60_000, seed: 4)
+    }
+
     private func noise(count: Int, seed: UInt64) -> [UInt8] {
         var random = Generator(state: seed &* 0x9E37_79B9_7F4A_7C15 | 1)
         return (0..<count).map { _ in UInt8(random.int(256)) }
@@ -190,6 +343,51 @@ final class LZWSourceWindowPrefixTests: XCTestCase {
             buffer.copyBytes(from: bytes[start..<end])
             if failing, mode == .failing { throw Failure() }
             return end - start
+        }
+    }
+
+    /// 開いたときの長さより短い実 file。読み出しが今の終わりに届くたびに、`ends` の次の位置まで書き足す。
+    /// 最後まで足した後は、その先が 0 byte になる（missing）か、descriptor が読めなくなる（failing）。
+    private final class StagedFile: @unchecked Sendable {
+        let source: FileByteSource
+        private(set) var reads: [Range<Int>] = []
+        private let bytes: [UInt8]
+        private let mode: FaultySource.Mode
+        private var ends: ArraySlice<Int>
+        private var end = 0
+        private let writer: Int32
+        /// `source` が所有する。
+        private let reader: Int32
+
+        init(_ bytes: [UInt8], ends: [Int], mode: FaultySource.Mode, in directory: URL) throws {
+            let path = directory.appendingPathComponent(UUID().uuidString).path
+            writer = Darwin.open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+            reader = Darwin.open(path, O_RDONLY | O_CLOEXEC)
+            guard writer >= 0, reader >= 0 else { throw KaitoError.io(errno) }
+            source = FileByteSource(takingOwnershipOfValidatedDescriptor: reader, length: UInt64(bytes.count))
+            self.bytes = bytes
+            self.mode = mode
+            self.ends = ends.dropFirst()
+            extend(to: ends[0])
+        }
+
+        deinit { Darwin.close(writer) }
+
+        func extend(to newEnd: Int) {
+            let count = bytes[end..<newEnd].withUnsafeBytes { Darwin.pwrite(writer, $0.baseAddress, $0.count, off_t(end)) }
+            XCTAssertEqual(count, newEnd - end)
+            end = newEnd
+        }
+
+        func didRead(at offset: Int, count: Int) {
+            reads.append(offset..<offset + count)
+            guard offset + count == end, end < bytes.count else { return }
+            if let next = ends.popFirst() {
+                extend(to: next)
+            } else if mode == .failing {
+                // 書き込み専用の descriptor からの pread は EBADF になる。
+                XCTAssertEqual(Darwin.dup2(writer, reader), reader)
+            }
         }
     }
 

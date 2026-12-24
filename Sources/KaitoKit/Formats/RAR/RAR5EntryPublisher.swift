@@ -507,12 +507,7 @@ enum RAR5EntryPublisher {
                     : (zeroBodyRedirection ? 0 : item.unpackedSize)
                 let publishedPackedSize = zeroBodyRedirection ? 0 : item.packedSize
                 var specific = specificCache.value(for: item)
-                if let hash = item.extras.hash {
-                    specific["hash"] = hash.digest.map {
-                        let digits = String($0, radix: 16)
-                        return $0 < 16 ? "0" + digits : digits
-                    }.joined()
-                }
+                if let hash = item.extras.hash { specific["hash"] = HexEncoding.lowercase(hash.digest) }
                 if let version = item.extras.version { specific["fileVersion"] = String(version) }
                 if let redirection = item.extras.redirection {
                     specific["linkPath"] = redirection.target

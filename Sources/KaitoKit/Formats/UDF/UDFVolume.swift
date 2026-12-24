@@ -391,13 +391,22 @@ final class UDFVolume {
                 throw KaitoError.malformed("udf metadata file extent outside the partition")
             }
             runs.append(UDFMetadataRun(metadataBlock: metadataBlock, physicalBlock: allocation.block, blocks: blocks))
-            metadataBlock = try UInt32(Checked.add(UInt64(metadataBlock), UInt64(blocks)))
+            // partition は 2^32 block に届かないので、合計が 32 bit に収まらない metadata file は extent が重なっている。
+            metadataBlock = try Self.block(metadataBlock, advancedBy: UInt64(blocks), label: "metadata file")
         }
         guard !runs.isEmpty else { throw KaitoError.malformed("udf metadata file is empty") }
         return runs
     }
 
     // MARK: - block access
+
+    /// `block` から `count` だけ先の block 番号。4/7.1 の lb_addr は block 番号を 32 bit で持つので、収まらなければ誤りにする。
+    static func block(_ block: UInt32, advancedBy count: UInt64, label: String) throws -> UInt32 {
+        guard let result = UInt32(exactly: try Checked.add(UInt64(block), count)) else {
+            throw KaitoError.malformed("udf \(label) block number overflow")
+        }
+        return result
+    }
 
     /// ICB entry の読み取りで予算に加算する量。block 全体ではなく保持する descriptor 相当。
     static let entryCharge: UInt64 = 512

@@ -105,6 +105,34 @@ final class UDFBlockCountOverflowTests: XCTestCase {
         }
     }
 
+    /// ちょうど 2^32 block、1 block だけ多い並び、越えた後も続く並び。
+    func testMetadataFileReaching32BitsOfBlocksIsMalformed() throws {
+        let full = Self.fullFile
+        let lists: [[UInt32]] = [Array(full.dropLast()) + [8_192], full + [2], full + [Self.largestExtent, 1]]
+        for extents in lists {
+            let source = try Self.metadataImage(main: extents, mirror: [])
+            XCTAssertThrowsError(try ArchiveReader.open(source: source)) {
+                XCTAssertEqual($0 as? KaitoError, .malformed("udf metadata file block number overflow"))
+            }
+        }
+    }
+
+    func testMirrorReplacesAMetadataFileReaching32BitsOfBlocks() throws {
+        let reader = try ArchiveReader.open(source: Self.metadataImage(main: Self.fullFile + [1], mirror: [Self.largestExtent]))
+        XCTAssertEqual(reader.entries.map(\.name), ["body"])
+        XCTAssertEqual(try reader.read(reader.entries[0]), Data("body".utf8))
+    }
+
+    func testMirrorReaching32BitsOfBlocksIsIgnored() throws {
+        let source = try Self.metadataImage(main: [Self.largestExtent], mirror: Self.fullFile + [1])
+        guard case .metadata(let runs, let mirror) = try UDFVolume(source: source, limits: ReadLimits()).partitions[1].kind else {
+            return XCTFail("metadata partition expected")
+        }
+        XCTAssertEqual(runs.map(\.blocks), [Self.largestExtent])
+        XCTAssertNil(mirror)
+        XCTAssertEqual(try ArchiveReader.open(source: source).entries.map(\.name), ["body"])
+    }
+
     // MARK: - block 番号
 
     /// 2^32 − 1 block の partition の、最後の四つの block（FSD、「body」の ICB、root directory の本文と ICB）に置いた木。
@@ -128,6 +156,16 @@ final class UDFBlockCountOverflowTests: XCTestCase {
                 XCTAssertThrowsError(try entry(blocks: blocks), "\(layout.name) \(blocks)") {
                     XCTAssertEqual($0 as? KaitoError, .malformed("udf block 4294967295 outside partition 0"), "\(layout.name) \(blocks)")
                 }
+            }
+        }
+    }
+
+    func testBlockNumberBeyond32BitsIsMalformed() throws {
+        XCTAssertEqual(try UDFVolume.block(.max - 1, advancedBy: 1, label: "extent"), .max)
+        XCTAssertEqual(try UDFVolume.block(0, advancedBy: 0xFFFF_FFFF, label: "extent"), .max)
+        for (block, count) in [(.max, 1), (1, 0xFFFF_FFFF), (0, 1 << 32)] as [(UInt32, UInt64)] {
+            XCTAssertThrowsError(try UDFVolume.block(block, advancedBy: count, label: "extent"), "\(block) \(count)") {
+                XCTAssertEqual($0 as? KaitoError, .malformed("udf extent block number overflow"), "\(block) \(count)")
             }
         }
     }

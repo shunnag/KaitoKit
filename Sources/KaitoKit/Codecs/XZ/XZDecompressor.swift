@@ -53,6 +53,18 @@ final class XZDecompressor: Decompressor {
         )
     }
 
+    /// 検証済みの配置から作り、枠を読み直さない。recorder には、走査で渡すのと同じ通知を配置から渡す。
+    /// `layout` は、同じ `source` の全体を同じ `limits` の辞書上限で `XZResourceValidator.validate` が検証した結果に限る。
+    convenience init(source: any ByteSource, layout: XZStreamLayout, limits: ReadLimits,
+                     recorder: CompressedTarMapRecorder? = nil) throws {
+        if let recorder { layout.replay(into: recorder) }
+        let window = try BoundedByteSource(source: source, baseOffset: 0, length: source.length)
+        try self.init(
+            Prepared(source: source, offset: 0, end: window.length, window: window, layout: layout),
+            limits: limits, recorder: recorder
+        )
+    }
+
     /// 入力を一度だけ検証し、直列の decoder を選ぶ。規則は `ParallelXZDecompressor` の直列の枝と同じで、
     /// LZMA2 だけの chain は KaitoKit の decoder、それ以外は Compression で復号する。
     ///

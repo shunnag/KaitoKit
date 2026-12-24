@@ -41,10 +41,10 @@ final class XZLayoutRecorderReplayTests: XCTestCase {
             Path(name: "factory", walks: (1, 1), rereadsBlocks: true) { try factory($0, $1, native: true) },
             Path(name: "factory, Compression", walks: (1, 1), rereadsBlocks: false) { try factory($0, $1, native: false) },
             Path(name: oneWorkerName, walks: (1, 1), rereadsBlocks: true) { try parallel($0, $1, workers: 1, native: true) },
-            Path(name: oneWorkerCompressionName, walks: (2, 2), rereadsBlocks: false) { try parallel($0, $1, workers: 1, native: false) },
+            Path(name: oneWorkerCompressionName, walks: (1, 1), rereadsBlocks: false) { try parallel($0, $1, workers: 1, native: false) },
             Path(name: "workers", walks: (1, 1), rereadsBlocks: true) { try parallel($0, $1, workers: 8, native: true) },
             Path(name: "workers, Compression", walks: (1, 1), rereadsBlocks: true) { try parallel($0, $1, workers: 8, native: false) },
-            Path(name: sizeMismatchName, walks: (2, 2), rereadsBlocks: false) {
+            Path(name: sizeMismatchName, walks: (1, 1), rereadsBlocks: false) {
                 try parallel($0, $1, workers: 8, native: true, expectedSize: .max)
             }
         ]

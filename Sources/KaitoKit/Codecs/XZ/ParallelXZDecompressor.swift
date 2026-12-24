@@ -2,7 +2,7 @@ public import Foundation
 
 /// XZ の連続 block を上限付き worker で復号し、job の順に出力する。
 /// 複数 stream、単一 block、保持量の上限で並列化できない入力は直列に渡す。
-/// 枠の走査は計画時に行い、recorder にはその配置を渡す。Compression で直列に復号するときだけ、もう一度行う。
+/// 枠の走査は計画時の一度だけで、recorder と直列の decoder にはその配置を渡す。
 /// throw と deinit は worker を待たずに放棄する。throw 後の instance は再利用しない。
 final class ParallelXZDecompressor: Decompressor {
     private static let defaultTargetJobOutput = 16 * 1_048_576
@@ -153,7 +153,7 @@ final class ParallelXZDecompressor: Decompressor {
         // the original streaming decoder's error and partial-output behavior.
         guard let decodedSizeHint, expectedSize == nil || expectedSize == decodedSizeHint else {
             diagnostics?.fallBack()
-            serial = try XZDecompressor(source: source, limits: limits, recorder: recorder)
+            serial = try XZDecompressor(source: source, layout: layout, limits: limits, recorder: recorder)
             return
         }
         // RISC-V は Compression が扱えないため必ず native にする。その stream は
@@ -195,7 +195,7 @@ final class ParallelXZDecompressor: Decompressor {
             serial = XZNativeDecompressor(source: source, layout: layout, limits: limits, recorder: recorder,
                                           diagnostics: diagnostics)
         } else {
-            serial = try XZDecompressor(source: source, limits: limits, recorder: recorder)
+            serial = try XZDecompressor(source: source, layout: layout, limits: limits, recorder: recorder)
         }
     }
     deinit { workers?.abandon() }

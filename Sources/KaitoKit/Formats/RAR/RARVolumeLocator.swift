@@ -16,6 +16,19 @@ enum RARVolumeNaming: Sendable {
     case rar5
 }
 
+/// The old names of continuation volumes: .r00 to .r99, then .s00, up to .z99.
+enum RAROldVolumeNaming {
+    /// The extension of the volume after `volumeNumber - 1` others, nil past .z99.
+    static func fileExtension(volumeNumber: UInt64) -> String? {
+        let ordinal = volumeNumber - 1
+        let letterOffset = ordinal / 100
+        guard letterOffset <= UInt64(UInt8(ascii: "z") - UInt8(ascii: "r")) else { return nil }
+        let letter = Character(UnicodeScalar(UInt8(ascii: "r") + UInt8(letterOffset)))
+        let digits = String(ordinal % 100)
+        return String(letter) + String(repeating: "0", count: 2 - digits.count) + digits
+    }
+}
+
 struct RARLocatedVolume: Sendable {
     let number: UInt64
     let url: URL?
@@ -200,16 +213,10 @@ final class RARVolumeLocator {
             guard firstExtension == "rar" || firstExtension == "exe" else {
                 throw KaitoError.malformed("RAR4 old-numbered first volume is not .rar")
             }
-            let ordinal = volumeNumber - 1
-            let letterOffset = ordinal / 100
-            guard letterOffset <= UInt64(UInt8(ascii: "z") - UInt8(ascii: "r")) else {
+            guard let suffix = RAROldVolumeNaming.fileExtension(volumeNumber: volumeNumber) else {
                 throw KaitoError.limitExceeded("RAR4 old volume number is too large")
             }
-            let letter = Character(UnicodeScalar(UInt8(ascii: "r") + UInt8(letterOffset)))
-            let digits = String(ordinal % 100)
-            let suffix = String(repeating: "0", count: 2 - digits.count) + digits
-            return firstURL.deletingPathExtension().lastPathComponent
-                + "." + String(letter) + suffix
+            return firstURL.deletingPathExtension().lastPathComponent + "." + suffix
 
         case .rar4New, .rar5:
             let fallbackPrefix = firstURL.deletingPathExtension().lastPathComponent

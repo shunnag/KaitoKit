@@ -70,13 +70,9 @@ final class RAR13VolumeLocator {
         guard fileExtension == "rar" || fileExtension == "exe" else {
             throw KaitoError.malformed("RAR1.3 old-numbered first volume is not .rar")
         }
-        let ordinal = volumeNumber - 1
-        let letterOffset = ordinal / 100
-        guard letterOffset <= UInt64(UInt8(ascii: "z") - UInt8(ascii: "r")) else {
+        guard let suffix = RAROldVolumeNaming.fileExtension(volumeNumber: volumeNumber) else {
             throw KaitoError.limitExceeded("RAR1.3 volume number is too large")
         }
-        let letter = Character(UnicodeScalar(UInt8(ascii: "r") + UInt8(letterOffset)))
-        let digits = String(format: "%02d", ordinal % 100)
-        return firstURL.deletingPathExtension().lastPathComponent + "." + String(letter) + digits
+        return firstURL.deletingPathExtension().lastPathComponent + "." + suffix
     }
 }

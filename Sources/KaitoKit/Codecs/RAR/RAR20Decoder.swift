@@ -43,7 +43,9 @@ final class RAR20Decoder: Decompressor {
     private static let shortBits = [2, 2, 3, 4, 5, 6, 6, 6]
 
     final class SolidState {
-        var window = [UInt8](repeating: 0, count: RAR20Decoder.windowSize)
+        /// The position wraps at windowSize, also where a member's own window is shorter. Matches are
+        /// checked against historySize, so a byte is read only after it was written.
+        fileprivate let window: UnsafeMutableBufferPointer<UInt8>
         var windowPosition = 0
         var historySize = 0
         var oldDistances = SIMD4<Int>.zero
@@ -61,7 +63,17 @@ final class RAR20Decoder: Decompressor {
         var tablesWereRead = false
         var mode: RAR20Decoder.BlockMode = .lz
 
-        init(dictionarySize: UInt64) throws {}
+        init(dictionarySize: UInt64) throws {
+            window = .allocate(capacity: RAR20Decoder.windowSize)
+            window.initialize(repeating: 0)
+        }
+
+        /// The state of one member that no other member continues. Its window holds what the member writes.
+        fileprivate init(memberSize: UInt64) {
+            window = .allocate(capacity: Int(min(memberSize, UInt64(RAR20Decoder.windowSize))))
+        }
+
+        deinit { window.deallocate() }
     }
 
     private let state: SolidState
@@ -105,7 +117,7 @@ final class RAR20Decoder: Decompressor {
         let count = try Checked.toInt(compressedSize)
         let input = try readByteRange(source: source, offset: offset, count: count)
         bits = MSBFirstBitReader(bytes: input)
-        state = try suppliedSolidState ?? SolidState(dictionarySize: dictionarySize)
+        state = suppliedSolidState ?? SolidState(memberSize: expectedSize)
         self.expectedSize = expectedSize
         if expectedSize > 0, !isSolid || !state.tablesWereRead { try readTables(&bits) }
         finished = expectedSize == 0
@@ -117,12 +129,10 @@ final class RAR20Decoder: Decompressor {
         do {
             let limit = Int(min(UInt64(buffer.count), expectedSize - produced))
             let output = buffer.baseAddress!.assumingMemoryBound(to: UInt8.self)
-            try state.window.withUnsafeMutableBufferPointer { storage in
-                let window = storage.baseAddress!
-                try decode(&bits, into: output, limit: limit, window: window)
-                appendLZHistory(window: window, windowMask: Self.windowMask, windowPosition: &state.windowPosition,
-                                output: output, count: limit)
-            }
+            let window = state.window.baseAddress!
+            try decode(&bits, into: output, limit: limit, window: window)
+            appendLZHistory(window: window, windowMask: Self.windowMask, windowPosition: &state.windowPosition,
+                            output: output, count: limit)
             state.historySize = min(state.historySize + min(limit, Self.windowSize), Self.windowSize)
             produced += UInt64(limit)
             finished = produced == expectedSize

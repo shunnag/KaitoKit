@@ -44,20 +44,24 @@ final class AppleArchiveReader: FormatReader {
     private static let defaultAllocationCap: UInt64 = 32 * 1_024 * 1_024
     /// 検出時に先頭 block の展開へ渡す圧縮 byte の上限。これで先頭 10 byte を得られなければ判断を保留する。
     private static let probeInputLimit = 4 * 1_024 * 1_024
-    private static var keyDAT: ArchiveHeader.FieldKey { ArchiveHeader.FieldKey("DAT") }
-    private static var keyLNK: ArchiveHeader.FieldKey { ArchiveHeader.FieldKey("LNK") }
-    private static var keyMOD: ArchiveHeader.FieldKey { ArchiveHeader.FieldKey("MOD") }
-    private static var keyMTM: ArchiveHeader.FieldKey { ArchiveHeader.FieldKey("MTM") }
-    private static var keyUID: ArchiveHeader.FieldKey { ArchiveHeader.FieldKey("UID") }
-    private static var keyGID: ArchiveHeader.FieldKey { ArchiveHeader.FieldKey("GID") }
-    private static var keyHLC: ArchiveHeader.FieldKey { ArchiveHeader.FieldKey("HLC") }
-    private static var keyCLC: ArchiveHeader.FieldKey { ArchiveHeader.FieldKey("CLC") }
-    private static var keySLC: ArchiveHeader.FieldKey { ArchiveHeader.FieldKey("SLC") }
-    private static var keySIZ: ArchiveHeader.FieldKey { ArchiveHeader.FieldKey("SIZ") }
-    private static var keyXAT: ArchiveHeader.FieldKey { ArchiveHeader.FieldKey("XAT") }
-    private static var keyACL: ArchiveHeader.FieldKey { ArchiveHeader.FieldKey("ACL") }
-    private static var keySH2: ArchiveHeader.FieldKey { ArchiveHeader.FieldKey("SH2") }
-    private static var keyCKS: ArchiveHeader.FieldKey { ArchiveHeader.FieldKey("CKS") }
+
+    /// 一覧に使う field の key。比較のたびに文字列から作り直さないよう、header の走査の前に一度だけ作る。
+    private struct FieldKeys {
+        let dat = ArchiveHeader.FieldKey("DAT")
+        let lnk = ArchiveHeader.FieldKey("LNK")
+        let mod = ArchiveHeader.FieldKey("MOD")
+        let mtm = ArchiveHeader.FieldKey("MTM")
+        let uid = ArchiveHeader.FieldKey("UID")
+        let gid = ArchiveHeader.FieldKey("GID")
+        let hlc = ArchiveHeader.FieldKey("HLC")
+        let clc = ArchiveHeader.FieldKey("CLC")
+        let slc = ArchiveHeader.FieldKey("SLC")
+        let siz = ArchiveHeader.FieldKey("SIZ")
+        let xat = ArchiveHeader.FieldKey("XAT")
+        let acl = ArchiveHeader.FieldKey("ACL")
+        let sh2 = ArchiveHeader.FieldKey("SH2")
+        let cks = ArchiveHeader.FieldKey("CKS")
+    }
 
     private struct BlobRecord: Sendable {
         let offset: UInt64
@@ -297,6 +301,7 @@ final class AppleArchiveReader: FormatReader {
             let cksum: UInt32?
             let sha256Hex: String?
         }
+        let keys = FieldKeys()
         var drafts: [Draft] = []
         var metadataBytes: UInt64 = 0
         var offset: UInt64 = 0
@@ -345,34 +350,34 @@ final class AppleArchiveReader: FormatReader {
                 case let .blob(key, size, _):
                     let next = try Checked.add(cursor, size)
                     guard next <= decompressedLength else { throw KaitoError.truncated }
-                    if key == Self.keyDAT {
+                    if key == keys.dat {
                         dataOffset = cursor
                         dataSize = size
-                    } else if key == Self.keyXAT {
+                    } else if key == keys.xat {
                         hasXattr = true
-                    } else if key == Self.keyACL {
+                    } else if key == keys.acl {
                         hasACL = true
                     }
                     cursor = next
                 case let .string(key, value):
-                    if key == Self.keyLNK { linkPath = value }
+                    if key == keys.lnk { linkPath = value }
                 case let .uint(key, value):
-                    if key == Self.keyMOD { posixMode = UInt16(value & 0o7777) }
-                    else if key == Self.keyUID { uid = value }
-                    else if key == Self.keyGID { gid = value }
-                    else if key == Self.keySIZ { declaredSize = value }
-                    else if key == Self.keyHLC { hardLinkCluster = hardLinkCluster ?? value }
-                    else if key == Self.keyCLC { cloneCluster = cloneCluster ?? value }
-                    else if key == Self.keySLC { sameContentCluster = sameContentCluster ?? value }
+                    if key == keys.mod { posixMode = UInt16(value & 0o7777) }
+                    else if key == keys.uid { uid = value }
+                    else if key == keys.gid { gid = value }
+                    else if key == keys.siz { declaredSize = value }
+                    else if key == keys.hlc { hardLinkCluster = hardLinkCluster ?? value }
+                    else if key == keys.clc { cloneCluster = cloneCluster ?? value }
+                    else if key == keys.slc { sameContentCluster = sameContentCluster ?? value }
                 case let .timespec(key, value):
-                    if key == Self.keyMTM {
+                    if key == keys.mtm {
                         let seconds = Double(value.tv_sec) + Double(value.tv_nsec) / 1_000_000_000.0
                         modDate = Date(timeIntervalSince1970: seconds)
                     }
                 case let .hash(key, hashFunction, bytes):
-                    if key == Self.keySH2, hashFunction == .sha256, bytes.count == 32 {
+                    if key == keys.sh2, hashFunction == .sha256, bytes.count == 32 {
                         expectedSHA256 = HexEncoding.lowercase(bytes)
-                    } else if key == Self.keyCKS, hashFunction == .crc32, bytes.count == 4 {
+                    } else if key == keys.cks, hashFunction == .crc32, bytes.count == 4 {
                         // AADefs.h: POSIX 1003.2-1992 の 32 bit CRC。little-endian で格納される。
                         expectedCksum = LittleEndian.uint32(Array(bytes), at: 0)
                     }

@@ -306,7 +306,13 @@ final class RARVolumeLocator {
             throw KaitoError.malformed("RAR5 volume signature mismatch")
         }
 
-        var reader = try ByteReader(source: volume.source, offset: UInt64(signature.count))
+        // Only the first header is read here. The window is parseVolume's, not the 256 KiB of a default
+        // ByteReader, and RAR5VolumeParser reads the volume from its start again.
+        var reader = try ByteReader(
+            source: volume.source,
+            offset: UInt64(signature.count),
+            bufferCapacity: Int(min(16 * 1_024, maxMetadataSize))
+        )
         let storedCRC = try reader.readUInt32LE()
         let sizeField = try RAR5VInt.read(from: &reader)
         guard sizeField.bytes.count <= 3 else {

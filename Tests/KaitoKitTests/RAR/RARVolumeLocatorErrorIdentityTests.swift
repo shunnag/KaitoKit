@@ -613,7 +613,12 @@ final class RARVolumeLocatorErrorIdentityTests: XCTestCase {
     func testReadsPerContinuationVolume() throws {
         let set = Self.storedVolumeSet(count: 20, partSize: 300 * 1_024)
         try withVolumeSet(set.volumes) { url in
-            for (latency, maximumCalls) in [(.low, 4), (.high, 3)] as [(InputLatency, Int)] {
+            // The locator reads one window of 16 KiB. The parser then reads its own, or the whole small volume
+            // where every call is slow.
+            let budgets = [
+                (.low, 4, 48 * 1_024), (.high, 3, set.volumes[1].count + 32 * 1_024),
+            ] as [(InputLatency, Int, Int)]
+            for (latency, maximumCalls, maximumBytes) in budgets {
                 let reads = VolumeReads()
                 let opened = try FileByteSource.openAnchored(url: url)
                 var options = ReaderOptions(decodeThreads: 1)
@@ -629,7 +634,10 @@ final class RARVolumeLocatorErrorIdentityTests: XCTestCase {
                 XCTAssertEqual(continuations.count, 19)
                 print("KAITOKIT-PROBE\trar5-volume-reads\t\(latency)\tcalls\t\(continuations.map(\.calls))"
                     + "\tbytes\t\(continuations.map(\.bytes))")
-                for tally in continuations { XCTAssertLessThanOrEqual(tally.calls, maximumCalls, "\(latency)") }
+                for tally in continuations {
+                    XCTAssertLessThanOrEqual(tally.calls, maximumCalls, "\(latency)")
+                    XCTAssertLessThanOrEqual(tally.bytes, maximumBytes, "\(latency)")
+                }
                 XCTAssertEqual(reader.entries.map(\.uncompressedSize), [UInt64(set.contents.count)])
                 XCTAssertTrue(
                     try reader.stream(for: reader.entries[0], limits: ReadLimits()).readAll() == set.contents

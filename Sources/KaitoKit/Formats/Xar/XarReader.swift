@@ -35,7 +35,9 @@ final class XarReader: FormatReader {
         var entries: [ArchiveEntry] = []
         var ids: [String: Int] = [:]
         var paths: [String: Int] = [:]
-        var metadata = toc.metadataSize
+        // TOC の解析が数えた分に、公開する entry の分を足していく。
+        let budget = MetadataBudget(limits)
+        try budget.charge(toc.metadataSize)
         var dateFormatter: DateFormatter?
         for (index, node) in toc.files.enumerated() {
             try checkCancellation(every: index)
@@ -74,13 +76,7 @@ final class XarReader: FormatReader {
                 specific["extractedChecksum"] = data.checksum
                 specific["extractedChecksumStyle"] = data.checksumStyle
             }
-            var cost = try Checked.add(256, UInt64(raw.count))
-            cost = try Checked.add(cost, UInt64(name.utf8.count))
-            cost = try Checked.add(cost, Checked.mul(UInt64(parts.count), UInt64(MemoryLayout<String>.stride)))
-            for part in parts { cost = try Checked.add(cost, UInt64(part.utf8.count)) }
-            for (key, value) in specific { cost = try Checked.add(cost, Checked.add(UInt64(key.utf8.count), UInt64(value.utf8.count))) }
-            metadata = try Checked.add(metadata, cost)
-            try Checked.size(metadata, limit: limits.maxTotalMetadataSize)
+            try budget.chargeEntry(rawNameByteCount: raw.count, name: name, pathComponents: parts, formatSpecific: specific)
             var date: Date?
             if let mtime = node.fields["mtime"] {
                 date = Self.parseModificationDate(mtime, formatter: &dateFormatter)
@@ -109,8 +105,7 @@ final class XarReader: FormatReader {
                 var specific = entries[index].formatSpecific
                 specific["linkPath"] = entries[idTarget].name
                 entries[index] = Self.replacingMetadata(entries[index], with: specific)
-                metadata = try Checked.add(metadata, UInt64(entries[idTarget].name.utf8.count))
-                try Checked.size(metadata, limit: limits.maxTotalMetadataSize)
+                try budget.charge(UInt64(entries[idTarget].name.utf8.count))
             }
             if let target {
                 dependents[target, default: []].append(index)
@@ -129,13 +124,24 @@ final class XarReader: FormatReader {
                 specific["hardLinkTargetIndex"] = resolvedIndex
                 specific["linkPath"] = entries[target].kind == .file ? entries[target].name : entries[target].formatSpecific["linkPath"]
                 entries[index] = Self.replacingMetadata(entries[index], with: specific)
-                metadata = try Checked.add(metadata, Checked.add(64, UInt64(specific["linkPath"]?.utf8.count ?? 0)))
-                try Checked.size(metadata, limit: limits.maxTotalMetadataSize)
+                try budget.charge(Checked.add(64, UInt64(specific["linkPath"]?.utf8.count ?? 0)))
                 queue.append(index)
             }
         }
         self.entries = entries
         records = toc.files.map(\.data)
+    }
+
+    private init(source: any ByteSource, heapStart: UInt64, entries: [ArchiveEntry], records: [XarData?]) {
+        self.source = source
+        self.heapStart = heapStart
+        self.entries = entries
+        self.records = records
+    }
+
+    func reopened(options: ReaderOptions) -> sending (any FormatReader)? {
+        // 一覧と record は不変で、reader ごとの可変状態は無い。checksum の照合は stream ごとに持つ。
+        XarReader(source: source, heapStart: heapStart, entries: entries, records: records)
     }
 
     static func parseModificationDate(_ mtime: String, formatter: inout DateFormatter?) -> Date? {

@@ -12,10 +12,30 @@ final class HFSVolumeListing {
         var decmpfs: (header: DecmpfsHeader, payload: [UInt8])? = nil
     }
 
+    /// Finder の type / creator のうち、link を表すもの。
+    private enum OSType {
+        static let fileLink: UInt32 = 0x686C_6E6B            // hlnk
+        static let fileLinkCreator: UInt32 = 0x6866_732B     // hfs+
+        static let folderLink: UInt32 = 0x6664_7270          // fdrp
+        static let folderLinkCreator: UInt32 = 0x4D41_4353   // MACS
+
+        /// 4 文字の表記。表示できない文字は `?` にする。
+        static func text(_ value: UInt32) -> String {
+            String(unsafeUninitializedCapacity: 4) { buffer in
+                for index in 0..<4 {
+                    let byte = UInt8(truncatingIfNeeded: value >> UInt32(24 - index * 8))
+                    buffer[index] = byte < 0x20 || byte > 0x7E ? 0x3F : byte
+                }
+                return 4
+            }
+        }
+    }
+
     /// catalog の索引。walk はこれだけを読む。
     private struct Catalog {
-        let children: [UInt32: [HFSCatalogItem]]
-        let inodes: [UInt32: HFSCatalogItem]        // hard link の link reference → indirect node file
+        let items: [HFSCatalogItem]
+        let children: [UInt32: [Int]]               // 親の ID → items の添字（catalog の順）
+        let inodes: [UInt32: Int]                   // hard link の link reference → indirect node file の添字
         let privateDataID: UInt32?
         let privateDirectoryID: UInt32?
         let attributes: [UInt32: HFSDecmpfsAttribute]
@@ -24,7 +44,7 @@ final class HFSVolumeListing {
     }
 
     let entries: [ArchiveEntry]
-    private let volume: HFSPlusVolume
+    let volume: HFSPlusVolume
     private let records: [Record]
 
     init(volume: HFSPlusVolume, options: ReaderOptions) throws {
@@ -46,14 +66,26 @@ final class HFSVolumeListing {
         self.records = records
     }
 
+    private init(volume: sending HFSPlusVolume, entries: [ArchiveEntry], records: [Record]) {
+        self.volume = volume
+        self.entries = entries
+        self.records = records
+    }
+
+    /// 一覧と extent の表を共有し、本文を `source` から読む一覧。HFSPlusVolume は可変の class なので共有せず、値だけを渡す。
+    func reopened(source: any ByteSource) -> sending HFSVolumeListing {
+        HFSVolumeListing(volume: HFSPlusVolume(source: source, baseOffset: volume.baseOffset, header: volume.header, overflow: volume.overflow),
+                         entries: entries, records: records)
+    }
+
     private static func index(_ items: [HFSCatalogItem], attributes: [UInt32: HFSDecmpfsAttribute], limits: ReadLimits) -> Catalog {
         // folder ID → (親 ID、名前)。root は ID 2（親 1）。
         var folders: [UInt32: (parent: UInt32, name: String)] = [:]
-        var children: [UInt32: [HFSCatalogItem]] = [:]
-        var inodes: [UInt32: HFSCatalogItem] = [:]
+        var children: [UInt32: [Int]] = [:]
+        var inodes: [UInt32: Int] = [:]
         var privateDataID: UInt32?
         var privateDirectoryID: UInt32?
-        for item in items {
+        for (index, item) in items.enumerated() {
             if item.kind == .folder {
                 folders[item.nodeID] = (item.parentID, item.name)
                 if item.parentID == 2 {
@@ -61,14 +93,14 @@ final class HFSVolumeListing {
                     if item.name == ".HFS+ Private Directory Data\r" { privateDirectoryID = item.nodeID }
                 }
             }
-            children[item.parentID, default: []].append(item)
+            children[item.parentID, default: []].append(index)
         }
         if let privateDataID {
-            for item in children[privateDataID] ?? [] where item.kind == .file && item.name.hasPrefix("iNode") {
-                if let number = UInt32(item.name.dropFirst(5)) { inodes[number] = item }
+            for index in children[privateDataID] ?? [] where items[index].kind == .file && items[index].name.hasPrefix("iNode") {
+                if let number = UInt32(items[index].name.dropFirst(5)) { inodes[number] = index }
             }
         }
-        return Catalog(children: children, inodes: inodes, privateDataID: privateDataID, privateDirectoryID: privateDirectoryID,
+        return Catalog(items: items, children: children, inodes: inodes, privateDataID: privateDataID, privateDirectoryID: privateDirectoryID,
                        attributes: attributes, rootName: folders[2]?.name, limits: limits)
     }
 
@@ -78,8 +110,11 @@ final class HFSVolumeListing {
         let limits = catalog.limits
         guard visited.insert(folderID).inserted else { throw KaitoError.malformed("hfs+ folder tree cycle") }
         guard depth <= limits.maxPathComponentCount else { throw KaitoError.limitExceeded("hfs+ path depth") }
-        let sorted = (catalog.children[folderID] ?? []).sorted { $0.name < $1.name }
-        for item in sorted {
+        // fork を含む item を動かさず、名前と添字だけを並べる。比べるのは名前だけで、順位の同じ名前は catalog の順に残る。
+        var order = (catalog.children[folderID] ?? []).map { (name: catalog.items[$0].name, index: $0) }
+        order.sort { $0.name < $1.name }
+        for (_, index) in order {
+            let item = catalog.items[index]
             if folderID == 2, item.nodeID == catalog.privateDataID || item.nodeID == catalog.privateDirectoryID { continue }
             guard entries.count < limits.maxEntryCount else { throw KaitoError.limitExceeded("hfs+ entry count") }
             let path = components + [item.name]
@@ -90,7 +125,7 @@ final class HFSVolumeListing {
             var specific: [String: String] = [:]
             if let rootName = catalog.rootName { specific["volumeName"] = rootName }
             if item.kind == .folder {
-                if item.fileType == Array("fdrp".utf8), item.creator == Array("MACS".utf8) {
+                if item.fileType == OSType.folderLink, item.creator == OSType.folderLinkCreator {
                     specific["directoryHardLink"] = String(item.special)
                 }
                 entries.append(ArchiveEntry(index: entries.count,
@@ -105,16 +140,16 @@ final class HFSVolumeListing {
             }
             // file: hard link は indirect node file の fork を使う。
             var target = item
-            if item.fileType == Array("hlnk".utf8), item.creator == Array("hfs+".utf8) {
+            if item.fileType == OSType.fileLink, item.creator == OSType.fileLinkCreator {
                 specific["hardLink"] = String(item.special)
-                if let inode = catalog.inodes[item.special] { target = inode } else { specific["danglingHardLink"] = "true" }
+                if let inode = catalog.inodes[item.special] { target = catalog.items[inode] } else { specific["danglingHardLink"] = "true" }
             }
             let isSymlink = target.fileMode & 0o170000 == 0o120000
             let compressed = target.ownerFlags & 0x20 != 0          // UF_COMPRESSED（chflags(2)）
             if compressed { specific["hfsCompressed"] = "true" }
-            if target.fileType.contains(where: { $0 != 0 }) {
-                specific["macType"] = String(decoding: target.fileType.map { $0 < 0x20 || $0 > 0x7E ? 0x3F : $0 }, as: UTF8.self)
-                specific["macCreator"] = String(decoding: target.creator.map { $0 < 0x20 || $0 > 0x7E ? 0x3F : $0 }, as: UTF8.self)
+            if target.fileType != 0 {
+                specific["macType"] = OSType.text(target.fileType)
+                specific["macCreator"] = OSType.text(target.creator)
             }
             if isSymlink { specific["linkTargetStoredAsData"] = "true" }
             let dataSize = target.dataFork?.logicalSize ?? 0
@@ -168,10 +203,7 @@ final class HFSVolumeListing {
     }
 
     func stream(for entry: ArchiveEntry, limits: ReadLimits) throws -> EntryStream {
-        guard entries.indices.contains(entry.index), entries[entry.index] == entry else {
-            throw KaitoError.notFound("hfs+ entry index \(entry.index)")
-        }
-        let record = records[entry.index]
+        let record = records[try entries.recordIndex(of: entry, label: "hfs+")]
         if let error = record.error { throw error }
         if let compression = record.decmpfs {
             var resource: DecmpfsDecompressor.ResourceFork?

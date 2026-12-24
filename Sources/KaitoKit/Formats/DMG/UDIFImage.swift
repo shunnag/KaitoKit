@@ -163,6 +163,18 @@ final class UDIFDiskByteSource: ByteSource, @unchecked Sendable {
                                decodeThreads: decodeThreads, pool: pool, diagnostics: diagnostics)
     }
 
+    /// 検証済みの chunk 表を共有し、復号の状態（cache、先読み、予算）だけを新しくした同じ disk。
+    init(sharing disk: UDIFDiskByteSource, limits: ReadLimits, decodeThreads: Int) {
+        file = disk.file
+        trailer = disk.trailer
+        tables = disk.tables
+        chunks = disk.chunks
+        length = disk.length
+        self.limits = limits
+        cache = UDIFChunkCache(chunks: disk.chunks, budget: limits.resolvedParallelDecodeMemory(),
+                               decodeThreads: decodeThreads, pool: .shared, diagnostics: nil)
+    }
+
     deinit { cache.abandon() }
 
     /// `offset` を含む chunk の index（隙間なら nil）。

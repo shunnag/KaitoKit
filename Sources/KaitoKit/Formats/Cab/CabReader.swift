@@ -194,7 +194,7 @@ final class CabReader: FormatReader {
         private let folder: CabFolder
         private let outputSize, dictionarySizeLimit: UInt64
         private let folderContinues: Bool
-        private var decoder: (any CabFolderDecoder)?
+        private var decoder: CabFrameWalker?
         private var generation: UInt64 = 0
 
         init(source: any ByteSource, blocks: [CabDataBlock], folder: CabFolder,
@@ -216,16 +216,20 @@ final class CabReader: FormatReader {
             if length > 0, decoder == nil || offset < decoder!.position {
                 // 新しい辞書の確保前に旧辞書を解放する。初期化が失敗すればこの呼出しも失敗し、次回は再構築する。
                 decoder = nil
-                if folder.method == 3 {
-                    decoder = try LZXFolderDecompressor(source: source, blocks: blocks, windowBits: folder.windowBits,
-                        outputSize: outputSize, dictionarySizeLimit: dictionarySizeLimit, folderContinues: folderContinues)
-                } else {
-                    let quantum = folder.method == 2 ? try QuantumDecoder(windowBits: folder.windowBits) : nil
-                    decoder = CabBlockDecompressor(source: source, blocks: blocks, stored: folder.method == 0, quantum: quantum)
-                }
+                decoder = CabFrameWalker(source: source, blocks: blocks, codec: try makeCodec())
             }
             return SolidRangeDecompressor(coordinator: self, generation: generation,
                 offset: offset, end: end, entryIndex: entryIndex)
+        }
+
+        private func makeCodec() throws -> any CabFrameCodec {
+            switch folder.method {
+            case 0: return CabStoredCodec()
+            case 2: return try CabQuantumCodec(windowBits: folder.windowBits)
+            case 3: return try CabLZXCodec(windowBits: folder.windowBits, outputSize: outputSize,
+                                           dictionarySizeLimit: dictionarySizeLimit, folderContinues: folderContinues)
+            default: return CabMSZIPCodec()
+            }
         }
 
         func read(generation expected: UInt64, offset: inout UInt64, end: UInt64,

@@ -265,6 +265,69 @@ final class WIMParallelResourceTests: XCTestCase {
         }
     }
 
+    // MARK: - 葉の使い方
+
+    /// `body` の間に投入した葉の数。
+    private func leaves(_ body: () throws -> Void) rethrows -> Int {
+        let count = Mutex(0)
+        try LeafDecodePool.$testingSubmission.withValue({ count.withLock { $0 += 1 } }, operation: body)
+        return count.withLock { $0 }
+    }
+
+    /// decodeThreads が 2 以上で、大きい resource で、予算が足りる時だけ葉を使う。reopen で変えた値も効く。
+    func testOnlyLargeResourcesUseLeaves() throws {
+        for (resource, small) in zip(try Self.resources(), [try Self.lzx(count: 15), try Self.xpress(count: 15),
+                                                            try Self.xpress4K(count: 15), try Self.xpress64K(count: 15)]) {
+            func leaves(_ resource: Resource, threads: Int, reopenedTo reopened: Int? = nil, memory: UInt64 = 64 << 20) throws -> Int {
+                var options = ReaderOptions(limits: ReadLimits(parallelDecodeMemory: memory), decodeThreads: threads)
+                var reader = try ArchiveReader.open(data: resource.archive(), options: options)
+                if let reopened {
+                    options.decodeThreads = reopened
+                    reader = try reader.reopen(options: options)
+                }
+                return try self.leaves { XCTAssertTrue(try reader.read(reader.entries[0]) == resource.plain, resource.name) }
+            }
+            XCTAssertEqual(try leaves(resource, threads: 1), 0, resource.name)
+            XCTAssertGreaterThan(try leaves(resource, threads: 8), 1, resource.name)
+            XCTAssertEqual(try leaves(resource, threads: 8, reopenedTo: 1), 0, resource.name)
+            XCTAssertGreaterThan(try leaves(resource, threads: 1, reopenedTo: 2), 1, resource.name)
+            XCTAssertEqual(try leaves(resource, threads: 8, memory: 0), 0, resource.name)
+            XCTAssertEqual(try leaves(small, threads: 8), 0, resource.name)
+        }
+    }
+
+    /// 待機中・展開中・未返却の chunk が持つ byte 数は予算を越えず、読み終えれば共有の予算へ返る。
+    func testLeavesStayWithinTheMemoryBudget() throws {
+        for resource in try Self.resources() {
+            let archive = resource.archive(), bytes = [UInt8](archive)
+            let header = try WIMHeader(Array(bytes.prefix(WIMHeader.size)))
+            let target = WIMLookupEntry(bytes, Int(header.lookupTable.offset)).header
+            var peaks: [Int] = []
+            for memory in [100_000, 600_000, 1_500_000, 64 << 20] {
+                let diagnostics = LeafDecodeDiagnostics(), budget = ParallelDecodeMemoryBudget(capacity: UInt64(memory))
+                try ParallelDecodeMemoryBudget.$active.withValue(budget) {
+                    let decoder = try WIMResourceDecompressor(source: DataByteSource(archive), resource: target, chunkSize: header.chunkSize,
+                                                              compression: resource.compression, limits: ReadLimits(), workers: 8,
+                                                              diagnostics: diagnostics)
+                    var output = [UInt8](repeating: 0, count: resource.plain.count), filled = 0
+                    while !decoder.isFinished {
+                        filled += try output.withUnsafeMutableBytes {
+                            try decoder.read(into: UnsafeMutableRawBufferPointer(rebasing: $0[filled...]))
+                        }
+                    }
+                    XCTAssertTrue(Data(output) == resource.plain, resource.name)
+                }
+                XCTAssertLessThanOrEqual(diagnostics.peakHeldBytes, memory, resource.name)
+                XCTAssertLessThanOrEqual(diagnostics.peakWorkers, 8, resource.name)
+                // 最後の葉の closure が後から手放すことがある。
+                for _ in 0..<500 where budget.availableBytes != memory { Thread.sleep(forTimeInterval: 0.01) }
+                XCTAssertEqual(budget.availableBytes, memory, resource.name)
+                peaks.append(diagnostics.peakWorkers)
+            }
+            XCTAssertGreaterThan(try XCTUnwrap(peaks.last), 0, resource.name)
+        }
+    }
+
     // MARK: - 計測
 
     private struct ProbeArchive {

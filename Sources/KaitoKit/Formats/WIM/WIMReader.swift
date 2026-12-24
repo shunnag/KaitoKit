@@ -23,6 +23,7 @@ final class WIMReader: FormatReader {
     private let source: any ByteSource
     private let header: WIMHeader
     private let compression: WIMCompression
+    private let decodeThreads: Int
     private let records: [Record]
 
     static let attributeDirectory: UInt32 = 0x10
@@ -37,6 +38,7 @@ final class WIMReader: FormatReader {
 
     init(source: any ByteSource, options: ReaderOptions) throws {
         self.source = source
+        decodeThreads = options.resolvedDecodeThreads
         header = try WIMHeader(try readByteRange(source: source, offset: 0, count: WIMHeader.size))
         compression = try header.compression
         guard header.totalParts <= 1 || header.partNumber == 1 else {
@@ -85,17 +87,20 @@ final class WIMReader: FormatReader {
         (entries, records) = try Self.finalize(pending, compression: compression, options: options, budget: budget)
     }
 
-    private init(source: any ByteSource, header: WIMHeader, compression: WIMCompression, entries: [ArchiveEntry], records: [Record]) {
+    private init(source: any ByteSource, header: WIMHeader, compression: WIMCompression, decodeThreads: Int,
+                 entries: [ArchiveEntry], records: [Record]) {
         self.source = source
         self.header = header
         self.compression = compression
+        self.decodeThreads = decodeThreads
         self.entries = entries
         self.records = records
     }
 
     func reopened(options: ReaderOptions) -> sending (any FormatReader)? {
         // 一覧と resource の対応は不変。chunk 表と復号器は stream ごとに作る。
-        WIMReader(source: source, header: header, compression: compression, entries: entries, records: records)
+        WIMReader(source: source, header: header, compression: compression, decodeThreads: options.resolvedDecodeThreads,
+                  entries: entries, records: records)
     }
 
     /// resource を全部読む（metadata 用）。1 つの metadata resource は `maxTotalMetadataSize` 以内
@@ -386,7 +391,7 @@ final class WIMReader: FormatReader {
         let inner: any Decompressor
         if resource.header.isCompressed {
             inner = try WIMResourceDecompressor(source: source, resource: resource.header, chunkSize: header.chunkSize,
-                                                compression: compression, limits: limits)
+                                                compression: compression, limits: limits, workers: decodeThreads)
         } else {
             guard resource.header.packedSize == resource.header.originalSize else { throw KaitoError.malformed("wim stored resource size") }
             inner = try CopyDecompressor(source: source, offset: resource.header.offset, compressedSize: resource.header.originalSize)

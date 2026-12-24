@@ -12,6 +12,8 @@ struct ZipByteCursor {
 
     /// `bytes` のうち `range` だけを、写さずに読む。
     init(_ bytes: [UInt8], in range: Range<Int>) {
+        // 整数は buffer から直に読むので、範囲が配列に収まることをここで一度だけ確かめる。
+        precondition(range.lowerBound >= 0 && range.upperBound <= bytes.count)
         self.bytes = bytes
         offset = range.lowerBound
         end = range.upperBound
@@ -22,30 +24,30 @@ struct ZipByteCursor {
     }
 
     mutating func readUInt8() throws -> UInt8 {
-        guard remaining >= 1 else { throw KaitoError.truncated }
-        defer { offset += 1 }
-        return bytes[offset]
+        try readInteger()
     }
 
     mutating func readUInt16LE() throws -> UInt16 {
-        let low = UInt16(try readUInt8())
-        return low | UInt16(try readUInt8()) << 8
+        try readInteger()
     }
 
     mutating func readUInt32LE() throws -> UInt32 {
-        var result: UInt32 = 0
-        for shift in stride(from: 0, to: 32, by: 8) {
-            result |= UInt32(try readUInt8()) << shift
-        }
-        return result
+        try readInteger()
     }
 
     mutating func readUInt64LE() throws -> UInt64 {
-        var result: UInt64 = 0
-        for shift in stride(from: 0, to: 64, by: 8) {
-            result |= UInt64(try readUInt8()) << shift
+        try readInteger()
+    }
+
+    /// 残りの byte 数を一度だけ調べ、境界に揃っていない整数をまとめて読む。
+    @inline(__always)
+    private mutating func readInteger<Value: FixedWidthInteger & UnsignedInteger & BitwiseCopyable>() throws -> Value {
+        let position = offset
+        guard end - position >= MemoryLayout<Value>.size else { throw KaitoError.truncated }
+        offset = position + MemoryLayout<Value>.size
+        return bytes.withUnsafeBytes {
+            Value(littleEndian: $0.loadUnaligned(fromByteOffset: position, as: Value.self))
         }
-        return result
     }
 
     mutating func readBytes(_ count: Int) throws -> [UInt8] {

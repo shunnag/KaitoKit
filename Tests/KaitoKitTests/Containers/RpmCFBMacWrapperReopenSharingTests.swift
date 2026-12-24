@@ -133,7 +133,7 @@ final class RpmCFBMacWrapperReopenSharingTests: XCTestCase {
 
     // MARK: - Mac の wrapper
 
-    private static let macWrapperSharesIndex = false
+    private static let macWrapperSharesIndex = true
 
     /// Real Name entry の無い AppleSingle。
     private static func namelessAppleSingle() throws -> Data {

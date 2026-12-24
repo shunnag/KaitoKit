@@ -312,14 +312,14 @@ final class SingleFileOpenScanCountTests: XCTestCase {
         return StreamReads(creating: created, draining: source.readCount - created)
     }
 
-    /// reader を開く回数と、続けて作る二つの stream の回数。
-    private func readerReads(_ format: ArchiveFormat, _ bytes: Data,
-                             threads: Int = 8) throws -> (opening: Int, streams: [StreamReads]) {
+    /// reader を開く回数と、続けて作る二つの stream の回数。`streamLimits` は stream にだけ渡す。
+    private func readerReads(_ format: ArchiveFormat, _ bytes: Data, threads: Int = 8,
+                             streamLimits: ReadLimits = ReadLimits()) throws -> (opening: Int, streams: [StreamReads]) {
         let source = CallCountingByteSource(DataByteSource(bytes))
         let reader = try openReader(format, source, threads: threads), opened = source.readCount
         return (opened, try (0..<2).map { _ in
             source.reset()
-            let stream = try reader.stream(for: reader.entries[0], limits: ReadLimits()), created = source.readCount
+            let stream = try reader.stream(for: reader.entries[0], limits: streamLimits), created = source.readCount
             _ = try drain(stream, bufferSize: 65_537)
             return StreamReads(creating: created, draining: source.readCount - created)
         })
@@ -382,6 +382,44 @@ final class SingleFileOpenScanCountTests: XCTestCase {
             // 直列でだけ読む reader は本文を先に読まない。
             XCTAssertEqual(try readerReads(.pbzx, bytes, threads: 1).opening, 1 + count)
         }
+    }
+
+    /// maxEntrySize だけが open 時より狭く、合計が収まる stream も、open 時の索引を使う。open 時と同じ上限の
+    /// stream（作るときの回数は上の test が固定する）と同じ回数しか読まない。
+    func testStreamsWithANarrowerEntryLimitReadAsOften() throws {
+        let frame = Self.zstdFrame(), unsized = Self.zstdFrame(declared: false), raw = Self.rawChunk()
+        let member = try TestFixtures.base64("lzip/text.lz"), size = UInt64(Self.body.count)
+        let memberSize = try LzipMemberIndex(source: DataByteSource(member), limits: ReadLimits()).totalDataSize
+        let inputs: [(format: ArchiveFormat, bytes: Data, total: UInt64)] = [
+            (.zstd, Self.join(frame, frame, frame), 3 * size), (.zstd, Self.join(frame, unsized, frame), 3 * size),
+            (.lzip, Self.join(member, member, member), 3 * memberSize),
+            (.pbzx, Self.pbzx(raw, try Self.xzChunks(), raw), 2 * size + 18_000)
+        ]
+        for (format, bytes, total) in inputs {
+            for threads in [1, 8] {
+                let same = try readerReads(format, bytes, threads: threads)
+                let narrow = try readerReads(format, bytes, threads: threads, streamLimits: ReadLimits(maxEntrySize: total))
+                XCTAssertEqual(narrow.streams, same.streams, "\(format) threads=\(threads)")
+            }
+        }
+    }
+
+    /// 展開量の上限を付けて container を開くと、展開用の stream の maxEntrySize だけが狭くなる。読む回数は変わらない。
+    func testExpansionLimitDoesNotAddReads() throws {
+        let tar = try TarTestSupport.makeTar(entries: [HandTarEntry(name: "a.bin", contents: Data(Self.body.prefix(64_000)))])
+        let half = 2 * Self.zstdBlockSize
+        let bytes = Self.join(Self.zstdFrame(Data(tar.prefix(half))), Self.zstdFrame(Data(tar.dropFirst(half))))
+        func count(_ expansion: ArchiveExpansionLimit?) throws -> Int {
+            let source = CallCountingByteSource(DataByteSource(bytes))
+            var options = ReaderOptions(decodeThreads: 8)
+            options.expansionLimit = expansion
+            let archive = try ArchiveReader.open(source: source, sourceURL: URL(fileURLWithPath: "/tmp/bundle.tar.zst"),
+                                                 options: options)
+            XCTAssertEqual(archive.entries.map(\.name), ["a.bin"])
+            return source.readCount
+        }
+        let limit = ArchiveExpansionLimit(minimumAllowance: UInt64(tar.count), maximumRatio: 1)
+        XCTAssertEqual(try count(limit), try count(nil))
     }
 
     /// 公開 API で開き、stream を作り、最初の 1 byte を読むまでの回数。

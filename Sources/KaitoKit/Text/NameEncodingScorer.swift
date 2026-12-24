@@ -238,12 +238,48 @@ enum NameEncodingScorer {
     // 言語名の解決は一度だけ。BMP の所属マスクは候補をまたいで共有する（Documentation/verification/2026-09-14-name-encoding-multilingual.md）。
     static let exemplarLanguages = exemplars.keys.sorted()
     static let exemplarSets = exemplarLanguages.map { exemplars[$0]! }
-    static let basicTraits: [Traits] = (0...0xFFFF).map { makeTraits(UInt32($0)) }
+    // legacy の互換綴りと es / pt の序数標識は CLDR main と同じ所属にする。
+    private static let compatibleMain: [[UInt32]] = exemplarLanguages.map { language in
+        switch language {
+        case "fa": return [0x64A, 0x643]
+        case "ro": return [0x15E, 0x15F, 0x162, 0x163]
+        case "es", "pt": return [0xAA, 0xBA]
+        default: return []
+        }
+    }
+    static let basicTraits: [Traits] = makeBasicTraits()
     static func traits(_ value: UInt32) -> Traits {
         value <= 0xFFFF ? basicTraits[Int(value)] : makeTraits(value)
     }
+    /// 0...0xFFFF の makeTraits を並べた表。所属は scalar ごとに全言語の区間を探さず、各区間を一度だけたどって加える。
+    private static func makeBasicTraits() -> [Traits] {
+        var mainMasks = [UInt64](repeating: 0, count: 0x10000)
+        var auxiliaryMasks = mainMasks
+        func insert(_ bit: UInt64, ranges: [UInt32], into masks: inout [UInt64]) {
+            for i in stride(from: 0, to: ranges.count, by: 2) where ranges[i] <= 0xFFFF {
+                for value in ranges[i]...min(ranges[i + 1], 0xFFFF) { masks[Int(value)] |= bit }
+            }
+        }
+        for (i, set) in exemplarSets.enumerated() {
+            let bit = UInt64(1) << i
+            insert(bit, ranges: set.main, into: &mainMasks)
+            insert(bit, ranges: set.auxiliary, into: &auxiliaryMasks)
+            for value in compatibleMain[i] { mainMasks[Int(value)] |= bit }
+        }
+        return (0...0xFFFF).map { makeTraits(UInt32($0), mainMask: mainMasks[$0], auxiliaryMask: auxiliaryMasks[$0]) }
+    }
     // NameEncodingTraitsTableTests が basicTraits の全要素をこの定義と照合する。
     static func makeTraits(_ value: UInt32) -> Traits {
+        var mainMask: UInt64 = 0
+        var auxiliaryMask: UInt64 = 0
+        for (i, set) in exemplarSets.enumerated() {
+            if compatibleMain[i].contains(value) || contains(value, ranges: set.main) { mainMask |= 1 << i }
+            if contains(value, ranges: set.auxiliary) { auxiliaryMask |= 1 << i }
+        }
+        return makeTraits(value, mainMask: mainMask, auxiliaryMask: auxiliaryMask)
+    }
+    /// 所属の mask を受け取り、残りの field を決める。表と makeTraits が共有するので、OS の Unicode の版によって両者がずれることはない。
+    private static func makeTraits(_ value: UInt32, mainMask: UInt64, auxiliaryMask: UInt64) -> Traits {
         if (0xD800...0xDFFF).contains(value) {
             return Traits(scalar: value, category: .surrogate, mainMask: 0, auxiliaryMask: 0, script: .other, letter: false, number: false, mark: false, upper: false, lower: false, vowel: false, bad: true, acute: false, alphabetFlags: [])
         }
@@ -260,16 +296,6 @@ enum NameEncodingScorer {
         }
         let number = category == .decimalNumber
         let mark = category == .nonspacingMark || category == .spacingMark || category == .enclosingMark
-        var mainMask: UInt64 = 0
-        var auxiliaryMask: UInt64 = 0
-        for (i, set) in exemplarSets.enumerated() {
-            // legacy の互換綴りと es / pt の序数標識は CLDR main と同じ所属にする。
-            let compatible = exemplarLanguages[i] == "fa" && [UInt32(0x64A), 0x643].contains(value)
-                || exemplarLanguages[i] == "ro" && [UInt32(0x15E), 0x15F, 0x162, 0x163].contains(value)
-                || (exemplarLanguages[i] == "es" || exemplarLanguages[i] == "pt") && (value == 0xAA || value == 0xBA)
-            if compatible || contains(value, ranges: set.main) { mainMask |= 1 << i }
-            if contains(value, ranges: set.auxiliary) { auxiliaryMask |= 1 << i }
-        }
         return Traits(scalar: value, category: category, mainMask: mainMask, auxiliaryMask: auxiliaryMask, script: script(value), letter: letter, number: number, mark: mark,
                       upper: p.isUppercase, lower: p.isLowercase, vowel: vowel, bad: bad,
                       acute: acuteVowels.contains(value),

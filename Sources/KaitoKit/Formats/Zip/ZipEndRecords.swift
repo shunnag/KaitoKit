@@ -16,6 +16,8 @@ enum ZipEndRecords {
         let totalEntries: UInt16
         let centralDirectorySize: UInt32
         let centralDirectoryOffset: UInt32
+        /// 直前の 20 byte にある ZIP64 locator を、`findEndRecords` が読んだ末尾の中で調べた結果。
+        let locatorInTail: TailLocator
 
         /// どれかの欄が、値を ZIP64 end record に置いたことを示す番兵（全 bit が 1）か。
         var hasZIP64Sentinel: Bool {
@@ -29,6 +31,13 @@ enum ZipEndRecords {
         let recordDisk: UInt32
         let relativeRecordOffset: UInt64
         let diskCount: UInt32
+    }
+
+    enum TailLocator {
+        case present(Locator)
+        case absent
+        /// 20 byte の全体が、読んだ末尾に収まっていない。
+        case outsideTail
     }
 
     /// ZIP64 end record の固定部（`ZipRecordSize.zip64EndFixed` byte）の欄。値の検査と誤りは呼出側が決める。
@@ -55,14 +64,24 @@ enum ZipEndRecords {
         }
     }
 
+    /// EOCD の直前の locator。候補を探したときに読んだ末尾で分かっていれば、source を読み直さない。
     static func locator(source: any ByteSource, end: EndRecord) throws -> Locator? {
+        switch end.locatorInTail {
+        case let .present(locator): return locator
+        case .absent: return nil
+        case .outsideTail: break
+        }
         let size = ZipRecordSize.zip64Locator
         guard end.offset >= UInt64(size) else { return nil }
         let bytes = try readByteRange(source: source, offset: Checked.sub(end.offset, UInt64(size)), count: size)
-        guard LittleEndian.uint32(bytes, at: 0) == ZipSignature.zip64Locator else { return nil }
-        return Locator(recordDisk: LittleEndian.uint32(bytes, at: 4),
-                       relativeRecordOffset: LittleEndian.uint64(bytes, at: 8),
-                       diskCount: LittleEndian.uint32(bytes, at: 16))
+        return locator(in: bytes, at: 0)
+    }
+
+    private static func locator(in bytes: [UInt8], at offset: Int) -> Locator? {
+        guard LittleEndian.uint32(bytes, at: offset) == ZipSignature.zip64Locator else { return nil }
+        return Locator(recordDisk: LittleEndian.uint32(bytes, at: offset + 4),
+                       relativeRecordOffset: LittleEndian.uint64(bytes, at: offset + 8),
+                       diskCount: LittleEndian.uint32(bytes, at: offset + 16))
     }
 
     private struct DiscoveryState {
@@ -194,6 +213,7 @@ enum ZipEndRecords {
             let recordEnd = index + endMinimumSize + commentLength
             guard recordEnd <= tail.count,
                   tail.count - recordEnd <= maximumTrailingDataSize else { continue }
+            let locatorIndex = index - ZipRecordSize.zip64Locator
             let record = EndRecord(
                 offset: try Checked.add(tailOffset, UInt64(index)),
                 recordEnd: try Checked.add(tailOffset, UInt64(recordEnd)),
@@ -202,7 +222,9 @@ enum ZipEndRecords {
                 entriesOnDisk: LittleEndian.uint16(tail, at: index + 8),
                 totalEntries: LittleEndian.uint16(tail, at: index + 10),
                 centralDirectorySize: LittleEndian.uint32(tail, at: index + 12),
-                centralDirectoryOffset: LittleEndian.uint32(tail, at: index + 16)
+                centralDirectoryOffset: LittleEndian.uint32(tail, at: index + 16),
+                locatorInTail: locatorIndex < 0 ? .outsideTail
+                    : locator(in: tail, at: locatorIndex).map(TailLocator.present) ?? .absent
             )
             candidates.append(record)
         }

@@ -386,6 +386,18 @@ final class ZipCentralDirectoryPrepassTests: XCTestCase {
         }
     }
 
+    func testLocatorInsideTheTailIsNotReadAgain() throws {
+        let entries = [HandZipEntry(name: "a.txt", uncompressedData: Data([1])), HandZipEntry(name: "b.txt")]
+        let zip32 = try ZipTestSupport.makeArchive(entries: entries)
+        let zip64 = try ZipTestSupport.makeArchive(entries: entries, forceZIP64End: true)
+        for bytes in [zip32, zip64, try markerlessZIP64Archive(entries).bytes] {
+            let end = UInt64(bytes.count - ZipEndRecords.endMinimumSize)
+            let source = CallCountingByteSource(DataByteSource(bytes))
+            XCTAssertEqual(try ZipReader(source: source, options: ReaderOptions()).entries.map(\.name), ["a.txt", "b.txt"])
+            XCTAssertFalse(source.readRanges.contains(end - 20..<end), "\(source.readRanges)")
+        }
+    }
+
     func testLocatorIsFoundAcrossTheStartOfTheTailWindow() throws {
         let entries = [HandZipEntry(name: "a.txt", uncompressedData: Data([1])), HandZipEntry(name: "b.txt")]
         let (markerless, layout) = try markerlessZIP64Archive(entries)

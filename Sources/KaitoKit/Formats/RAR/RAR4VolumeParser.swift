@@ -506,7 +506,49 @@ enum RAR4VolumeParser {
         mainHeader: RAR4MainHeader
     ) -> (entry: RAR4PendingEntry, record: RAR4EntryRecord) {
         let flags = fields.flags
-        let methodName = methodDescription(fields.method)
+        let pending = RAR4PendingEntry(
+            rawName: fields.rawName,
+            fallbackName: fields.decodedName.fallback,
+            decodedUnicodeName: fields.decodedName.unicode,
+            declaredEncoding: fields.decodedName.declared,
+            kind: fields.kind,
+            unpackedSize: fields.unpackedSize,
+            packedSize: fields.packedSize,
+            modificationDate: fields.modificationDate,
+            permissions: fields.permissions,
+            isEncrypted: flags & RAR4FileFlag.encrypted != 0,
+            crc32: fields.fileCRC,
+            methodDescription: methodDescription(fields.method),
+            formatSpecific: formatSpecific(of: fields, mainHeader: mainHeader)
+        )
+        let record = RAR4EntryRecord(
+            headerOffset: fields.headerOffset,
+            packedSegments: [SourceSegment(
+                source: source,
+                offset: fields.dataOffset,
+                length: fields.packedSize
+            )],
+            packedPartCRC32: [flags & RAR4FileFlag.splitAfter != 0 ? fields.fileCRC : nil],
+            packedSize: fields.packedSize,
+            unpackedSize: fields.unpackedSize,
+            crc32: fields.fileCRC,
+            firstFlags: flags,
+            lastFlags: flags,
+            unpackVersion: fields.unpackVersion,
+            method: fields.method,
+            dictionarySize: fields.dictionarySize,
+            salt: fields.salt
+        )
+        return (pending, record)
+    }
+
+    /// The published fields of one file header. `RAR4EntryPublisher` adds
+    /// where the name came from, and what joining split parts changes.
+    private static func formatSpecific(
+        of fields: RAR4FileHeaderFields,
+        mainHeader: RAR4MainHeader
+    ) -> [String: String] {
+        let flags = fields.flags
         var specific: [String: String] = [
             "attributes": String(format: "0x%08x", fields.attributes),
             "dictionarySize": String(fields.dictionarySize),
@@ -528,40 +570,7 @@ enum RAR4VolumeParser {
         if fields.kind == .symlink {
             specific["linkTargetStoredAsData"] = "true"
         }
-        let pending = RAR4PendingEntry(
-            rawName: fields.rawName,
-            fallbackName: fields.decodedName.fallback,
-            decodedUnicodeName: fields.decodedName.unicode,
-            declaredEncoding: fields.decodedName.declared,
-            kind: fields.kind,
-            unpackedSize: fields.unpackedSize,
-            packedSize: fields.packedSize,
-            modificationDate: fields.modificationDate,
-            permissions: fields.permissions,
-            isEncrypted: flags & RAR4FileFlag.encrypted != 0,
-            crc32: fields.fileCRC,
-            methodDescription: methodName,
-            formatSpecific: specific
-        )
-        let record = RAR4EntryRecord(
-            headerOffset: fields.headerOffset,
-            packedSegments: [SourceSegment(
-                source: source,
-                offset: fields.dataOffset,
-                length: fields.packedSize
-            )],
-            packedPartCRC32: [flags & RAR4FileFlag.splitAfter != 0 ? fields.fileCRC : nil],
-            packedSize: fields.packedSize,
-            unpackedSize: fields.unpackedSize,
-            crc32: fields.fileCRC,
-            firstFlags: flags,
-            lastFlags: flags,
-            unpackVersion: fields.unpackVersion,
-            method: fields.method,
-            dictionarySize: fields.dictionarySize,
-            salt: fields.salt
-        )
-        return (pending, record)
+        return specific
     }
 
     private static func decodeName(

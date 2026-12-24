@@ -138,6 +138,18 @@ final class XarReader: FormatReader {
         records = toc.files.map(\.data)
     }
 
+    private init(source: any ByteSource, heapStart: UInt64, entries: [ArchiveEntry], records: [XarData?]) {
+        self.source = source
+        self.heapStart = heapStart
+        self.entries = entries
+        self.records = records
+    }
+
+    func reopened(options: ReaderOptions) -> sending (any FormatReader)? {
+        // 一覧と record は不変で、reader ごとの可変状態は無い。checksum の照合は stream ごとに持つ。
+        XarReader(source: source, heapStart: heapStart, entries: entries, records: records)
+    }
+
     static func parseModificationDate(_ mtime: String, formatter: inout DateFormatter?) -> Date? {
         let text = mtime.trimmingCharacters(in: .whitespacesAndNewlines)
         let plain = text.hasSuffix("Z") ? String(text.dropLast()) : text

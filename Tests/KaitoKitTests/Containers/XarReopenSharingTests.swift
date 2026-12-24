@@ -89,6 +89,22 @@ final class XarReopenSharingTests: XCTestCase {
         }
     }
 
+    /// 開き直しは source を読まないので、TOC の展開も解析もやり直さない。
+    func testReopenDoesNotReadTheSource() throws {
+        for fixture in try fixtures() {
+            let source = CallCountingByteSource(DataByteSource(data: fixture.bytes))
+            let primary = try ArchiveReader.open(source: source)
+            XCTAssertGreaterThan(source.readCount, 0, fixture.name)
+            var options = ReaderOptions()
+            options.decodeThreads = 2
+            options.inputLatency = .high
+            source.reset()
+            let reopened = try primary.reopen().reopen(options: options)
+            XCTAssertEqual(source.readCount, 0, fixture.name)
+            assertSame(reopened, try ArchiveReader.open(data: fixture.bytes, options: options), fixture.name)
+        }
+    }
+
     /// 読み出しで初めて効く上限は、開き直した reader でも同じ誤りになる。
     func testReopenKeepsLimitsThatOnlyReadingCanExceed() throws {
         for fixture in try fixtures() {

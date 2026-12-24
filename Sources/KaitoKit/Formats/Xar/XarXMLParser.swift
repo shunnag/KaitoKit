@@ -8,6 +8,8 @@ final class XarXMLParser {
         case start(String, [String: String])
         case end(String)
         case text(String)
+        /// ASCII の空白だけの run。要素の字下げのたびに文字列を作らないよう、範囲のまま渡す。
+        case whitespace(Range<Int>)
     }
     private let bytes: [UInt8]
     private var position = 0
@@ -34,10 +36,15 @@ final class XarXMLParser {
         while position < bytes.count {
             if bytes[position] != 60 {
                 let start = position
+                whitespace()
+                if position == bytes.count || bytes[position] == 60 {
+                    // 空白だけの run は "]]>" も参照も含まず、root の外でも受理する。
+                    declarationAllowed = false
+                    return .whitespace(start..<position)
+                }
                 while position < bytes.count, bytes[position] != 60 { position += 1 }
-                let raw = Array(bytes[start..<position])
-                guard !raw.windowsContain(Array("]]>".utf8)) else { throw malformed() }
-                let text = try decode(raw)
+                guard !containsSectionEnd(start..<position) else { throw malformed() }
+                let text = try decode(start..<position)
                 if stack.isEmpty {
                     guard text.utf8.allSatisfy(Self.space) else { throw malformed() }
                 }
@@ -103,7 +110,7 @@ final class XarXMLParser {
             case .end:
                 depth -= 1
                 if depth == 0 { return }
-            case .text: break
+            case .text, .whitespace: break
             }
         }
         throw malformed()
@@ -114,6 +121,7 @@ final class XarXMLParser {
         while let event = try next() {
             switch event {
             case .text(let part): value += part
+            case .whitespace(let range): value += String(decoding: bytes[range], as: UTF8.self)
             case .end: return value
             case .start: throw malformed()
             }
@@ -144,7 +152,7 @@ final class XarXMLParser {
                 position += 1
             }
             guard position < bytes.count, result[key] == nil else { throw malformed() }
-            result[key] = try decode(Array(bytes[start..<position]))
+            result[key] = try decode(start..<position)
             position += 1
         }
     }
@@ -173,7 +181,21 @@ final class XarXMLParser {
         return value
     }
 
-    private func decode(_ raw: [UInt8]) throws -> String {
+    /// `range` に "]]>" があるか。
+    private func containsSectionEnd(_ range: Range<Int>) -> Bool {
+        guard range.count >= 3 else { return false }
+        return (range.lowerBound + 2..<range.upperBound).contains {
+            bytes[$0] == 62 && bytes[$0 - 1] == 93 && bytes[$0 - 2] == 93
+        }
+    }
+
+    private func decode(_ range: Range<Int>) throws -> String {
+        let raw = bytes[range]
+        guard raw.contains(38) else { return String(decoding: raw, as: UTF8.self) }
+        return try decodeReferences(Array(raw))
+    }
+
+    private func decodeReferences(_ raw: [UInt8]) throws -> String {
         var output: [UInt8] = []
         var i = 0
         while i < raw.count {

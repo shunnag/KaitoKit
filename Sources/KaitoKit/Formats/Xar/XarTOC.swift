@@ -75,7 +75,7 @@ final class XarTOC {
                     } else { try self.parser.skip() }
                 }
                 guard foundTOC else { throw KaitoError.malformed("xar missing toc") }
-            case .text: break
+            case .text, .whitespace: break
             case .end: throw KaitoError.malformed("xar toc root")
             }
         }
@@ -91,6 +91,7 @@ final class XarTOC {
             switch event {
             case .start(let tag, let attrs): try body(tag, attrs)
             case .end: return
+            case .whitespace: break
             case .text(let text):
                 guard text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     throw KaitoError.malformed("xar toc unexpected text")

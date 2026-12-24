@@ -15,6 +15,31 @@ import Foundation
 /// `RAR4EntryRecord` fragments; joining them across volumes is
 /// `RAR4EntryPublisher`'s job.
 enum RAR4VolumeParser {
+    /// Everything that decides a header's published fields except its position.
+    /// Most entries of an archive repeat a few combinations.
+    private struct FormatSpecificKey: Equatable {
+        let flags: UInt16
+        let attributes: UInt32
+        let dictionarySize: UInt64
+        let hostOS: UInt8
+        let unpackVersion: UInt8
+        let method: UInt8
+        let isSymlink: Bool
+        let mainFlags: UInt16
+
+        init(_ fields: RAR4FileHeaderFields, mainHeader: RAR4MainHeader) {
+            flags = fields.flags
+            attributes = fields.attributes
+            dictionarySize = fields.dictionarySize
+            hostOS = fields.hostOS
+            unpackVersion = fields.unpackVersion
+            method = fields.method
+            isSymlink = fields.kind == .symlink
+            mainFlags = mainHeader.flags
+        }
+    }
+    private typealias FormatSpecificCache = BoundedFIFOCache<FormatSpecificKey, [String: String]>
+
     static func parseVolume(
         source: any ByteSource,
         limits: ReadLimits,
@@ -51,6 +76,7 @@ enum RAR4VolumeParser {
         var encryptedHeaderWasValidated = false
         var blockCount = 0
         var timestamps = DOSTimestampDecoder()
+        var specificCache = FormatSpecificCache()
 
         while offset < source.length {
             try checkCancellation(every: blockCount)
@@ -162,7 +188,8 @@ enum RAR4VolumeParser {
                     dataOffset: headerEnd,
                     mainHeader: mainHeader,
                     limits: limits,
-                    timestamps: &timestamps
+                    timestamps: &timestamps,
+                    specificCache: &specificCache
                 )
                 dataSize = parsed.record.packedSize
                 guard pendingEntries.count < limits.maxEntryCount else {
@@ -359,7 +386,10 @@ enum RAR4VolumeParser {
             throw KaitoError.malformed("short RAR4 common header")
         }
         let expected = LittleEndian.uint16(header, at: 0)
-        let actual = UInt16(truncatingIfNeeded: CRC32.checksum(Array(header.dropFirst(2))))
+        var checksum = CRC32()
+        // The count was checked above; the update reads the array in place.
+        header.withUnsafeBytes { checksum.update(UnsafeRawBufferPointer(rebasing: $0[2...])) }
+        let actual = UInt16(truncatingIfNeeded: checksum.value)
         guard actual == expected else {
             throw KaitoError.malformed(
                 "RAR4 header CRC mismatch at offset \(offset)"
@@ -374,7 +404,8 @@ enum RAR4VolumeParser {
         dataOffset: UInt64,
         mainHeader: RAR4MainHeader,
         limits: ReadLimits,
-        timestamps: inout DOSTimestampDecoder
+        timestamps: inout DOSTimestampDecoder,
+        specificCache: inout FormatSpecificCache
     ) throws -> (entry: RAR4PendingEntry, record: RAR4EntryRecord) {
         guard header.count >= 32 else {
             throw KaitoError.malformed("short RAR4 file header")
@@ -496,38 +527,24 @@ enum RAR4VolumeParser {
                 fileCRC: fileCRC
             ),
             source: source,
-            mainHeader: mainHeader
+            mainHeader: mainHeader,
+            specificCache: &specificCache
         )
     }
 
     private static func makePendingAndRecord(
         _ fields: RAR4FileHeaderFields,
         source: any ByteSource,
-        mainHeader: RAR4MainHeader
+        mainHeader: RAR4MainHeader,
+        specificCache: inout FormatSpecificCache
     ) -> (entry: RAR4PendingEntry, record: RAR4EntryRecord) {
         let flags = fields.flags
-        let methodName = methodDescription(fields.method)
-        var specific: [String: String] = [
-            "attributes": String(format: "0x%08x", fields.attributes),
-            "dictionarySize": String(fields.dictionarySize),
-            "flags": String(format: "0x%04x", flags),
-            "headerOffset": String(fields.headerOffset),
-            "hostOS": hostDescription(fields.hostOS),
-            "mainSolid": mainHeader.isSolid ? "true" : "false",
-            "method": String(format: "0x%02x", fields.method),
-            "newVolumeNumbering": mainHeader.flags & RAR4MainFlag.newNumbering != 0
-                ? "true" : "false",
-            "splitAfter": flags & RAR4FileFlag.splitAfter != 0 ? "true" : "false",
-            "splitBefore": flags & RAR4FileFlag.splitBefore != 0 ? "true" : "false",
-            "unpackVersion": String(fields.unpackVersion),
-            "volume": mainHeader.isVolume ? "true" : "false",
-            "firstVolume": mainHeader.flags & RAR4MainFlag.firstVolume != 0
-                ? "true" : "false",
-            "versionedName": flags & RAR4FileFlag.version != 0 ? "true" : "false",
-        ]
-        if fields.kind == .symlink {
-            specific["linkTargetStoredAsData"] = "true"
+        var specific = specificCache.value(for: FormatSpecificKey(fields, mainHeader: mainHeader)) {
+            formatSpecific(of: fields, mainHeader: mainHeader)
         }
+        // A cached value has the position of the header it was made for. The
+        // metadata cost is counted from the complete dictionary.
+        specific["headerOffset"] = String(fields.headerOffset)
         let pending = RAR4PendingEntry(
             rawName: fields.rawName,
             fallbackName: fields.decodedName.fallback,
@@ -540,10 +557,11 @@ enum RAR4VolumeParser {
             permissions: fields.permissions,
             isEncrypted: flags & RAR4FileFlag.encrypted != 0,
             crc32: fields.fileCRC,
-            methodDescription: methodName,
+            methodDescription: methodDescription(fields.method),
             formatSpecific: specific
         )
         let record = RAR4EntryRecord(
+            headerOffset: fields.headerOffset,
             packedSegments: [SourceSegment(
                 source: source,
                 offset: fields.dataOffset,
@@ -561,6 +579,37 @@ enum RAR4VolumeParser {
             salt: fields.salt
         )
         return (pending, record)
+    }
+
+    /// The published fields of one file header. `RAR4EntryPublisher` adds
+    /// where the name came from, and what joining split parts changes.
+    private static func formatSpecific(
+        of fields: RAR4FileHeaderFields,
+        mainHeader: RAR4MainHeader
+    ) -> [String: String] {
+        let flags = fields.flags
+        var specific: [String: String] = [
+            "attributes": HexEncoding.lowercase(fields.attributes, minimumWidth: 8, prefixed: true),
+            "dictionarySize": String(fields.dictionarySize),
+            "flags": HexEncoding.lowercase(flags, minimumWidth: 4, prefixed: true),
+            "headerOffset": String(fields.headerOffset),
+            "hostOS": hostDescription(fields.hostOS),
+            "mainSolid": mainHeader.isSolid ? "true" : "false",
+            "method": HexEncoding.lowercase(fields.method, minimumWidth: 2, prefixed: true),
+            "newVolumeNumbering": mainHeader.flags & RAR4MainFlag.newNumbering != 0
+                ? "true" : "false",
+            "splitAfter": flags & RAR4FileFlag.splitAfter != 0 ? "true" : "false",
+            "splitBefore": flags & RAR4FileFlag.splitBefore != 0 ? "true" : "false",
+            "unpackVersion": String(fields.unpackVersion),
+            "volume": mainHeader.isVolume ? "true" : "false",
+            "firstVolume": mainHeader.flags & RAR4MainFlag.firstVolume != 0
+                ? "true" : "false",
+            "versionedName": flags & RAR4FileFlag.version != 0 ? "true" : "false",
+        ]
+        if fields.kind == .symlink {
+            specific["linkTargetStoredAsData"] = "true"
+        }
+        return specific
     }
 
     private static func decodeName(

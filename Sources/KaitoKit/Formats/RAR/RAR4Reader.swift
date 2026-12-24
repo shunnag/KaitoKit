@@ -30,24 +30,22 @@ final class RAR4Reader: FormatReader {
     private(set) var nameCodec: ArchiveNameEncoding?
 
     private let source: any ByteSource
-    private let sourceURL: URL?
+    let sourceURL: URL?
     private let options: ReaderOptions
     private let openedWithCredentials: Bool
     private lazy var allowsSolidHistory = !openedWithCredentials && !entries.contains(where: \.isEncrypted)
-    private let records: [RAR4EntryRecord]
-    private let solidGroupMembers: [Int: [Int]]
+    let records: [RAR4EntryRecord]
+    let solidGroupMembers: [Int: [Int]]
     private let firstEncryptedSolidMembers: [Int: Int]
-    private let keyCache: RAR3KeyCache
+    let keyCache: RAR3KeyCache
     private var password: String?
-    private var solidCoordinators: [Int: RARSolidCoordinator<RAR29Decoder.SolidState>] = [:]
-    private var solid20Coordinators: [Int: RARSolidCoordinator<RAR20Decoder.SolidState>] = [:]
-    private var solid15Coordinators: [Int: RARSolidCoordinator<RAR15Decoder.SolidState>] = [:]
+    var solidCoordinators: [Int: any RAR4SolidGroupCoordinator] = [:]
     private var activeSolidGroup: Int?
     /// Which RAR3 password encoding the writer used, once a CRC has decided it.
     final class PasswordEncodingSelection {
         var unixScalars: Bool?
     }
-    private let passwordEncodings: PasswordEncodingSelection
+    let passwordEncodings: PasswordEncodingSelection
     private var isPasswordProbe = false
     // Decodes later independent members on the shared leaf pool.
     private var prefetcherInitialized = false
@@ -164,15 +162,7 @@ final class RAR4Reader: FormatReader {
         for coordinator in solidCoordinators.values {
             coordinator.invalidateAndRelease()
         }
-        for coordinator in solid20Coordinators.values {
-            coordinator.invalidateAndRelease()
-        }
-        for coordinator in solid15Coordinators.values {
-            coordinator.invalidateAndRelease()
-        }
         solidCoordinators.removeAll(keepingCapacity: false)
-        solid20Coordinators.removeAll(keepingCapacity: false)
-        solid15Coordinators.removeAll(keepingCapacity: false)
         activeSolidGroup = nil
     }
 
@@ -282,327 +272,43 @@ final class RAR4Reader: FormatReader {
         )
     }
 
-    private func selectSolidGroup(_ group: Int) {
+    /// Keeps the retained dictionary count at one when the group changes.
+    func selectSolidGroup(_ group: Int) {
         if let activeSolidGroup, activeSolidGroup != group {
             solidCoordinators[activeSolidGroup]?.invalidateAndRelease()
-            solid15Coordinators[activeSolidGroup]?.invalidateAndRelease()
-            solid20Coordinators[activeSolidGroup]?.invalidateAndRelease()
         }
         activeSolidGroup = group
     }
 
-    private var solidHistoryBudget: ParallelDecodeMemoryBudget? {
+    var solidHistoryBudget: ParallelDecodeMemoryBudget? {
         guard let budget = options.solidHistoryBudget, password == nil, allowsSolidHistory else { return nil }
         return budget
     }
 
+    /// The group leader's unpack version picks the decoder and the rules for the
+    /// whole group. Versions without a decoder of their own take the version-29
+    /// rules, which reject them.
     private func streamSolidEntry(
         _ entry: ArchiveEntry,
         group: Int,
         limits: ReadLimits
     ) throws -> EntryStream {
-        if let indices = solidGroupMembers[group], let first = indices.first {
-            if records[first].unpackVersion == 15 {
-                return try streamSolid15Entry(entry, group: group, limits: limits)
-            }
-            if records[first].unpackVersion == 20 || records[first].unpackVersion == 26 {
-                return try streamSolid20Entry(entry, group: group, limits: limits)
-            }
-        }
-        selectSolidGroup(group)
-
-        let coordinator: RARSolidCoordinator<RAR29Decoder.SolidState>
-        if let existing = solidCoordinators[group] {
-            coordinator = existing
-        } else {
-            guard let groupIndices = solidGroupMembers[group],
-                  !groupIndices.isEmpty,
-                  groupIndices.first == group,
-                  groupIndices.contains(entry.index) else {
-                throw KaitoError.malformed(
-                    "RAR4 solid group membership is inconsistent"
-                )
-            }
-
-            let dictionarySize = records[groupIndices[0]].dictionarySize
-            for index in groupIndices {
-                let member = records[index]
-                guard RAR4Method.compressed.contains(member.method) else {
-                    throw KaitoError.unsupportedMethod(
-                        "RAR4 solid group containing a stored entry"
-                    )
-                }
-                guard member.unpackVersion == 29 else {
-                    throw KaitoError.unsupportedMethod(
-                        "RAR4 solid unpack version \(member.unpackVersion)"
-                    )
-                }
-                guard member.dictionarySize == dictionarySize else {
-                    throw KaitoError.malformed(
-                        "RAR4 solid dictionary size changes within a group"
-                    )
-                }
-                guard !member.isSplit else {
-                    if sourceURL == nil {
-                        throw KaitoError.unsupportedMethod(
-                            "multi-volume from Data"
-                        )
-                    }
-                    throw KaitoError.truncated
-                }
-            }
-
-            let capturedEntries = entries
-            let capturedRecords = records
-            let capturedPassword = password
-            let capturedKeyCache = keyCache
-            // Later sequential reads may verify additional members after this
-            // coordinator is created. Share the selection box, not a snapshot.
-            let capturedEncodings = passwordEncodings
-            coordinator = RARSolidCoordinator<RAR29Decoder.SolidState>(
-                formatLabel: "RAR4",
-                entryIndices: groupIndices,
-                dictionarySize: dictionarySize,
-                limits: limits,
-                historyBudget: solidHistoryBudget, publishedEntries: capturedEntries
-            ) { index, state in
-                guard capturedEntries.indices.contains(index),
-                      capturedRecords.indices.contains(index) else {
-                    throw KaitoError.malformed(
-                        "RAR4 solid coordinator references an invalid entry"
-                    )
-                }
-                return try Self.makeSolidVerifiedStream(
-                    entry: capturedEntries[index],
-                    record: capturedRecords[index],
-                    limits: limits,
-                    state: state,
-                    password: capturedPassword,
-                    keyCache: capturedKeyCache,
-                    unixScalars: capturedEncodings.unixScalars ?? false
-                )
-            }
-            solidCoordinators[group] = coordinator
-        }
-
-        let range = try coordinator.stream(
-            entryIndex: entry.index,
-            unpackedSize: records[entry.index].unpackedSize
-        )
-        // The retained inner stream verifies every skipped member and the
-        // requested member.  The outer stream only enforces caller-facing size
-        // semantics, avoiding a duplicate CRC pass.
-        return try EntryStream(
-            decompressor: range,
-            length: records[entry.index].unpackedSize,
-            expectedCRC32: nil,
-            entryIndex: entry.index,
-            limits: limits
-        )
-    }
-
-    private func streamSolid15Entry(
-        _ entry: ArchiveEntry,
-        group: Int,
-        limits: ReadLimits
-    ) throws -> EntryStream {
-        selectSolidGroup(group)
-
-        let coordinator: RARSolidCoordinator<RAR15Decoder.SolidState>
-        if let existing = solid15Coordinators[group] {
-            coordinator = existing
-        } else {
-            guard let groupIndices = solidGroupMembers[group],
-                  !groupIndices.isEmpty,
-                  groupIndices.first == group,
-                  groupIndices.contains(entry.index) else {
-                throw KaitoError.malformed("RAR4 solid group membership is inconsistent")
-            }
-            let dictionarySize = records[groupIndices[0]].dictionarySize
-            for index in groupIndices {
-                let member = records[index]
-                guard RAR4Method.compressed.contains(member.method) else {
-                    throw KaitoError.unsupportedMethod("RAR4 solid group containing a stored entry")
-                }
-                guard member.unpackVersion == 15 else {
-                    throw KaitoError.unsupportedMethod("RAR4 solid unpack version \(member.unpackVersion)")
-                }
-                guard member.dictionarySize == dictionarySize else {
-                    throw KaitoError.malformed("RAR4 solid dictionary size changes within a group")
-                }
-                guard !member.isSplit else {
-                    if sourceURL == nil { throw KaitoError.unsupportedMethod("multi-volume from Data") }
-                    throw KaitoError.truncated
-                }
-            }
-            let capturedEntries = entries
-            let capturedRecords = records
-            let capturedPassword = password
-            let capturedKeyCache = keyCache
-            let capturedEncodings = passwordEncodings
-            coordinator = RARSolidCoordinator<RAR15Decoder.SolidState>(
-                formatLabel: "RAR4",
-                entryIndices: groupIndices,
-                dictionarySize: dictionarySize,
-                limits: limits,
-                historyBudget: solidHistoryBudget, publishedEntries: capturedEntries
-            ) { index, state in
-                guard capturedEntries.indices.contains(index), capturedRecords.indices.contains(index) else {
-                    throw KaitoError.malformed("RAR4 solid coordinator references an invalid entry")
-                }
-                return try Self.makeSolidVerifiedStream15(
-                    entry: capturedEntries[index], record: capturedRecords[index], limits: limits, state: state,
-                    password: capturedPassword, keyCache: capturedKeyCache,
-                    unixScalars: capturedEncodings.unixScalars ?? false
-                )
-            }
-            solid15Coordinators[group] = coordinator
-        }
-
-        let range = try coordinator.stream(entryIndex: entry.index, unpackedSize: records[entry.index].unpackedSize)
-        return try EntryStream(
-            decompressor: range, length: records[entry.index].unpackedSize,
-            expectedCRC32: nil, entryIndex: entry.index, limits: limits
-        )
-    }
-
-    private func streamSolid20Entry(
-        _ entry: ArchiveEntry,
-        group: Int,
-        limits: ReadLimits
-    ) throws -> EntryStream {
-        selectSolidGroup(group)
-
-        let coordinator: RARSolidCoordinator<RAR20Decoder.SolidState>
-        if let existing = solid20Coordinators[group] {
-            coordinator = existing
-        } else {
-            guard let groupIndices = solidGroupMembers[group],
-                  !groupIndices.isEmpty,
-                  groupIndices.first == group,
-                  groupIndices.contains(entry.index) else {
-                throw KaitoError.malformed("RAR4 solid group membership is inconsistent")
-            }
-            let dictionarySize = records[groupIndices[0]].dictionarySize
-            for index in groupIndices {
-                let member = records[index]
-                guard RAR4Method.compressed.contains(member.method) else {
-                    throw KaitoError.unsupportedMethod("RAR4 solid group containing a stored entry")
-                }
-                guard member.unpackVersion == 20 || member.unpackVersion == 26 else {
-                    throw KaitoError.unsupportedMethod("RAR4 solid unpack version \(member.unpackVersion)")
-                }
-                guard !member.isSplit else {
-                    if sourceURL == nil { throw KaitoError.unsupportedMethod("multi-volume from Data") }
-                    throw KaitoError.truncated
-                }
-            }
-            let capturedEntries = entries
-            let capturedRecords = records
-            let capturedPassword = password
-            let capturedKeyCache = keyCache
-            let capturedEncodings = passwordEncodings
-            coordinator = RARSolidCoordinator<RAR20Decoder.SolidState>(
-                formatLabel: "RAR4",
-                entryIndices: groupIndices,
-                dictionarySize: dictionarySize,
-                limits: limits,
-                historyBudget: solidHistoryBudget, publishedEntries: capturedEntries
-            ) { index, state in
-                guard capturedEntries.indices.contains(index), capturedRecords.indices.contains(index) else {
-                    throw KaitoError.malformed("RAR4 solid coordinator references an invalid entry")
-                }
-                return try Self.makeSolidVerifiedStream20(
-                    entry: capturedEntries[index], record: capturedRecords[index], limits: limits, state: state,
-                    password: capturedPassword, keyCache: capturedKeyCache,
-                    unixScalars: capturedEncodings.unixScalars ?? false
-                )
-            }
-            solid20Coordinators[group] = coordinator
-        }
-        let range = try coordinator.stream(entryIndex: entry.index, unpackedSize: records[entry.index].unpackedSize)
-        return try EntryStream(
-            decompressor: range, length: records[entry.index].unpackedSize,
-            expectedCRC32: nil, entryIndex: entry.index, limits: limits
-        )
-    }
-
-    private static func makeSolidVerifiedStream15(
-        entry: ArchiveEntry,
-        record: RAR4EntryRecord,
-        limits: ReadLimits,
-        state: RAR15Decoder.SolidState,
-        password: String?,
-        keyCache: RAR3KeyCache,
-        unixScalars: Bool
-    ) throws -> EntryStream {
-        guard RAR4Method.compressed.contains(record.method), record.unpackVersion == 15 else {
-            throw KaitoError.unsupportedMethod("RAR4 unsupported solid stream member")
-        }
-        let payload = try preparePayload(
-            record, entryIndex: entry.index, limits: limits,
-            password: password, keyCache: keyCache, unixScalars: unixScalars
-        )
-        do {
-            let decoder = try RAR15Decoder(
-                source: payload.source, offset: payload.offset,
-                compressedSize: record.packedSize, expectedSize: record.unpackedSize,
-                unpackVersion: record.unpackVersion, method: record.method,
-                dictionarySize: record.dictionarySize,
-                isSolid: record.firstFlags & RAR4FileFlag.solid != 0,
-                limits: limits, solidState: state
+        switch solidGroupMembers[group]?.first.map({ records[$0].unpackVersion }) {
+        case 15:
+            return try streamSolidEntry(
+                entry, group: group, limits: limits, decoder: RAR15Decoder.self,
+                unpackVersions: [15], requiresOneDictionarySize: true
             )
-            let protected: any Decompressor = record.isEncrypted
-                ? RARPasswordAmbiguousDecompressor(base: decoder, expectedSize: record.unpackedSize)
-                : decoder
-            return try EntryStream(
-                decompressor: protected, length: record.unpackedSize,
-                expectedCRC32: record.crc32, entryIndex: entry.index, limits: limits,
-                checksumMismatchIsWrongPassword: record.isEncrypted
+        case 20, 26:
+            return try streamSolidEntry(
+                entry, group: group, limits: limits, decoder: RAR20Decoder.self,
+                unpackVersions: [20, 26], requiresOneDictionarySize: false
             )
-        } catch {
-            guard record.isEncrypted else { throw error }
-            try RARPasswordAmbiguousDecompressor.rethrowNormalized(error)
-        }
-    }
-
-    private static func makeSolidVerifiedStream20(
-        entry: ArchiveEntry,
-        record: RAR4EntryRecord,
-        limits: ReadLimits,
-        state: RAR20Decoder.SolidState,
-        password: String?,
-        keyCache: RAR3KeyCache,
-        unixScalars: Bool
-    ) throws -> EntryStream {
-        guard RAR4Method.compressed.contains(record.method),
-              record.unpackVersion == 20 || record.unpackVersion == 26 else {
-            throw KaitoError.unsupportedMethod("RAR4 unsupported solid stream member")
-        }
-        let payload = try preparePayload(
-            record, entryIndex: entry.index, limits: limits,
-            password: password, keyCache: keyCache, unixScalars: unixScalars
-        )
-        do {
-            let decoder = try RAR20Decoder(
-                source: payload.source, offset: payload.offset,
-                compressedSize: record.packedSize, expectedSize: record.unpackedSize,
-                unpackVersion: record.unpackVersion, method: record.method,
-                dictionarySize: record.dictionarySize,
-                isSolid: record.firstFlags & RAR4FileFlag.solid != 0,
-                limits: limits, solidState: state
+        default:
+            return try streamSolidEntry(
+                entry, group: group, limits: limits, decoder: RAR29Decoder.self,
+                unpackVersions: [29], requiresOneDictionarySize: true
             )
-            let protected: any Decompressor = record.isEncrypted
-                ? RARPasswordAmbiguousDecompressor(base: decoder, expectedSize: record.unpackedSize)
-                : decoder
-            return try EntryStream(
-                decompressor: protected, length: record.unpackedSize,
-                expectedCRC32: record.crc32, entryIndex: entry.index, limits: limits,
-                checksumMismatchIsWrongPassword: record.isEncrypted
-            )
-        } catch {
-            guard record.isEncrypted else { throw error }
-            try RARPasswordAmbiguousDecompressor.rethrowNormalized(error)
         }
     }
 
@@ -712,13 +418,14 @@ final class RAR4Reader: FormatReader {
         return IndependentEntryPrefetcher.Candidate(
             index: index, outputSize: outputSize, scratchBytes: scratchBytes,
             packedSegment: record.packedSegments.first,
-            headerOffset: entry.formatSpecific["headerOffset"].flatMap(UInt64.init)
+            headerOffset: record.headerOffset
         )
     }
 
-    /// Read consecutive packed bodies together when they share a plain file.
-    /// A failed member remains absent so the serial decoder reports its exact
-    /// error and partial output. Jobs capture records, never the mutable reader.
+    /// Read consecutive packed bodies together when they share a plain file, and
+    /// let one decoder state serve the members in turn. A failed member remains
+    /// absent so the serial decoder reports its exact error and partial output.
+    /// Jobs capture records, never the mutable reader.
     private static func decodeIndependentBatch(
         _ members: [IndependentEntryPrefetcher.Candidate],
         records: [RAR4EntryRecord],
@@ -728,10 +435,12 @@ final class RAR4Reader: FormatReader {
         var outputs = [Data?](repeating: nil, count: members.count)
         guard !shouldStop() else { return outputs }
         let span = PrefetchedPackedSpan.read(members: members)
+        var state: RAR29Decoder.SolidState?
         for (position, member) in members.enumerated() {
             if shouldStop() { break }
             outputs[position] = try? decodeIndependentMember(
-                records[member.index], entryIndex: member.index, limits: limits, span: span
+                records[member.index], entryIndex: member.index, limits: limits, span: span,
+                state: &state
             )
         }
         return outputs
@@ -743,7 +452,8 @@ final class RAR4Reader: FormatReader {
         _ record: RAR4EntryRecord,
         entryIndex: Int,
         limits: ReadLimits,
-        span: PrefetchedPackedSpan?
+        span: PrefetchedPackedSpan?,
+        state: inout RAR29Decoder.SolidState?
     ) throws -> Data {
         let payload = try preparePayload(
             record, entryIndex: entryIndex, limits: limits,
@@ -755,12 +465,21 @@ final class RAR4Reader: FormatReader {
         } else {
             source = payload.source
         }
+        let retainedSize = RAR29Decoder.retainedWindowSize(
+            expectedSize: record.unpackedSize,
+            dictionarySize: try Checked.toInt(record.dictionarySize)
+        )
+        if state.map({ $0.windowCapacity < retainedSize }) ?? true {
+            // Release the smaller ring before allocating the larger one.
+            state = nil
+            state = try RAR29Decoder.SolidState(dictionarySize: UInt64(retainedSize))
+        }
         let decoder = try makeCompressedDecompressor(
             source: source, offset: payload.offset, compressedSize: record.packedSize,
             uncompressedSize: record.unpackedSize, unpackVersion: record.unpackVersion,
             method: record.method, dictionarySize: record.dictionarySize,
-            isSolid: false, limits: limits, mismatchIsWrongPassword: false,
-            allowsPPMd: false
+            isSolid: false, limits: limits, independentState: state,
+            mismatchIsWrongPassword: false, allowsPPMd: false
         )
         let size = try Checked.toInt(record.unpackedSize)
         var output = Data(count: size + 1)
@@ -784,54 +503,10 @@ final class RAR4Reader: FormatReader {
         return output
     }
 
-    private static func makeSolidVerifiedStream(
-        entry: ArchiveEntry,
-        record: RAR4EntryRecord,
-        limits: ReadLimits,
-        state: RAR29Decoder.SolidState,
-        password: String?,
-        keyCache: RAR3KeyCache,
-        unixScalars: Bool
-    ) throws -> EntryStream {
-        guard RAR4Method.compressed.contains(record.method),
-              record.unpackVersion == 29 else {
-            throw KaitoError.unsupportedMethod("RAR4 unsupported solid stream member")
-        }
-        let payload = try preparePayload(
-            record,
-            entryIndex: entry.index,
-            limits: limits,
-            password: password,
-            keyCache: keyCache,
-            unixScalars: unixScalars
-        )
-        let decompressor = try makeCompressedDecompressor(
-            source: payload.source,
-            offset: payload.offset,
-            compressedSize: record.packedSize,
-            uncompressedSize: record.unpackedSize,
-            unpackVersion: record.unpackVersion,
-            method: record.method,
-            dictionarySize: record.dictionarySize,
-            isSolid: record.firstFlags & RAR4FileFlag.solid != 0,
-            limits: limits,
-            solidState: state,
-            mismatchIsWrongPassword: record.isEncrypted
-        )
-        return try EntryStream(
-            decompressor: decompressor,
-            length: record.unpackedSize,
-            expectedCRC32: record.crc32,
-            entryIndex: entry.index,
-            limits: limits,
-            checksumMismatchIsWrongPassword: record.isEncrypted
-        )
-    }
-
     /// Builds the bounded packed view shared by independent and solid decoders.
     /// The declared packed size is limit-checked and every split part's CRC is
     /// verified and retained before a decoder reads; encrypted data becomes one AES-CBC view.
-    private static func preparePayload(
+    static func preparePayload(
         _ record: RAR4EntryRecord,
         entryIndex: Int,
         limits: ReadLimits,
@@ -885,6 +560,7 @@ final class RAR4Reader: FormatReader {
         return (decrypted, 0)
     }
 
+    /// The decoder of one independent member.
     private static func makeCompressedDecompressor(
         source: any ByteSource,
         offset: UInt64,
@@ -895,17 +571,13 @@ final class RAR4Reader: FormatReader {
         dictionarySize: UInt64,
         isSolid: Bool,
         limits: ReadLimits,
-        solidState: RAR29Decoder.SolidState? = nil,
+        independentState: RAR29Decoder.SolidState? = nil,
         mismatchIsWrongPassword: Bool,
         allowsPPMd: Bool = true
     ) throws -> any Decompressor {
-        do {
-            let decoder: any Decompressor
+        try passwordAmbiguous(mismatchIsWrongPassword, expectedSize: uncompressedSize) {
             if unpackVersion == 15 {
-                guard solidState == nil else {
-                    throw KaitoError.unsupportedMethod("RAR4 solid unpack version \(unpackVersion)")
-                }
-                decoder = try RAR15Decoder(
+                return try RAR15Decoder(
                     source: source,
                     offset: offset,
                     compressedSize: compressedSize,
@@ -917,10 +589,7 @@ final class RAR4Reader: FormatReader {
                     limits: limits
                 )
             } else if unpackVersion == 20 || unpackVersion == 26 {
-                guard solidState == nil else {
-                    throw KaitoError.unsupportedMethod("RAR4 solid unpack version \(unpackVersion)")
-                }
-                decoder = try RAR20Decoder(
+                return try RAR20Decoder(
                     source: source,
                     offset: offset,
                     compressedSize: compressedSize,
@@ -932,7 +601,7 @@ final class RAR4Reader: FormatReader {
                     limits: limits
                 )
             } else {
-                decoder = try RAR29Decoder(
+                return try RAR29Decoder(
                     source: source,
                     offset: offset,
                     compressedSize: compressedSize,
@@ -942,17 +611,24 @@ final class RAR4Reader: FormatReader {
                     dictionarySize: dictionarySize,
                     isSolid: isSolid,
                     limits: limits,
-                    solidState: solidState,
+                    independentState: independentState,
                     allowsPPMd: allowsPPMd
                 )
             }
-            guard mismatchIsWrongPassword else { return decoder }
-            return RARPasswordAmbiguousDecompressor(
-                base: decoder,
-                expectedSize: uncompressedSize
-            )
+        }
+    }
+
+    /// Runs `makeDecoder`; when the member is encrypted, structural errors of
+    /// the initializer and of the decoder itself become a wrong password.
+    static func passwordAmbiguous(
+        _ isEncrypted: Bool,
+        expectedSize: UInt64,
+        _ makeDecoder: () throws -> any Decompressor
+    ) throws -> any Decompressor {
+        guard isEncrypted else { return try makeDecoder() }
+        do {
+            return RARPasswordAmbiguousDecompressor(base: try makeDecoder(), expectedSize: expectedSize)
         } catch {
-            guard mismatchIsWrongPassword else { throw error }
             try RARPasswordAmbiguousDecompressor.rethrowNormalized(error)
         }
     }

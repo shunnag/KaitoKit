@@ -153,6 +153,8 @@ struct RAR4PendingEntry {
 /// Read plan kept beside each published entry: packed ranges, per-part CRCs,
 /// and the parameters the decoders need.
 struct RAR4EntryRecord {
+    /// Position of the first part's header in its volume.
+    let headerOffset: UInt64
     let packedSegments: [SourceSegment]
     let packedPartCRC32: [UInt32?]
     let packedSize: UInt64

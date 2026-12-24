@@ -129,14 +129,20 @@ final class RAR29Decoder: Decompressor {
         var end: UInt64 { start + UInt64(length) }
     }
 
-    /// Compression state carried between members of one RAR3 solid group.
+    /// Compression state carried between members of one RAR3 solid group, or
+    /// reused by one independent member after another in a prefetch batch.
     /// Packed bytes, range/bit cursors, output counters, pending matches and
     /// scheduled filter ranges remain owned by each file decoder.  A reader
-    /// coordinator hands this object to only one live decoder at a time.
+    /// coordinator hands this object to only one live decoder at a time, and so
+    /// does a batch. A new stored property needs a line in
+    /// `resetForIndependentEntry(windowSize:)`.
     final class SolidState {
         let window: UnsafeMutablePointer<UInt8>
-        let windowSize: Int
-        let windowMask: Int
+        /// Bytes allocated for `window`.
+        let windowCapacity: Int
+        /// The ring in use, a power of two up to `windowCapacity`.
+        private(set) var windowSize: Int
+        private(set) var windowMask: Int
 
         fileprivate let mainTable = RAR29HuffmanTable()
         fileprivate let distanceTable = RAR29HuffmanTable()
@@ -174,6 +180,7 @@ final class RAR29Decoder: Decompressor {
                 throw KaitoError.limitExceeded("unable to allocate RAR4 dictionary")
             }
             window = raw.bindMemory(to: UInt8.self, capacity: size)
+            windowCapacity = size
             windowSize = size
             windowMask = size - 1
             // historySize starts at zero. Both LZ and PPMd matches require
@@ -183,6 +190,50 @@ final class RAR29Decoder: Decompressor {
             // separately captured bytes, not unused dictionary storage. The
             // bounded match copier never reads past a period or ring end, so
             // the window needs neither a zero fill nor a sentinel tail.
+        }
+
+        /// Puts every stored property into the state `init` gives a ring of
+        /// `size` bytes, so an independent member decodes as with a new state.
+        func resetForIndependentEntry(windowSize size: Int) {
+            precondition(size > 0 && size <= windowCapacity && size.nonzeroBitCount == 1)
+            // window, windowCapacity: the allocation is kept. Its bytes become
+            // unreadable with historySize = 0, like the unwritten bytes of a
+            // new ring.
+            // The ring has the size the member would own by itself. In a larger
+            // one, a match beyond the member's dictionary would find history.
+            windowSize = size
+            windowMask = size - 1
+            // Next write position, and the bytes a match may refer to.
+            windowPosition = 0
+            historySize = 0
+            // mainTable, distanceTable, lowDistanceTable, lengthTable: storage
+            // only. An independent member reads its tables first; a build
+            // replaces all four, and nothing decodes with them before that.
+            tablesWereRead = false
+            // A table header may code its lengths as differences from these.
+            previousLengths.withUnsafeMutableBufferPointer { $0.update(repeating: 0) }
+            // The distances and the length that repeat symbols refer to.
+            oldOffset0 = 0
+            oldOffset1 = 0
+            oldOffset2 = 0
+            oldOffset3 = 0
+            lastOffset = 0
+            lastLength = 0
+            // Every LZ table header clears these two as well.
+            lastLowOffset = 0
+            lowOffsetRepeatCount = 0
+            // A filter may use an earlier program, or the last one, by number.
+            filterPrograms.removeAll(keepingCapacity: true)
+            lastFilterProgram = 0
+            // A PPMd block may continue an earlier model, and may leave out its
+            // escape byte, which is 2 until a block header changes it. The
+            // model's arena is not part of a batch's memory reservation.
+            ppmdModel = nil
+            ppmdEscape = 2
+            // Read only when a solid member opens, and then as on a new state:
+            // read tables, and refuse to continue a group that has no leader.
+            nextFileRequiresTables = true
+            continuationReady = false
         }
 
         deinit {
@@ -233,6 +284,7 @@ final class RAR29Decoder: Decompressor {
         isSolid: Bool,
         limits: ReadLimits,
         solidState suppliedSolidState: SolidState? = nil,
+        independentState: SolidState? = nil,
         allowsPPMd: Bool = true
     ) throws {
         let end = try Checked.add(offset, compressedSize)
@@ -292,9 +344,17 @@ final class RAR29Decoder: Decompressor {
                         "RAR4 solid continuation requires shared state"
                     )
                 }
-                state = try SolidState(dictionarySize: UInt64(Self.retainedWindowSize(
+                let retainedSize = Self.retainedWindowSize(
                     expectedSize: expectedSize, dictionarySize: dictionaryCount
-                )))
+                )
+                if let independentState, independentState.windowCapacity >= retainedSize {
+                    // A caller-owned state reused across a run of independent
+                    // members (prefetch batches).
+                    independentState.resetForIndependentEntry(windowSize: retainedSize)
+                    state = independentState
+                } else {
+                    state = try SolidState(dictionarySize: UInt64(retainedSize))
+                }
             }
         } catch {
             free(inputRaw)

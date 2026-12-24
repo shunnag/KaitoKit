@@ -342,18 +342,19 @@ final class WIMReader: FormatReader {
 
     private static func finalize(_ pending: [Pending], compression: WIMCompression, options: ReaderOptions,
                                  budget: MetadataBudget) throws -> ([ArchiveEntry], [Record]) {
-        var paths: [Int: [String]] = [:]
         var entries: [ArchiveEntry] = []
         var records: [Record] = []
+        entries.reserveCapacity(pending.count)
+        records.reserveCapacity(pending.count)
         for (index, item) in pending.enumerated() {
             try checkCancellation(every: index)
             guard !item.name.isEmpty, item.name != ".", item.name != "..", !item.name.utf8.contains(where: { $0 == 0 || $0 == 0x2F }) else {
                 throw KaitoError.malformed("wim name")
             }
-            var components = item.parent.flatMap { paths[$0] } ?? []
+            // 親は子より前に並び、entry の番号は pending の番号と同じ。
+            var components = item.parent.map { entries[$0].pathComponents } ?? []
             components.append(item.name)
             guard components.count <= options.limits.maxPathComponentCount else { throw KaitoError.limitExceeded("wim path component count") }
-            paths[index] = components
             let path = components.joined(separator: "/")
             try budget.charge(UInt64(path.utf8.count + 64))
             let size: UInt64? = item.kind == .directory ? 0 : (item.record.resource?.header.originalSize ?? (item.record.unsupported == nil ? 0 : nil))

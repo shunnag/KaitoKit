@@ -42,13 +42,7 @@ final class ZipReader: FormatReader {
         }
 
         static func asWrongPassword(_ error: Error) -> Error {
-            guard let kaito = error as? KaitoError else { return error }
-            switch kaito {
-            case .malformed, .truncated, .checksumMismatch:
-                return KaitoError.wrongPassword
-            default:
-                return error
-            }
+            KaitoError.wrongPasswordIfStructural(error)
         }
     }
 
@@ -192,15 +186,9 @@ final class ZipReader: FormatReader {
     }
 
     func stream(for entry: ArchiveEntry, limits: ReadLimits) throws -> EntryStream {
-        guard entry.index >= 0,
-              entry.index < records.count,
-              entries[entry.index] == entry else {
-            throw KaitoError.notFound("zip entry index \(entry.index)")
-        }
-
+        let record = records[try recordIndex(of: entry, label: "zip")]
         let sequential = entry.index == lastStreamIndex + 1
         if !sequential { aesKeyLookAhead?.reset() }
-        let record = records[entry.index]
         let local = try localRecord(at: entry.index, limits: limits)
         let stream = try makeStream(record: record, entry: entry, local: local, limits: limits,
                                     aesKey: nil, storedOnly: false)
@@ -337,11 +325,7 @@ final class ZipReader: FormatReader {
     }
 
     func rawRecord(for entry: ArchiveEntry, limits: ReadLimits) throws -> RawEntryRecord? {
-        guard entry.index >= 0,
-              entry.index < records.count,
-              entries[entry.index] == entry else {
-            throw KaitoError.notFound("zip entry index \(entry.index)")
-        }
+        try recordIndex(of: entry, label: "zip")
         guard !entry.isIncomplete else { return nil }
         let (record, local, end) = try validatedRawRecord(at: entry.index, limits: limits)
         var specific = entry.formatSpecific

@@ -76,63 +76,6 @@ enum ZipCentralDirectoryParser {
         var hasUTF8Names: Bool { flags & ZipGeneralPurposeFlag.utf8Names != 0 }
     }
 
-    /// formatSpecific の辞書を CD 解析ごとに 8 枠の FIFO で共有する（COW）。
-    /// key は実方式・versionMadeBy・flags・暗号種別・AES 強度・symlink の有無。
-    private struct FormatSpecificCache {
-        private static let capacity = 8
-        private var slots: [(key: UInt64, value: [String: String])] = []
-        private var nextReplacement = 0
-
-        init() {
-            slots.reserveCapacity(Self.capacity)
-        }
-
-        mutating func value(
-            method: UInt16,
-            versionMadeBy: UInt16,
-            flags: UInt16,
-            encryption: ZipEntryEncryption,
-            isSymbolicLink: Bool
-        ) -> [String: String] {
-            let encryptionKey: UInt64
-            switch encryption {
-            case .none: encryptionKey = 0
-            case .traditional: encryptionKey = 1 << 48
-            case let .aes(metadata):
-                encryptionKey = (2 << 48) | (UInt64(metadata.strength.rawValue) << 50)
-            }
-            let key = UInt64(method) | UInt64(versionMadeBy) << 16 | UInt64(flags) << 32
-                | encryptionKey | (isSymbolicLink ? UInt64(1) << 58 : 0)
-            if let cached = slots.first(where: { $0.key == key }) {
-                return cached.value
-            }
-            let encryptionDescription: String
-            switch encryption {
-            case .none: encryptionDescription = "none"
-            case .traditional: encryptionDescription = "ZipCrypto"
-            case let .aes(metadata):
-                encryptionDescription = "AES-\(metadata.strength.keyLength * 8)"
-            }
-            var value: [String: String] = [
-                "method": String(method),
-                "versionMadeBy": String(versionMadeBy),
-                "flags": ZipCentralDirectoryParser.flagsDescription(flags),
-                "hostOS": String(UInt8(truncatingIfNeeded: versionMadeBy >> 8)),
-                "encryption": encryptionDescription,
-            ]
-            if isSymbolicLink {
-                value["linkTargetStoredAsData"] = "true"
-            }
-            if slots.count < Self.capacity {
-                slots.append((key, value))
-            } else {
-                slots[nextReplacement] = (key, value)
-                nextReplacement = (nextReplacement + 1) % Self.capacity
-            }
-            return value
-        }
-    }
-
     /// `recoveredBytes` は ZipLocalHeaderRecovery が組み直した中央 header 列。nil なら source の `location` を読む。
     /// `recovery` は復旧時だけ entry と同じ順で渡し、local header の位置と本文の実在範囲を与える。
     static func parse(
@@ -178,7 +121,8 @@ enum ZipCentralDirectoryParser {
         var archiveNameIndex = 0
         var dosTimestampDecoder = DOSTimestampDecoder()
         var pathSplitter = PathComponentSplitter()
-        var specificCache = FormatSpecificCache()
+        // 同じ値の entry が続くので、formatSpecific の辞書を CD 解析ごとに 8 枠で共有する（COW）。
+        var specificCache = BoundedFIFOCache<UInt64, [String: String]>(capacity: 8)
 
         for index in 0..<location.entryCount {
             try checkCancellation(every: index)
@@ -242,12 +186,13 @@ enum ZipCentralDirectoryParser {
                 dosTimestampDecoder: &dosTimestampDecoder
             )
             let methodName = methodDescription(method)
-            let specific = specificCache.value(
+            let specific = formatSpecific(
                 method: method,
                 versionMadeBy: header.versionMadeBy,
                 flags: header.flags,
                 encryption: encryption,
-                isSymbolicLink: isSymbolicLink
+                isSymbolicLink: isSymbolicLink,
+                cache: &specificCache
             )
 
             let metadataCost = try retainedMetadataCost(
@@ -570,26 +515,50 @@ enum ZipCentralDirectoryParser {
     // MARK: formatSpecific の値の表記
 
     static func flagsDescription(_ flags: UInt16) -> String {
-        String(unsafeUninitializedCapacity: 6) { buffer in
-            buffer[0] = 0x30
-            buffer[1] = 0x78
-            for index in 0..<4 {
-                let digit = UInt8((flags >> (12 - index * 4)) & 0x0f)
-                buffer[index + 2] = digit < 10 ? digit + 0x30 : digit + 0x57
-            }
-            return 6
-        }
+        HexEncoding.lowercase(flags, minimumWidth: 4, prefixed: true)
     }
 
     static func crc32Description(_ crc: UInt32) -> String {
-        String(unsafeUninitializedCapacity: 10) { buffer in
-            buffer[0] = 0x30
-            buffer[1] = 0x78
-            for index in 0..<8 {
-                let digit = UInt8((crc >> (28 - index * 4)) & 0x0f)
-                buffer[index + 2] = digit < 10 ? digit + 0x30 : digit + 0x57
+        HexEncoding.lowercase(crc, minimumWidth: 8, prefixed: true)
+    }
+
+    /// 辞書を決める値（実方式・versionMadeBy・flags・暗号種別・AES 強度・symlink の有無）を一つの整数に詰めて `cache` の key にする。
+    private static func formatSpecific(
+        method: UInt16,
+        versionMadeBy: UInt16,
+        flags: UInt16,
+        encryption: ZipEntryEncryption,
+        isSymbolicLink: Bool,
+        cache: inout BoundedFIFOCache<UInt64, [String: String]>
+    ) -> [String: String] {
+        let encryptionKey: UInt64
+        switch encryption {
+        case .none: encryptionKey = 0
+        case .traditional: encryptionKey = 1 << 48
+        case let .aes(metadata):
+            encryptionKey = (2 << 48) | (UInt64(metadata.strength.rawValue) << 50)
+        }
+        let key = UInt64(method) | UInt64(versionMadeBy) << 16 | UInt64(flags) << 32
+            | encryptionKey | (isSymbolicLink ? UInt64(1) << 58 : 0)
+        return cache.value(for: key) {
+            let encryptionDescription: String
+            switch encryption {
+            case .none: encryptionDescription = "none"
+            case .traditional: encryptionDescription = "ZipCrypto"
+            case let .aes(metadata):
+                encryptionDescription = "AES-\(metadata.strength.keyLength * 8)"
             }
-            return 10
+            var value: [String: String] = [
+                "method": String(method),
+                "versionMadeBy": String(versionMadeBy),
+                "flags": flagsDescription(flags),
+                "hostOS": String(UInt8(truncatingIfNeeded: versionMadeBy >> 8)),
+                "encryption": encryptionDescription,
+            ]
+            if isSymbolicLink {
+                value["linkTargetStoredAsData"] = "true"
+            }
+            return value
         }
     }
 

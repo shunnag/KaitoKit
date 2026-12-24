@@ -84,11 +84,8 @@ enum XZResourceValidator {
                   CRC32.checksum(Data(footer[4..<10])) == littleEndian(footer, at: 0) else {
                 throw KaitoError.malformed("invalid XZ stream footer")
             }
-            recorder?.endXZ(index: indexStart..<footerStart, footer: footerStart..<reader.offset)
-            streams.append(.init(headerRange: streamStart..<(try Checked.add(streamStart, 12)),
-                                 flags: UInt16(header[6]) | UInt16(header[7]) << 8, checkSize: checkSize,
-                                 blocks: layoutBlocks, indexRange: indexStart..<footerStart,
-                                 footerRange: footerStart..<reader.offset))
+            let footerEnd = reader.offset
+            recorder?.endXZ(index: indexStart..<footerStart, footer: footerStart..<footerEnd)
             while reader.remaining > 0 {
                 let offset = reader.offset
                 if try reader.readUInt32LE() != 0 {
@@ -97,6 +94,10 @@ enum XZResourceValidator {
                 }
                 recorder?.disable(.xzStreamPadding)
             }
+            streams.append(.init(headerRange: streamStart..<(try Checked.add(streamStart, 12)),
+                                 flags: UInt16(header[6]) | UInt16(header[7]) << 8, checkSize: checkSize,
+                                 blocks: layoutBlocks, indexRange: indexStart..<footerStart,
+                                 footerRange: footerStart..<footerEnd, paddingRange: footerEnd..<reader.offset))
         } while reader.remaining > 0
         return XZStreamLayout(streams: streams)
     }

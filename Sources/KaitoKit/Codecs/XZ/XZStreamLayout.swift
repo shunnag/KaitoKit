@@ -6,6 +6,21 @@ struct XZStreamLayout: Sendable {
         streams.contains { stream in stream.blocks.contains { $0.usesRISCVFilter } }
     }
 
+    /// `XZResourceValidator.validate` が走査しながら recorder へ渡すのと同じ通知を、保存した範囲から同じ順に渡す。
+    /// source は読まない。
+    func replay(into recorder: CompressedTarMapRecorder) {
+        for stream in streams {
+            recorder.beginXZ(at: stream.headerRange.lowerBound, flags: stream.flags, checkSize: stream.checkSize)
+            for block in stream.blocks {
+                recorder.appendXZ(compressedRange: block.compressedRange, headerSize: block.headerSize,
+                                  payloadSize: block.payloadSize, unpaddedSize: block.unpaddedSize,
+                                  outputSize: block.outputSize)
+            }
+            recorder.endXZ(index: stream.indexRange, footer: stream.footerRange)
+            if !stream.paddingRange.isEmpty { recorder.disable(.xzStreamPadding) }
+        }
+    }
+
     struct Stream: Sendable {
         let headerRange: Range<UInt64>
         let flags: UInt16
@@ -13,6 +28,8 @@ struct XZStreamLayout: Sendable {
         let blocks: [Block]
         let indexRange: Range<UInt64>
         let footerRange: Range<UInt64>
+        /// footer の直後の Stream Padding。無ければ空。
+        let paddingRange: Range<UInt64>
 
         /// Stream Flags の check 種別（0 none、1 CRC32、4 CRC64、10 SHA-256、他は予約）。
         var checkType: UInt8 { UInt8(truncatingIfNeeded: flags >> 8) & 0x0f }

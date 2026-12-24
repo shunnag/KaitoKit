@@ -2,7 +2,7 @@ public import Foundation
 
 /// XZ の連続 block を上限付き worker で復号し、job の順に出力する。
 /// 複数 stream、単一 block、保持量の上限で並列化できない入力は直列に渡す。
-/// 枠の走査は計画時に行い、recorder があるときと Compression で直列に復号するときは、もう一度行う。
+/// 枠の走査は計画時に行い、recorder にはその配置を渡す。Compression で直列に復号するときだけ、もう一度行う。
 /// throw と deinit は worker を待たずに放棄する。throw 後の instance は再利用しない。
 final class ParallelXZDecompressor: Decompressor {
     private static let defaultTargetJobOutput = 16 * 1_048_576
@@ -180,7 +180,7 @@ final class ParallelXZDecompressor: Decompressor {
             let reservation = limits.reserveParallelDecodeMemory()
             let count = max(1, min(max(1, workers), planned.count, reservation.amount / perJobBytes - Self.spareJobCount))
             if count >= 2 {
-                if recorder != nil { try XZResourceValidator.validate(source: source, dictionaryLimit: limits.maxDictionarySize, recorder: recorder) }
+                if let recorder { layout.replay(into: recorder) }
                 self.stream = stream; self.jobs = planned; self.workerCount = count
                 self.workers = Workers(diagnostics: diagnostics, reservation: reservation)
                 // recorder の再読と probe・結果受渡しに二つの job 分を予約する。
@@ -191,9 +191,7 @@ final class ParallelXZDecompressor: Decompressor {
         }
         diagnostics?.fallBack()
         if native {
-            if let recorder {
-                try XZResourceValidator.validate(source: source, dictionaryLimit: limits.maxDictionarySize, recorder: recorder)
-            }
+            if let recorder { layout.replay(into: recorder) }
             serial = XZNativeDecompressor(source: source, layout: layout, limits: limits, recorder: recorder,
                                           diagnostics: diagnostics)
         } else {

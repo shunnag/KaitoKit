@@ -40,10 +40,10 @@ final class XZLayoutRecorderReplayTests: XCTestCase {
             Path(name: "serial", walks: (1, 1), rereadsBlocks: false) { try XZDecompressor(source: $0, limits: ReadLimits(), recorder: $1) },
             Path(name: "factory", walks: (1, 1), rereadsBlocks: true) { try factory($0, $1, native: true) },
             Path(name: "factory, Compression", walks: (1, 1), rereadsBlocks: false) { try factory($0, $1, native: false) },
-            Path(name: oneWorkerName, walks: (1, 2), rereadsBlocks: true) { try parallel($0, $1, workers: 1, native: true) },
+            Path(name: oneWorkerName, walks: (1, 1), rereadsBlocks: true) { try parallel($0, $1, workers: 1, native: true) },
             Path(name: oneWorkerCompressionName, walks: (2, 2), rereadsBlocks: false) { try parallel($0, $1, workers: 1, native: false) },
-            Path(name: "workers", walks: (1, 2), rereadsBlocks: true) { try parallel($0, $1, workers: 8, native: true) },
-            Path(name: "workers, Compression", walks: (1, 2), rereadsBlocks: true) { try parallel($0, $1, workers: 8, native: false) },
+            Path(name: "workers", walks: (1, 1), rereadsBlocks: true) { try parallel($0, $1, workers: 8, native: true) },
+            Path(name: "workers, Compression", walks: (1, 1), rereadsBlocks: true) { try parallel($0, $1, workers: 8, native: false) },
             Path(name: sizeMismatchName, walks: (2, 2), rereadsBlocks: false) {
                 try parallel($0, $1, workers: 8, native: true, expectedSize: .max)
             }
@@ -149,6 +149,37 @@ final class XZLayoutRecorderReplayTests: XCTestCase {
         for reason in [ChunkMapUnavailableReason.multipleXZStreams, .xzStreamPadding, .tooManyChunks] {
             XCTAssertTrue(reasons.contains(reason), "\(reason)")
         }
+    }
+
+    /// 走査の結果から作り直した通知は、走査しながら渡す通知と同じ配置と理由を残す。
+    func testReplayedLayoutMatchesTheFrozenWalk() throws {
+        var recorded = 0
+        for (name, bytes) in try Self.corpus() {
+            let source = DataByteSource(bytes)
+            guard let layout = try? XZResourceValidator.validate(source: source, dictionaryLimit: Self.dictionaryLimit()) else { continue }
+            var end: UInt64 = 0
+            for stream in layout.streams {
+                XCTAssertEqual(stream.headerRange.lowerBound, end, name)
+                XCTAssertEqual(stream.paddingRange.lowerBound, stream.footerRange.upperBound, name)
+                end = stream.paddingRange.upperBound
+            }
+            XCTAssertEqual(end, source.length, name)
+            let imageLength = layout.streams.flatMap(\.blocks).reduce(0) { $0 + $1.outputSize }
+            for maximumChunks in [1_048_576, 2, 1, 0] {
+                let recorders = (0..<2).map { _ in CompressedTarMapRecorder(format: .xz, maximumChunks: maximumChunks) }
+                _ = try FrozenXZFraming.validate(source: source, dictionaryLimit: Self.dictionaryLimit(), recorder: recorders[0])
+                layout.replay(into: recorders[1])
+                let recordings = recorders.map { recorder in
+                    var recording = Recording(framing: recorder.xzFraming, reasonAtOpen: recorder.reason)
+                    bytes.withUnsafeBytes { recorder.consumeXZ($0, at: 0) }
+                    (recording.map, recording.reason) = recorder.finish(imageLength: imageLength, archiveLength: source.length)
+                    return recording
+                }
+                XCTAssertEqual(recordings[1], recordings[0], "\(name), maximum \(maximumChunks)")
+                if recordings[0].map != nil { recorded += 1 }
+            }
+        }
+        XCTAssertGreaterThan(recorded, 30)
     }
 
     // MARK: - 読取の回数

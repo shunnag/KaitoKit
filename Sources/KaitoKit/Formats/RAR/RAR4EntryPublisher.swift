@@ -253,6 +253,7 @@ enum RAR4EntryPublisher {
                 formatSpecific: specific
             ),
             RAR4EntryRecord(
+                headerOffset: firstRecord.headerOffset,
                 packedSegments: firstRecord.packedSegments
                     + continuationRecord.packedSegments,
                 packedPartCRC32: firstRecord.packedPartCRC32

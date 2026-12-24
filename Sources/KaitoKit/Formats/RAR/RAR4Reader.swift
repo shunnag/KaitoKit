@@ -418,7 +418,7 @@ final class RAR4Reader: FormatReader {
         return IndependentEntryPrefetcher.Candidate(
             index: index, outputSize: outputSize, scratchBytes: scratchBytes,
             packedSegment: record.packedSegments.first,
-            headerOffset: entry.formatSpecific["headerOffset"].flatMap(UInt64.init)
+            headerOffset: record.headerOffset
         )
     }
 

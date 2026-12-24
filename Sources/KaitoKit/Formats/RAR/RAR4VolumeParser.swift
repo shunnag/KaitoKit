@@ -544,6 +544,7 @@ enum RAR4VolumeParser {
             formatSpecific: specific
         )
         let record = RAR4EntryRecord(
+            headerOffset: fields.headerOffset,
             packedSegments: [SourceSegment(
                 source: source,
                 offset: fields.dataOffset,

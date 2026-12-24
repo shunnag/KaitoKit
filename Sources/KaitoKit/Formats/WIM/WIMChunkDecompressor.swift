@@ -61,6 +61,7 @@ final class WIMChunkDecompressor: Decompressor {
     private let table: WIMChunkTable
     private let end: Int
     private var nextChunk: Int
+    private var input: [UInt8] = []
     private var pending: [UInt8] = []
     private var pendingOffset = 0
 
@@ -73,7 +74,12 @@ final class WIMChunkDecompressor: Decompressor {
     func read(into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
         guard !buffer.isEmpty, !isFinished else { return 0 }
         if pendingOffset == pending.count {
-            try decodeNextChunk()
+            let count = table.outputSize(of: nextChunk)
+            guard buffer.count < count else {
+                try decodeNextChunk(into: UnsafeMutableRawBufferPointer(rebasing: buffer[..<count]))
+                return count
+            }
+            try decodeNextChunk(outputSize: count)
         }
         let count = min(buffer.count, pending.count - pendingOffset)
         pending.withUnsafeBytes { bytes in
@@ -83,11 +89,44 @@ final class WIMChunkDecompressor: Decompressor {
         return count
     }
 
-    private func decodeNextChunk() throws {
+    /// `output` は chunk の展開後の大きさちょうど。生の chunk は source から直接読む。
+    private func decodeNextChunk(into output: UnsafeMutableRawBufferPointer) throws {
         let packed = try table.packedRange(of: nextChunk)
-        let input = try readByteRange(source: table.source, offset: packed.offset, count: packed.count)
-        pending = try table.expand(input, outputSize: table.outputSize(of: nextChunk))
+        if packed.count == output.count {
+            try readPacked(packed.offset, into: output)
+        } else {
+            try readInput(packed.offset, count: packed.count)
+            try table.expand(input, outputSize: output.count).withUnsafeBytes { output.copyMemory(from: $0) }
+        }
+        nextChunk += 1
+    }
+
+    /// 呼出側が chunk の途中までしか受け取れない時は、残りを `pending` に持つ。
+    private func decodeNextChunk(outputSize: Int) throws {
+        let packed = try table.packedRange(of: nextChunk)
+        try readInput(packed.offset, count: packed.count)
+        if packed.count == outputSize {
+            swap(&input, &pending)
+        } else {
+            pending = try table.expand(input, outputSize: outputSize)
+        }
         pendingOffset = 0
         nextChunk += 1
+    }
+
+    private func readInput(_ offset: UInt64, count: Int) throws {
+        if input.count > count { input.removeLast(input.count - count) }
+        input.append(contentsOf: repeatElement(0, count: count - input.count))
+        try input.withUnsafeMutableBytes { try readPacked(offset, into: $0) }
+    }
+
+    private func readPacked(_ offset: UInt64, into buffer: UnsafeMutableRawBufferPointer) throws {
+        guard try Checked.add(offset, UInt64(buffer.count)) <= table.source.length else { throw KaitoError.truncated }
+        var filled = 0
+        while filled < buffer.count {
+            let actual = try table.source.read(into: UnsafeMutableRawBufferPointer(rebasing: buffer[filled...]), at: offset + UInt64(filled))
+            guard actual > 0, actual <= buffer.count - filled else { throw KaitoError.truncated }
+            filled += actual
+        }
     }
 }

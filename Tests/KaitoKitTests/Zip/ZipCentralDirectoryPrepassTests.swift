@@ -57,6 +57,67 @@ final class ZipCentralDirectoryPrepassTests: XCTestCase {
         }
     }
 
+    // MARK: - ZipExtraFieldIterator
+
+    func testExtraFieldIteratorMatchesTheParserOnRandomRegions() throws {
+        var random = ZipDeterministicRandom(state: 0x7A69_7065)
+        var parsed = 0, limited = 0
+        for iteration in 0..<20_000 {
+            var region: [UInt8] = []
+            for _ in 0..<random.next(6) {
+                let identifiers: [UInt16] = [0x0001, 0x000A, 0x5455, 0x7875, 0x7075, 0x9901, 0, UInt16(random.next(65_536))]
+                let count = random.next(4) == 0 ? 0 : random.next(24)
+                region.appendLittleEndian(identifiers[random.next(identifiers.count)])
+                region.appendLittleEndian(UInt16(count))
+                region += (0..<count).map { _ in UInt8(random.next(256)) }
+            }
+            switch random.next(4) {
+            case 0: region.removeLast(random.next(region.count + 1))
+            case 1: region += (0..<random.next(8)).map { _ in random.next(2) == 0 ? 0 : UInt8(random.next(256)) }
+            case 2 where !region.isEmpty: region[random.next(region.count)] = UInt8(random.next(256))
+            default: break
+            }
+            let limit = random.next(3) == 0 ? 65_536 : random.next(8) - 1
+            if try assertSameFields(region, recordLimit: limit, "iteration=\(iteration)") { parsed += 1 } else { limited += 1 }
+        }
+        XCTAssertGreaterThan(parsed, 1_000)
+        XCTAssertGreaterThan(limited, 1_000)
+    }
+
+    func testExtraFieldIteratorMatchesTheParserAtEveryTruncation() throws {
+        let region = try [field(0x5455, [1, 1, 2, 3, 4]), field(0x7875, [1, 4, 0, 0, 0, 0, 4, 0, 0, 0, 0]),
+                          field(0x7875, []), field(0x0001, [UInt8](repeating: 0, count: 8))].reduce(into: [UInt8]()) { $0 += $1 }
+        for count in 0...region.count {
+            for limit in -1...5 { try assertSameFields(Array(region.prefix(count)), recordLimit: limit, "count=\(count) limit=\(limit)") }
+        }
+    }
+
+    /// 前後に別の byte がある配列の一範囲を辿った結果を、その範囲だけを渡した `ZipExtraFields.parse` と比べる。
+    /// 両方が field を返せば true、同じ誤りを投げれば false。
+    @discardableResult
+    private func assertSameFields(_ region: [UInt8], recordLimit: Int, _ label: String, line: UInt = #line) throws -> Bool {
+        let bytes: [UInt8] = [0x55, 0x54, 1] + region + [0, 0, 1, 0, 0x7F]
+        let range = 3..<(3 + region.count)
+        let expected = ZipTestOutcome<[[String]]> {
+            try ZipExtraFields.parse(region, recordLimit: recordLimit, tailPolicy: .ignoreUnparsableTail)
+                .map { [$0.identifier.description, $0.data.description] }
+        }
+        let actual = ZipTestOutcome<[[String]]> {
+            var iterator = try ZipExtraFieldIterator(bytes, in: range, recordLimit: recordLimit)
+            var fields: [[String]] = []
+            while let field = try iterator.next() {
+                XCTAssertTrue(range.lowerBound <= field.range.lowerBound && field.range.upperBound <= range.upperBound, label, line: line)
+                fields.append([field.identifier.description, Array(bytes[field.range]).description])
+            }
+            XCTAssertNil(try iterator.next(), label, line: line)
+            return fields
+        }
+        XCTAssertEqual(actual, expected, "\(label) region=\(region)", line: line)
+        if case .success = expected { return true }
+        XCTAssertEqual(expected, .failure(String(describing: KaitoError.limitExceeded("ZIP extra-field record count"))), label, line: line)
+        return false
+    }
+
     // MARK: - extra field から決まる公開値
 
     func testModificationDateUsesTheFirstTimestampFieldOfEachKind() throws {

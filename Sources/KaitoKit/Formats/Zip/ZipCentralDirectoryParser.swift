@@ -434,6 +434,8 @@ enum ZipCentralDirectoryParser {
         return name
     }
 
+    /// 全 entry の構造と名前の NUL を調べ、書庫全体の推定に参加する名前だけを写して集める。
+    /// ここで投げる誤りは、どの entry のものでも本段（`parse`）の誤りより先に出る。
     private static func archiveNames(
         in bytes: [UInt8],
         entryCount: Int,
@@ -468,22 +470,18 @@ enum ZipCentralDirectoryParser {
             guard fullVariableLength <= UInt64(cursor.remaining) else {
                 throw KaitoError.malformed("ZIP central variable fields overrun the directory")
             }
-            let rawName = try cursor.readBytes(nameLength)
-            let extra = try cursor.readBytes(extraLength)
+            let rawName = try cursor.readRange(nameLength)
+            let extra = try cursor.readRange(extraLength)
             try cursor.skip(commentLength)
-            guard !rawName.contains(0) else {
+            guard !bytes[rawName].contains(0) else {
                 throw KaitoError.malformed("ZIP entry name contains NUL")
             }
 
             guard flags & ZipGeneralPurposeFlag.utf8Names == 0 else { continue }
-            let extraFields = try ZipExtraFields.parse(
-                extra,
-                recordLimit: recordLimit,
-                tailPolicy: .ignoreUnparsableTail
-            )
-            guard ZipExtraFields.unicodePath(from: extraFields, rawName: rawName) == nil else { continue }
-            guard participatesInArchiveDetection(rawName, policy: policy) else { continue }
-            undecoratedNames.append(rawName)
+            let extraFields = try ZipCentralExtraFields(bytes, in: extra, recordLimit: recordLimit)
+            guard try ZipExtraFields.unicodePath(in: extraFields, rawName: rawName) == nil else { continue }
+            guard let name = archiveDetectionName(bytes[rawName], policy: policy) else { continue }
+            undecoratedNames.append(name)
             if UInt8(truncatingIfNeeded: versionMadeBy >> 8) == 0 {
                 windowsNameCount += 1
             }
@@ -506,6 +504,21 @@ enum ZipCentralDirectoryParser {
             using: encoding
         )
         return ArchiveNames(encoding: encoding, decoded: decodedNames)
+    }
+
+    /// 書庫全体の推定に参加する名前なら、その写し。ASCII だけの名前は厳密な UTF-8 なので、写さずに除く。
+    private static func archiveDetectionName(
+        _ rawName: ArraySlice<UInt8>,
+        policy: EncodingPolicy
+    ) -> [UInt8]? {
+        switch policy {
+        case .automatic, .utf8Only:
+            if rawName.allSatisfy({ $0 < 0x80 }) { return nil }
+        case .fixed, .tcvn3:
+            break
+        }
+        let name = Array(rawName)
+        return participatesInArchiveDetection(name, policy: policy) ? name : nil
     }
 
     private static func participatesInArchiveDetection(

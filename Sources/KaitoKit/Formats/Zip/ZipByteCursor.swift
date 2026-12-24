@@ -1,15 +1,24 @@
-// 読込み済みの [UInt8] の上を前へ進む little-endian cursor。範囲を超える読取は truncated を投げる。
+// 読込み済みの [UInt8] の一範囲を前へ進む little-endian cursor。範囲を超える読取は truncated を投げる。
 // ZIP の固定 header・extra field・ZIP64 record の解析が使う。
 struct ZipByteCursor {
     private let bytes: [UInt8]
-    private(set) var offset: Int = 0
+    private let end: Int
+    /// 次に読む位置。`bytes` の添字。
+    private var offset: Int
 
     init(_ bytes: [UInt8]) {
+        self.init(bytes, in: bytes.indices)
+    }
+
+    /// `bytes` のうち `range` だけを、写さずに読む。
+    init(_ bytes: [UInt8], in range: Range<Int>) {
         self.bytes = bytes
+        offset = range.lowerBound
+        end = range.upperBound
     }
 
     var remaining: Int {
-        bytes.count - offset
+        end - offset
     }
 
     mutating func readUInt8() throws -> UInt8 {
@@ -40,14 +49,17 @@ struct ZipByteCursor {
     }
 
     mutating func readBytes(_ count: Int) throws -> [UInt8] {
-        guard count >= 0, count <= remaining else { throw KaitoError.truncated }
-        let end = offset + count
-        defer { offset = end }
-        return Array(bytes[offset..<end])
+        Array(bytes[try readRange(count)])
     }
 
     mutating func skip(_ count: Int) throws {
+        _ = try readRange(count)
+    }
+
+    /// `count` byte を写さずに進み、その範囲を元の配列の添字で返す。
+    mutating func readRange(_ count: Int) throws -> Range<Int> {
         guard count >= 0, count <= remaining else { throw KaitoError.truncated }
-        offset += count
+        defer { offset += count }
+        return offset..<(offset + count)
     }
 }

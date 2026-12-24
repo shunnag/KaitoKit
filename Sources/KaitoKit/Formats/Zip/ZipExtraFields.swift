@@ -9,6 +9,76 @@ struct ZipExtraField {
     let data: [UInt8]
 }
 
+/// 中央 header の extra 領域を先頭から辿り、field を (ID, 本体の範囲) で返す。範囲は元の配列の添字で、本体の写しも配列も作らない。
+/// 返す field と投げる誤りは `ZipExtraFields.parse` の `.ignoreUnparsableTail` と同じで、解けない末尾は捨てる。
+struct ZipExtraFieldIterator {
+    private var cursor: ZipByteCursor
+    private var remainingRecords: Int
+
+    init(_ bytes: [UInt8], in range: Range<Int>, recordLimit: Int) throws {
+        guard recordLimit >= 0 else {
+            throw KaitoError.limitExceeded("ZIP extra-field record count")
+        }
+        cursor = ZipByteCursor(bytes, in: range)
+        remainingRecords = recordLimit
+    }
+
+    /// 領域を終えたら nil。末尾を捨てた後も nil を返し続ける。
+    mutating func next() throws -> (identifier: UInt16, range: Range<Int>)? {
+        guard cursor.remaining >= 4 else { return nil }
+        guard remainingRecords > 0 else {
+            throw KaitoError.limitExceeded("ZIP extra-field record count")
+        }
+        remainingRecords -= 1
+        let identifier = try cursor.readUInt16LE()
+        let length = Int(try cursor.readUInt16LE())
+        guard length <= cursor.remaining else {
+            try cursor.skip(cursor.remaining)
+            return nil
+        }
+        return (identifier, try cursor.readRange(length))
+    }
+}
+
+/// 中央 header の extra のうち、解析が使う field の位置。作るときに全 field を一度だけ辿るので、
+/// field 数の上限の誤りは、どの値の解釈よりも先に出る。
+struct ZipCentralExtraFields {
+    /// 同じ ID の field のうち最初のものと、二つ目以降があるか。
+    struct Occurrence {
+        private(set) var first: Range<Int>?
+        private(set) var repeats = false
+
+        /// `ZipExtraFields.unique` と同じく、二つ以上あれば nil。
+        var unique: Range<Int>? { repeats ? nil : first }
+
+        fileprivate mutating func add(_ range: Range<Int>) {
+            if first == nil { first = range } else { repeats = true }
+        }
+    }
+
+    let bytes: [UInt8]
+    private let range: Range<Int>
+    private let recordLimit: Int
+    private(set) var unicodePath = Occurrence()
+
+    init(_ bytes: [UInt8], in range: Range<Int>, recordLimit: Int) throws {
+        self.bytes = bytes
+        self.range = range
+        self.recordLimit = recordLimit
+        var fields = try makeIterator()
+        while let field = try fields.next() {
+            switch field.identifier {
+            case ZipExtraFieldID.unicodePath: unicodePath.add(field.range)
+            default: break
+            }
+        }
+    }
+
+    func makeIterator() throws -> ZipExtraFieldIterator {
+        try ZipExtraFieldIterator(bytes, in: range, recordLimit: recordLimit)
+    }
+}
+
 enum ZipExtraFields {
     /// 4 byte 未満の端数や、長さが残りを超える field が末尾にあるときの扱い。
     /// `.zeroPadding` は 0 だけの端数を許し（local header）、`.ignoreUnparsableTail` は解けない末尾を捨てる（中央 header）。
@@ -135,6 +205,28 @@ enum ZipExtraFields {
             let expected = LittleEndian.uint32(field.data, at: 1)
             guard CRC32.checksum(rawName) == expected else { continue }
             let nameBytes = Array(field.data.dropFirst(5))
+            guard let decoded = EncodingDetector.decode(bytes: nameBytes, as: .utf8),
+                  !decoded.isEmpty else { continue }
+            return decoded
+        }
+        return nil
+    }
+
+    /// `unicodePath(from:rawName:)` と同じ規則で、名前も extra も `fields.bytes` の範囲のまま調べる。
+    static func unicodePath(
+        in fields: ZipCentralExtraFields,
+        rawName: Range<Int>
+    ) throws -> String? {
+        guard fields.unicodePath.first != nil else { return nil }
+        let bytes = fields.bytes
+        var crc = CRC32()
+        bytes.withUnsafeBytes { crc.update(UnsafeRawBufferPointer(rebasing: $0[rawName])) }
+        var iterator = try fields.makeIterator()
+        while let field = try iterator.next() {
+            guard field.identifier == ZipExtraFieldID.unicodePath,
+                  field.range.count >= 5, bytes[field.range.lowerBound] == 1,
+                  LittleEndian.uint32(bytes, at: field.range.lowerBound + 1) == crc.value else { continue }
+            let nameBytes = Array(bytes[field.range.dropFirst(5)])
             guard let decoded = EncodingDetector.decode(bytes: nameBytes, as: .utf8),
                   !decoded.isEmpty else { continue }
             return decoded

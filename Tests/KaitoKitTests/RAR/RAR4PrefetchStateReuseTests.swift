@@ -570,6 +570,160 @@ final class RAR4PrefetchStateReuseTests: RAR4BuilderTestCase {
         }
     }
 
+    // MARK: - One decoder state for several independent members
+
+    private struct Decoded: Equatable, CustomStringConvertible {
+        var outcome = Outcome()
+        var isFinished = false
+        /// What the decoder left behind, by field.
+        var state: [String: String] = [:]
+        var description: String { "\(outcome), finished \(isFinished), \(state.sorted { $0.key < $1.key })" }
+    }
+
+    /// The fields that keep their storage: nothing in it is read after a reset.
+    private static let stateStorage: Set<String> = [
+        "window", "windowCapacity", "mainTable", "distanceTable", "lowDistanceTable", "lengthTable",
+    ]
+    /// The fields a reset has to put back.
+    private static let resetFields: Set<String> = [
+        "windowSize", "windowMask", "previousLengths", "windowPosition", "historySize",
+        "oldOffset0", "oldOffset1", "oldOffset2", "oldOffset3", "lastOffset", "lastLength",
+        "lastLowOffset", "lowOffsetRepeatCount", "filterPrograms", "lastFilterProgram",
+        "ppmdModel", "ppmdEscape", "tablesWereRead", "nextFileRequiresTables", "continuationReady",
+    ]
+
+    private func fields(of state: RAR29Decoder.SolidState) -> [String: String] {
+        var result: [String: String] = [:]
+        for child in Mirror(reflecting: state).children {
+            guard let label = child.label, !Self.stateStorage.contains(label) else { continue }
+            let value = String(describing: child.value)
+            // The model is an object of its own; what matters is whether it is there.
+            result[label] = label == "ppmdModel" && value != "nil" ? "a model" : value
+        }
+        return result
+    }
+
+    /// Decodes with `shared`, or with a state of the decoder's own.
+    private func decode(_ member: BatchMember, sharing shared: RAR29Decoder.SolidState?) throws -> Decoded {
+        let decoder = try RAR29Decoder(
+            source: DataByteSource(data: member.packed), offset: 0, compressedSize: UInt64(member.packed.count),
+            expectedSize: UInt64(member.contents.count), unpackVersion: 29, method: 0x33,
+            dictionarySize: 65_536 << UInt64(member.dictionaryFlags >> 5), isSolid: false, limits: ReadLimits(),
+            independentState: shared
+        )
+        let state = try XCTUnwrap(Mirror(reflecting: decoder).descendant("solidState") as? RAR29Decoder.SolidState)
+        if let shared { XCTAssertTrue(state === shared, "\(member.name) did not use the shared state") }
+        var result = Decoded()
+        var buffer = [UInt8](repeating: 0, count: 4_099)
+        do {
+            while !decoder.isFinished {
+                let count = try buffer.withUnsafeMutableBytes { try decoder.read(into: $0) }
+                if count == 0 { break }
+                result.outcome.bytes.append(contentsOf: buffer[..<count])
+            }
+        } catch {
+            result.outcome.error = try XCTUnwrap(error as? KaitoError, "\(error)")
+        }
+        result.isFinished = decoder.isFinished
+        result.state = fields(of: state)
+        return result
+    }
+
+    /// The small members of the mixed batch, and streams that only a leftover
+    /// PPMd model or escape byte, or a pending low-distance run, can change.
+    private func auditedMembers() throws -> [BatchMember] {
+        var members = try mixedBatch().filter { $0.contents.count < 30_000 }
+        var run = IndependentStream()
+        run.tables()
+        run.literals(RAR5TestSupport.deterministicPayload(count: 900, seed: 16))
+        run.match(distance: 100, length: 20)
+        run.matchRepeatingLowDistance(distance: 116, length: 20)
+        run.finish()
+        members.append(BatchMember(name: "low-distance-run", packed: Data(run.packed), contents: Data(run.output)))
+
+        // The fixture's first block header: new model, 16 MiB, its own escape byte.
+        let ppmd = try XCTUnwrap(try fixtureMembers("rar4/r0-ppmd-solid.rar").first)
+        let packed = [UInt8](ppmd.packed)
+        XCTAssertEqual(Array(packed.prefix(3)), [0xe7, 0x0f, 0xff])
+        members.append(BatchMember(
+            name: "ppmd-continued-model", packed: Data([0xc7]) + packed[2...], contents: ppmd.contents,
+            dictionaryFlags: ppmd.dictionaryFlags, error: .malformed("RAR4 PPMd continuation has no model")
+        ))
+        // Two more bytes than the text has: they show which byte is the escape.
+        members.append(BatchMember(
+            name: "ppmd-default-escape", packed: Data([0xa7, 0x0f]) + packed[3...], contents: ppmd.contents + Data([0, 0]),
+            dictionaryFlags: ppmd.dictionaryFlags
+        ))
+        return members
+    }
+
+    /// Every stored property is either storage or one of the fields a reset
+    /// restores, and the audited members disturb each of those fields.
+    func testResetRestoresEveryFieldThatDecodingChanges() throws {
+        let fresh = try RAR29Decoder.SolidState(dictionarySize: 65_536)
+        XCTAssertEqual(Set(Mirror(reflecting: fresh).children.compactMap { $0.label }),
+                       Self.stateStorage.union(Self.resetFields),
+                       "a new property of SolidState needs a line in resetForIndependentEntry")
+        let initial = fields(of: fresh)
+        XCTAssertEqual(Set(initial.keys), Self.resetFields)
+
+        let shared = try RAR29Decoder.SolidState(dictionarySize: 65_536)
+        var changed: Set<String> = []
+        for member in try auditedMembers() {
+            let decoded = try decode(member, sharing: shared)
+            changed.formUnion(Self.resetFields.filter { decoded.state[$0] != initial[$0] })
+            shared.resetForIndependentEntry(windowSize: 65_536)
+            XCTAssertEqual(fields(of: shared), initial, "after \(member.name)")
+        }
+        XCTAssertEqual(changed, Self.resetFields)
+    }
+
+    func testSharedStateDecodesEveryPairLikeANewState() throws {
+        let members = try auditedMembers()
+        let alone = try members.map { try decode($0, sharing: nil) }
+        for (member, decoded) in zip(members, alone) where member.error != nil {
+            guard case .checksumMismatch? = member.error else {
+                XCTAssertEqual(decoded.outcome.error, member.error, member.name)
+                continue
+            }
+        }
+        for first in members.indices {
+            for second in members.indices {
+                let shared = try RAR29Decoder.SolidState(dictionarySize: 65_536)
+                _ = try decode(members[first], sharing: shared)
+                XCTAssertEqual(try decode(members[second], sharing: shared), alone[second],
+                               "\(members[second].name) after \(members[first].name)")
+            }
+        }
+    }
+
+    /// A ring larger than the member's own must not lengthen its history, and
+    /// a smaller one must not be used.
+    func testSharedStateGivesEachMemberItsOwnRingSize() throws {
+        let members = try mixedBatch()
+        func member(_ name: String) throws -> BatchMember { try XCTUnwrap(members.first { $0.name == name }) }
+        let large = try member("large-ring")
+        let largeAlone = try decode(large, sharing: nil)
+        let shared = try RAR29Decoder.SolidState(dictionarySize: 524_288)
+        for next in try ["beyond-dictionary", "wrapped-ring", "one-byte", "r0-rgb.rar", "matches", "beyond-dictionary"].map(member) {
+            XCTAssertEqual(try decode(large, sharing: shared), largeAlone, "before \(next.name)")
+            let decoded = try decode(next, sharing: shared)
+            XCTAssertEqual(decoded, try decode(next, sharing: nil), next.name)
+            XCTAssertEqual(decoded.outcome.error, next.error, next.name)
+            XCTAssertEqual(shared.windowCapacity, 524_288)
+        }
+
+        let small = try RAR29Decoder.SolidState(dictionarySize: 4_096)
+        let untouched = fields(of: small)
+        let decoder = try RAR29Decoder(
+            source: DataByteSource(data: large.packed), offset: 0, compressedSize: UInt64(large.packed.count),
+            expectedSize: UInt64(large.contents.count), unpackVersion: 29, method: 0x33,
+            dictionarySize: 4 << 20, isSolid: false, limits: ReadLimits(), independentState: small
+        )
+        XCTAssertEqual(try drain(decoder), large.contents)
+        XCTAssertEqual(fields(of: small), untouched)
+    }
+
     // MARK: - Listing
 
     /// The published fields, written out the way they were first published.
@@ -744,6 +898,20 @@ private struct IndependentStream {
         } else {
             append(distanceSlot.extra, count: distanceSlot.bits)
         }
+        repeats = [distance] + repeats.prefix(3)
+        copy(distance: distance, length: length)
+    }
+
+    /// A match whose distance has the low four bits of the previous long one.
+    /// It starts a run of sixteen distances that leave those bits out.
+    mutating func matchRepeatingLowDistance(distance: Int, length: Int) {
+        let lengthSlot = Self.slot(of: length - 3, in: Self.lengthBits)
+        append(271 + lengthSlot.index, count: 9)
+        append(lengthSlot.extra, count: lengthSlot.bits)
+        let distanceSlot = Self.slot(of: distance - 1, in: Self.distanceBits)
+        append(distanceSlot.index, count: 6)
+        append(distanceSlot.extra >> 4, count: distanceSlot.bits - 4)
+        append(16, count: 5)
         repeats = [distance] + repeats.prefix(3)
         copy(distance: distance, length: length)
     }

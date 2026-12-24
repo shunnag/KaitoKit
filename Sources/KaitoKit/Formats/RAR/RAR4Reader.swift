@@ -422,9 +422,10 @@ final class RAR4Reader: FormatReader {
         )
     }
 
-    /// Read consecutive packed bodies together when they share a plain file.
-    /// A failed member remains absent so the serial decoder reports its exact
-    /// error and partial output. Jobs capture records, never the mutable reader.
+    /// Read consecutive packed bodies together when they share a plain file, and
+    /// let one decoder state serve the members in turn. A failed member remains
+    /// absent so the serial decoder reports its exact error and partial output.
+    /// Jobs capture records, never the mutable reader.
     private static func decodeIndependentBatch(
         _ members: [IndependentEntryPrefetcher.Candidate],
         records: [RAR4EntryRecord],
@@ -434,10 +435,12 @@ final class RAR4Reader: FormatReader {
         var outputs = [Data?](repeating: nil, count: members.count)
         guard !shouldStop() else { return outputs }
         let span = PrefetchedPackedSpan.read(members: members)
+        var state: RAR29Decoder.SolidState?
         for (position, member) in members.enumerated() {
             if shouldStop() { break }
             outputs[position] = try? decodeIndependentMember(
-                records[member.index], entryIndex: member.index, limits: limits, span: span
+                records[member.index], entryIndex: member.index, limits: limits, span: span,
+                state: &state
             )
         }
         return outputs
@@ -449,7 +452,8 @@ final class RAR4Reader: FormatReader {
         _ record: RAR4EntryRecord,
         entryIndex: Int,
         limits: ReadLimits,
-        span: PrefetchedPackedSpan?
+        span: PrefetchedPackedSpan?,
+        state: inout RAR29Decoder.SolidState?
     ) throws -> Data {
         let payload = try preparePayload(
             record, entryIndex: entryIndex, limits: limits,
@@ -461,12 +465,21 @@ final class RAR4Reader: FormatReader {
         } else {
             source = payload.source
         }
+        let retainedSize = RAR29Decoder.retainedWindowSize(
+            expectedSize: record.unpackedSize,
+            dictionarySize: try Checked.toInt(record.dictionarySize)
+        )
+        if state.map({ $0.windowCapacity < retainedSize }) ?? true {
+            // Release the smaller ring before allocating the larger one.
+            state = nil
+            state = try RAR29Decoder.SolidState(dictionarySize: UInt64(retainedSize))
+        }
         let decoder = try makeCompressedDecompressor(
             source: source, offset: payload.offset, compressedSize: record.packedSize,
             uncompressedSize: record.unpackedSize, unpackVersion: record.unpackVersion,
             method: record.method, dictionarySize: record.dictionarySize,
-            isSolid: false, limits: limits, mismatchIsWrongPassword: false,
-            allowsPPMd: false
+            isSolid: false, limits: limits, independentState: state,
+            mismatchIsWrongPassword: false, allowsPPMd: false
         )
         let size = try Checked.toInt(record.unpackedSize)
         var output = Data(count: size + 1)
@@ -558,6 +571,7 @@ final class RAR4Reader: FormatReader {
         dictionarySize: UInt64,
         isSolid: Bool,
         limits: ReadLimits,
+        independentState: RAR29Decoder.SolidState? = nil,
         mismatchIsWrongPassword: Bool,
         allowsPPMd: Bool = true
     ) throws -> any Decompressor {
@@ -597,6 +611,7 @@ final class RAR4Reader: FormatReader {
                     dictionarySize: dictionarySize,
                     isSolid: isSolid,
                     limits: limits,
+                    independentState: independentState,
                     allowsPPMd: allowsPPMd
                 )
             }

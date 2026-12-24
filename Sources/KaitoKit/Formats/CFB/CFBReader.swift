@@ -23,11 +23,9 @@ final class CFBReader: FormatReader {
     private let miniStreamSectors: [UInt32]
     private let miniStreamSize: UInt64
     private let records: [Record]
-    private let limits: ReadLimits
 
     init(source: any ByteSource, options: ReaderOptions) throws {
         self.source = source
-        limits = options.limits
         let headerBytes = try readByteRange(source: source, offset: 0, count: CFBHeader.size)
         let header = try CFBHeader(headerBytes)
         self.header = header
@@ -158,6 +156,24 @@ final class CFBReader: FormatReader {
         }
         self.entries = entries
         self.records = records
+    }
+
+    private init(source: any ByteSource, header: CFBHeader, fat: [UInt32], miniFAT: [UInt32], miniStreamSectors: [UInt32],
+                 miniStreamSize: UInt64, entries: [ArchiveEntry], records: [Record]) {
+        self.source = source
+        self.header = header
+        self.fat = fat
+        self.miniFAT = miniFAT
+        self.miniStreamSectors = miniStreamSectors
+        self.miniStreamSize = miniStreamSize
+        self.entries = entries
+        self.records = records
+    }
+
+    func reopened(options: ReaderOptions) -> sending (any FormatReader)? {
+        // 一覧と FAT・mini FAT・mini stream の表は不変。stream の sector 列は、読むたびに表から作る。
+        CFBReader(source: source, header: header, fat: fat, miniFAT: miniFAT, miniStreamSectors: miniStreamSectors,
+                  miniStreamSize: miniStreamSize, entries: entries, records: records)
     }
 
     /// MSI の詰め込み名を戻し、制御文字（Office / MSI の `\u{05}SummaryInformation` など）は path に置けないので

@@ -94,7 +94,7 @@ final class RpmCFBMacWrapperReopenSharingTests: XCTestCase {
 
     // MARK: - 複合 file
 
-    private static let cfbSharesIndex = false
+    private static let cfbSharesIndex = true
 
     /// 大きい stream の FAT の chain と、小さい stream の mini FAT の chain を、最初の sector で切った v3.cfb。
     /// 一覧は作れるので、誤りは本文を読むときに出る。

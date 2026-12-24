@@ -257,6 +257,78 @@ final class ExtractionOrderTests: XCTestCase {
         try assertLinkedTree(extract("links.xar", xar(linkedMembers)))
     }
 
+    // MARK: - extractionOrder()
+
+    func testOrderEqualsTheCommandOrder() throws {
+        for fixture in try fixtures() {
+            let reader = try ArchiveReader.open(data: fixture.bytes)
+            let order = reader.extractionOrder()
+            XCTAssertEqual(order, commandOrder(reader.entries), fixture.name)
+            XCTAssertEqual(order.sorted(), Array(reader.entries.indices), fixture.name)
+            XCTAssertEqual(try reader.reopen().extractionOrder(), order, fixture.name)
+        }
+    }
+
+    /// resource fork は path の末尾だけで見分ける。形式が fork と示さない普通の member も後に回る。
+    func testPlainMemberNamedLikeAResourceForkIsDeferred() throws {
+        let reader = try ArchiveReader.open(data: forkTar())
+        XCTAssertEqual(reader.entries[1].pathComponents, ["a", "x", "..namedfork", "rsrc"])
+        XCTAssertNil(reader.entries[1].formatSpecific["fork"])
+        XCTAssertEqual(reader.extractionOrder(), [4, 5, 6, 1, 3, 2, 0, 7])
+    }
+
+    func testExtractingInOrderRestoresDirectoryMetadataLinksAndForks() throws {
+        let temporary = try TarTestSupport.temporaryDirectory()
+        defer { remove(temporary) }
+        func extract(_ name: String, _ bytes: Data) throws -> URL {
+            let reader = try ArchiveReader.open(data: bytes)
+            let output = temporary.appendingPathComponent(name)
+            for index in reader.extractionOrder() { _ = try reader.extract(reader.entries[index], to: output) }
+            return output
+        }
+        try assertForkTree(extract("tar", forkTar()))
+        try assertLinkedTree(extract("xar", xar(linkedMembers)))
+    }
+
+    private func entry(_ index: Int, _ kind: EntryKind, _ components: [String], target: String? = nil) -> ArchiveEntry {
+        let name = components.joined(separator: "/")
+        return ArchiveEntry(index: index, rawName: RawName(bytes: Array(name.utf8), declaredEncoding: .utf8, isDirectoryHint: kind == .directory),
+                            name: name, pathComponents: components, kind: kind, uncompressedSize: 0, compressedSize: 0,
+                            modificationDate: nil, posixPermissions: nil, isEncrypted: false, solidGroup: -1, crc32: nil,
+                            methodDescription: "", formatSpecific: target.map { ["hardLinkTargetIndex": $0] } ?? [:])
+    }
+
+    /// 一つの形式では揃わない組合せ。自分自身や後ろの番号を指す link、読めない番号、file 以外の fork の名前、root の directory。
+    func testOrderOfUnusualEntries() {
+        let fork = ["a", "..namedfork", "rsrc"]
+        let entries = [
+            entry(0, .hardlink, ["self"], target: "0"), entry(1, .hardlink, ["forward"], target: "3"),
+            entry(2, .hardlink, ["unreadable"], target: "x3"), entry(3, .file, ["a"], target: "9"),
+            entry(4, .hardlink, fork, target: "9"), entry(5, .directory, fork), entry(6, .symlink, fork, target: "9"),
+            entry(7, .file, ["..namedfork", "rsrc"]), entry(8, .file, fork + ["tail"]), entry(9, .file, ["a", "..namedfork", "RSRC"]),
+            entry(10, .other, fork), entry(11, .directory, []), entry(12, .directory, ["d"]),
+            entry(13, .hardlink, ["unresolved"]), entry(14, .hardlink, ["backward"], target: "3"), entry(15, .directory, ["e"]),
+        ]
+        let order = ArchiveReader.extractionOrder(of: entries)
+        XCTAssertEqual(order, [0, 2, 3, 6, 8, 9, 10, 13, 14, 1, 4, 7, 5, 12, 15, 11])
+        XCTAssertEqual(order, commandOrder(entries))
+        XCTAssertEqual(ArchiveReader.extractionOrder(of: []), [])
+    }
+
+    func testOrderEqualsTheCommandOrderForGeneratedEntries() {
+        var random = ZipDeterministicRandom(state: 0x4B41_4954_4F)
+        let kinds: [EntryKind] = [.file, .file, .directory, .symlink, .hardlink, .hardlink, .other]
+        for round in 0..<500 {
+            let entries = (0..<random.next(40)).map { index in
+                let parents = (0..<random.next(4)).map { _ in "d\(random.next(3))" }
+                let name = random.next(3) == 0 ? ["..namedfork", "rsrc"] : ["f\(random.next(5))"]
+                return entry(index, kinds[random.next(kinds.count)], parents + name,
+                             target: random.next(4) == 0 ? nil : String(random.next(40)))
+            }
+            XCTAssertEqual(ArchiveReader.extractionOrder(of: entries), commandOrder(entries), "round \(round)")
+        }
+    }
+
     // MARK: - 圧縮 cpio の reopen
 
     /// 展開済みの image を持つ cpio（cpgz と pbzx）は、入力を読み直さず、出力の上限も引き継いで開き直す。

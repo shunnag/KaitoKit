@@ -305,6 +305,7 @@ public final class ArchiveReader {
     /// to the same root with this reader. Forward references must be deferred
     /// until their targets are extracted. Switching roots or
     /// calling ``reopen()`` starts independent extraction provenance.
+    /// To extract the whole archive, follow ``extractionOrder()``.
     public func extract(
         _ entry: ArchiveEntry,
         to directory: URL,

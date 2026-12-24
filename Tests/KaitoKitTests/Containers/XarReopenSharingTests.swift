@@ -433,3 +433,120 @@ extension XarReopenSharingTests {
         XCTAssertEqual(low, 4785)
     }
 }
+
+// MARK: - 計測
+
+/// KAITOKIT_XAR_PROBE=1 で、xar(1) と同じ並びの TOC を持つ書庫の解析・open・reopen の時間を `KAITOKIT-PROBE` 行で出す（無ければ skip）。
+/// KAITOKIT_XAR_PROBE_DIR=<dir> は、既定の上限で開ける大きさの書庫を dir へ書くだけで測らない。`kaito bench` の新旧比較に使う。
+extension XarReopenSharingTests {
+    /// 512 byte の file を 1 directory に 50 件ずつ、深さ 3 の木に並べる。本文は全 file が heap の同じ範囲を指す。
+    private static func tree(files: Int) throws -> (toc: String, archive: Data) {
+        let payload = Data((0..<512).map { UInt8(truncatingIfNeeded: $0 &* 31) })
+        let digest = Insecure.SHA1.hash(data: payload).map { String(format: "%02x", $0) }.joined()
+        var toc = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <xar>
+         <toc>
+          <creation-time>2026-09-09T08:23:30</creation-time>
+          <checksum style="sha1">
+           <offset>0</offset>
+           <size>20</size>
+          </checksum>
+
+        """
+        var identifier = 0
+        func open(_ name: String, isDirectory: Bool, depth: Int) {
+            identifier += 1
+            let indent = String(repeating: " ", count: depth + 2)
+            toc += "\(indent)<file id=\"\(identifier)\">\n"
+            if !isDirectory {
+                toc += """
+                \(indent) <data>
+                \(indent)  <length>512</length>
+                \(indent)  <offset>20</offset>
+                \(indent)  <size>512</size>
+                \(indent)  <encoding style="application/octet-stream"/>
+                \(indent)  <extracted-checksum style="sha1">\(digest)</extracted-checksum>
+                \(indent)  <archived-checksum style="sha1">\(digest)</archived-checksum>
+                \(indent) </data>
+
+                """
+            }
+            toc += """
+            \(indent) <FinderCreateTime>
+            \(indent)  <nanoseconds>0</nanoseconds>
+            \(indent)  <time>1970-01-01T00:00:00</time>
+            \(indent) </FinderCreateTime>
+            \(indent) <ctime>2026-09-09T08:23:30Z</ctime>
+            \(indent) <mtime>2026-09-09T08:23:30Z</mtime>
+            \(indent) <atime>2026-09-09T08:23:30Z</atime>
+            \(indent) <group>staff</group>
+            \(indent) <gid>20</gid>
+            \(indent) <user>user</user>
+            \(indent) <uid>501</uid>
+            \(indent) <mode>0\(isDirectory ? 755 : 644)</mode>
+            \(indent) <deviceno>16777231</deviceno>
+            \(indent) <inode>\(84_194_118 + identifier)</inode>
+            \(indent) <type>\(isDirectory ? "directory" : "file")</type>
+            \(indent) <name>\(name)</name>
+
+            """
+        }
+        func close(depth: Int) { toc += String(repeating: " ", count: depth + 2) + "</file>\n" }
+        for index in 0..<files {
+            if index % 500 == 0 { open("group-\(index / 500)", isDirectory: true, depth: 0) }
+            if index % 50 == 0 { open("folder-\(index / 50)", isDirectory: true, depth: 1) }
+            open("file-\(index).txt", isDirectory: false, depth: 2)
+            close(depth: 2)
+            if index % 50 == 49 || index == files - 1 { close(depth: 1) }
+            if index % 500 == 499 || index == files - 1 { close(depth: 0) }
+        }
+        toc += " </toc>\n</xar>\n"
+        return (toc, try archive(toc: toc, payload: payload))
+    }
+
+    func testScaleProbe() throws {
+        guard ProcessInfo.processInfo.environment["KAITOKIT_XAR_PROBE"] == "1" else {
+            throw XCTSkip("set KAITOKIT_XAR_PROBE=1 to measure xar open and reopen")
+        }
+        // 5 万件の TOC は既定の maxMetadataSize（16 MiB）を超える。
+        let options = ReaderOptions(limits: ReadLimits(maxMetadataSize: 1 << 30, maxTotalMetadataSize: 1 << 31))
+        for files in [5_000, 50_000, 100_000] {
+            let (toc, archive) = try Self.tree(files: files)
+            let bytes = Array(toc.utf8)
+            var samples: [String: [Double]] = [:]
+            func measure<T>(_ metric: String, _ operation: () throws -> T) rethrows -> T {
+                let start = DispatchTime.now().uptimeNanoseconds
+                let result = try operation()
+                samples[metric, default: []].append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6)
+                return result
+            }
+            for _ in 0..<8 {
+                XCTAssertGreaterThan(try measure("toc_ms", { try XarTOC(bytes: bytes, limits: options.limits) }).files.count, files)
+                let reader = try measure("open_ms") { try ArchiveReader.open(data: archive, options: options) }
+                let reopened = try measure("reopen_ms") { try reader.reopen() }
+                XCTAssertEqual(reopened.entries.count, reader.entries.count)
+            }
+            for (metric, values) in samples.sorted(by: { $0.key < $1.key }) {
+                // 最初の一回は暖機として捨てる。
+                let sorted = values.dropFirst().sorted()
+                print("KAITOKIT-PROBE\txar\tfiles=\(files)\t\(metric)\tmedian=\(sorted[sorted.count / 2])\tmin=\(sorted[0])")
+            }
+        }
+    }
+
+    func testWriteProbeArchives() throws {
+        guard let path = ProcessInfo.processInfo.environment["KAITOKIT_XAR_PROBE_DIR"] else {
+            throw XCTSkip("set KAITOKIT_XAR_PROBE_DIR to write the xar probe archives")
+        }
+        let directory = URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        for files in [5_000, 14_000] {
+            let url = directory.appendingPathComponent("xar-tree-\(files).xar")
+            let archive = try Self.tree(files: files).archive
+            XCTAssertGreaterThan(try ArchiveReader.open(data: archive).entries.count, files)
+            try archive.write(to: url)
+            print("KAITOKIT-PROBE\txar\tfiles=\(files)\tarchive\t\(url.path)")
+        }
+    }
+}

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 @testable import KaitoKit
 import XCTest
@@ -271,6 +272,113 @@ extension POSIXCksumTests {
             if (try? open(bytes, limits: ReadLimits(maxTotalMetadataSize: middle))) != nil { high = middle } else { low = middle + 1 }
         }
         XCTAssertEqual(low, 3000)
+    }
+}
+
+// MARK: - 計測
+
+/// KAITOKIT_APPLE_ARCHIVE_PROBE=1 で、cksum の速さと、非圧縮 Apple Archive の open の時間・読取回数・読取 byte 数を
+/// `KAITOKIT-PROBE` 行で出す（無ければ skip）。KAITOKIT_APPLE_ARCHIVE_PROBE_DIR=<dir> は計測に使う書庫を dir へ書くだけで
+/// 測らない。`kaito bench` の新旧比較に使う。
+extension POSIXCksumTests {
+    /// 本文の大きさが同じ `count` 件の書庫を書く。本文は 0 で、大きな本文は sparse file の穴になる。
+    private func writeProbeArchive(count: Int, payload: Int, to url: URL) throws {
+        XCTAssertTrue(FileManager.default.createFile(atPath: url.path, contents: nil))
+        let handle = try FileHandle(forWritingTo: url)
+        defer { try? handle.close() }
+        let cksum = Raw.integer(Self.reference([UInt8](repeating: 0, count: payload)))
+        let sha256 = Array(SHA256.hash(data: Data(count: payload)))
+        var chunk = Data()
+        var offset: UInt64 = 0
+        for index in 0..<count {
+            var archive = RawArchive()
+            // header の長さを変え、窓の境が header の同じ位置に当たり続けないようにする。
+            let name = "folder-\(index / 100)/file-\(index)\(String(repeating: "x", count: index % 17)).txt"
+            var fields = [Raw.field("TYP1", Array("F".utf8)), Raw.string("PAT", name)]
+            fields += [Raw.field("UID2", Raw.integer(UInt16(501))), Raw.field("GID1", [20]), Raw.field("MOD2", Raw.integer(UInt16(0o644)))]
+            fields += [Raw.field("FLG1", [0]), Raw.field("CTMT", Raw.integer(Int64(1_700_000_000)) + Raw.integer(UInt32(5)))]
+            fields += [Raw.field("MTMT", Raw.integer(Int64(1_700_000_000)) + Raw.integer(UInt32(5))), Raw.field("CKSF", cksum)]
+            fields += [Raw.field("SH2H", sha256)]
+            fields += [Raw.field("DATC", Raw.integer(UInt64(payload)))]
+            archive.append(fields)
+            chunk += archive.bytes
+            if payload < 4_096 { chunk += Data(count: payload) }
+            if payload >= 4_096 || chunk.count > 1 << 20 || index == count - 1 {
+                try handle.write(contentsOf: chunk)
+                offset += UInt64(chunk.count)
+                chunk.removeAll(keepingCapacity: true)
+                if payload >= 4_096 {
+                    offset += UInt64(payload)
+                    try handle.truncate(atOffset: offset)
+                    try handle.seek(toOffset: offset)
+                }
+            }
+        }
+    }
+
+    private static let probeArchives = [("aar-small-100000", 100_000, 100), ("aar-sparse-5000", 5_000, 256 << 10)]
+
+    private func report(_ name: String, _ metric: String, _ samples: [Double]) {
+        // 最初の一回は暖機として捨てる。
+        let sorted = samples.dropFirst().sorted()
+        print("KAITOKIT-PROBE\taar\t\(name)\t\(metric)\tmedian=\(sorted[sorted.count / 2])\tmin=\(sorted[0])")
+    }
+
+    private func milliseconds(_ operation: () throws -> Void) rethrows -> Double {
+        let start = DispatchTime.now().uptimeNanoseconds
+        try operation()
+        return Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
+    }
+
+    func testScaleProbe() throws {
+        guard ProcessInfo.processInfo.environment["KAITOKIT_APPLE_ARCHIVE_PROBE"] == "1" else {
+            throw XCTSkip("set KAITOKIT_APPLE_ARCHIVE_PROBE=1 to measure the cksum and the raw header walk")
+        }
+        let bytes = (0..<(64 << 20)).map { UInt8(truncatingIfNeeded: $0 &* 131 &+ $0 >> 8) }
+        for size in [512, 64 << 10] {
+            var samples: [Double] = []
+            var values = Set<UInt32>()
+            for _ in 0..<10 {
+                var cksum = POSIXCksum()
+                samples.append(milliseconds {
+                    bytes.withUnsafeBytes { buffer in
+                        for start in stride(from: 0, to: buffer.count, by: size) {
+                            cksum.update(UnsafeRawBufferPointer(rebasing: buffer[start..<(start + size)]))
+                        }
+                    }
+                })
+                values.insert(cksum.value)
+            }
+            XCTAssertEqual(values.count, 1)
+            report("cksum-64MiB-by-\(size)", "ms", samples)
+        }
+        let directory = try TestFixtures.makeTemporaryDirectory(label: "aar-probe")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for (name, count, payload) in Self.probeArchives {
+            let url = directory.appendingPathComponent(name)
+            try writeProbeArchive(count: count, payload: payload, to: url)
+            let counting = CallCountingByteSource(try FileByteSource(url: url))
+            XCTAssertEqual(try AppleArchiveReader(source: counting, options: ReaderOptions()).entries.count, count)
+            print("KAITOKIT-PROBE\taar\t\(name)\topen_reads\t\(counting.readCount)\tbytes=\(counting.readBytes)")
+            var samples: [Double] = []
+            for _ in 0..<8 {
+                samples.append(try milliseconds { XCTAssertEqual(try ArchiveReader.open(url: url).entries.count, count) })
+            }
+            report(name, "open_ms", samples)
+        }
+    }
+
+    func testWriteProbeArchives() throws {
+        guard let path = ProcessInfo.processInfo.environment["KAITOKIT_APPLE_ARCHIVE_PROBE_DIR"] else {
+            throw XCTSkip("set KAITOKIT_APPLE_ARCHIVE_PROBE_DIR to write the Apple Archive probe archives")
+        }
+        let directory = URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        for (name, count, payload) in Self.probeArchives {
+            let url = directory.appendingPathComponent(name + ".aar")
+            try writeProbeArchive(count: count, payload: payload, to: url)
+            print("KAITOKIT-PROBE\taar\t\(name)\tarchive\t\(url.path)")
+        }
     }
 }
 

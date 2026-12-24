@@ -149,9 +149,7 @@ final class SingleFileReader: FormatReader {
     }
 
     func stream(for entry: ArchiveEntry, limits: ReadLimits) throws -> EntryStream {
-        guard entry.index == 0, entries.first == entry else {
-            throw KaitoError.notFound("single-file entry index \(entry.index)")
-        }
+        try recordIndex(of: entry, label: "single-file")
         return try EntryStream(
             decompressor: makeStreamDecompressor(limits: limits),
             length: entry.uncompressedSize,

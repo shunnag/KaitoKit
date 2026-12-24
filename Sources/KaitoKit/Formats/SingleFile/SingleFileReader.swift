@@ -8,10 +8,17 @@ final class SingleFileReader: FormatReader {
 
     private let source: any ByteSource
     private let decodeThreads: Int
+    private let openLimits: ReadLimits
+    private let scanIndex: ScanIndex
     private(set) var stagingSizeHint: UInt64?
     private var gzipHeaderLength: UInt64?
 
     var tarSpliceGzipHeaderLength: UInt64? { gzipHeaderLength }
+
+    /// open 時に枠を歩いた結果。stream ごとに歩き直さず、並列の単位をここから作る。
+    private struct ScanIndex: Sendable {
+        var zstd: ZstdFrameIndex?
+    }
 
     // fallbackFileName は通常 URL の末尾要素。gzip の FNAME を優先する。
     init(
@@ -28,11 +35,13 @@ final class SingleFileReader: FormatReader {
         }
         self.source = source
         self.decodeThreads = options.resolvedDecodeThreads
+        self.openLimits = options.limits
         self.format = format
 
         var storedName = Self.fallbackName(fallbackFileName, format: format)
         var modificationDate: Date? = nil
         var uncompressedSize: UInt64?
+        var scanIndex = ScanIndex()
         switch format {
         case .gzip:
             let header = try GzipHeaderParser.parseFirstHeader(
@@ -56,7 +65,9 @@ final class SingleFileReader: FormatReader {
             _ = try LZWDecoder(source: source)
 
         case .zstd:
-            uncompressedSize = try ZstdDecompressor.contentSize(source: source, limits: options.limits)
+            let index = try ZstdFrameIndex(source: source, limits: options.limits)
+            uncompressedSize = index.contentSize
+            scanIndex.zstd = index
 
         case .lz4:
             let size = try LZ4FrameDecompressor.sizeInformation(source: source, limits: options.limits)
@@ -90,6 +101,7 @@ final class SingleFileReader: FormatReader {
         default:
             throw KaitoError.unsupportedFormat
         }
+        self.scanIndex = scanIndex
 
         let resolved = try Self.resolveName(storedName, policy: options.encodingPolicy)
         nameCodec = resolved.archiveEncoding
@@ -156,7 +168,17 @@ final class SingleFileReader: FormatReader {
             length: entries[0].uncompressedSize, expectedCRC32: nil, entryIndex: 0, limits: limits)
     }
 
+    /// `limits` で枠を歩き直しても open 時と同じ結果になるときの索引。展開用の stream は maxEntrySize だけを
+    /// 狭めるので、合計が収まれば同じになる。それ以外は索引を渡さず、decoder が歩き直して同じ順に誤りを報告する。
+    private func reusableScanIndex(for limits: ReadLimits) -> ScanIndex {
+        var opened = openLimits
+        opened.maxEntrySize = limits.maxEntrySize
+        guard opened == limits, entries[0].uncompressedSize ?? 0 <= limits.maxEntrySize else { return ScanIndex() }
+        return scanIndex
+    }
+
     private func makeStreamDecompressor(limits: ReadLimits, recorder: CompressedTarMapRecorder? = nil) throws -> any Decompressor {
+        let index = reusableScanIndex(for: limits)
         if format == .bzip2 {
             return try ParallelBzip2Decompressor(source: source, limits: limits, recorder: recorder, workers: decodeThreads)
         } else if format == .xz {
@@ -164,7 +186,7 @@ final class SingleFileReader: FormatReader {
             stagingSizeHint = decoder.decodedSizeHint
             return decoder
         } else if format == .zstd {
-            return try ZstdDecompressor.parallel(source: source, limits: limits, workers: decodeThreads)
+            return try ZstdDecompressor.parallel(source: source, limits: limits, workers: decodeThreads, index: index.zstd)
         } else if format == .lz4 {
             return try LZ4FrameDecompressor.parallel(source: source, limits: limits, workers: decodeThreads)
         } else if format == .lzip {

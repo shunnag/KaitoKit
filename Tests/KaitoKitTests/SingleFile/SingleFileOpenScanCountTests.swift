@@ -295,9 +295,11 @@ final class SingleFileOpenScanCountTests: XCTestCase {
             let source = CallCountingByteSource(DataByteSource(bytes))
             let fresh = try reads(source) { try ZstdDecompressor.parallel(source: source, limits: ReadLimits(), workers: 8) }
             XCTAssertEqual(fresh.creating, rescan)
+            // reader の stream は open 時の索引を使い、作るときに source を読まない。
+            let reused = StreamReads(creating: 0, draining: fresh.draining)
             let actual = try readerReads(.zstd, bytes)
             XCTAssertEqual(actual.opening, frames * blocks)
-            XCTAssertEqual(actual.streams, [fresh, fresh])
+            XCTAssertEqual(actual.streams, [reused, reused])
         }
     }
 
@@ -337,10 +339,10 @@ final class SingleFileOpenScanCountTests: XCTestCase {
     func testArchiveReaderReadsUntilTheFirstByte() throws {
         let tar = try TarTestSupport.makeTar(entries: [HandTarEntry(name: "a.bin", contents: Data(Self.body.prefix(64_000)))])
         let packedTar = Self.zstdFrame(tar)
-        let member = try TestFixtures.base64("lzip/text.lz"), blocks = Self.body.count / Self.zstdBlockSize
+        let member = try TestFixtures.base64("lzip/text.lz")
         // 二つ目の値は、並列の単位を集めるために枠をもう一度歩く回数。
         let inputs: [(name: String, bytes: Data, rescan: Int)] = [
-            ("body.zst", Self.zstdFrame(), blocks), ("bundle.tar.zst", packedTar, blocks),
+            ("body.zst", Self.zstdFrame(), 0), ("bundle.tar.zst", packedTar, 0),
             ("text.lz", member, 3), ("bundle.tar.lz", try TestFixtures.base64("lzip/bundle.tar.lz"), 3),
             ("Payload", Self.pbzx(Self.rawChunk()), 3)
         ]

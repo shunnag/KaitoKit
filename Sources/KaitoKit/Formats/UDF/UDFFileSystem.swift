@@ -96,7 +96,7 @@ final class UDFFileSystem: Sendable {
             let blocks = max(1, min(Int(current.length) / volume.blockSize, 16))
             var indirect: UDFAllocation?
             for index in 0..<blocks {
-                let block = try UInt32(Checked.add(UInt64(current.block), UInt64(index)))
+                let block = try UDFVolume.block(current.block, advancedBy: UInt64(index), label: "ICB")
                 let b = try volume.readBlock(partition: Int(partition), block: block, charge: UDFVolume.entryCharge)
                 guard let tag = try UDFTag.parse(b, expectedLocation: block, label: "ICB entry") else { break }
                 switch tag.identifier {
@@ -160,7 +160,7 @@ final class UDFFileSystem: Sendable {
                 result.append(contentsOf: sections.map { .range($0) })
                 if blockTable {
                     let count = (bytes + UInt64(volume.blockSize) - 1) / UInt64(volume.blockSize)
-                    for index in 0..<count { blocks.append(try UInt32(Checked.add(UInt64(allocation.block), index))) }
+                    for index in 0..<count { blocks.append(try UDFVolume.block(allocation.block, advancedBy: index, label: "directory")) }
                 }
             case 1, 2:
                 result.append(.zero(bytes))

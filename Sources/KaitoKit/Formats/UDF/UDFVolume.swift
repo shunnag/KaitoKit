@@ -506,14 +506,16 @@ final class UDFVolume {
                 // 隣の区間が物理的に続く間は一つの範囲にまとめる。写像の無い block は並びを終えるだけで、次の周回で throw する。
                 var contiguous = min(wanted, run.blocks)
                 while contiguous < wanted,
-                      let next = try? blockRun(partition: reference, block: current + UInt32(contiguous), limit: wanted - contiguous),
+                      let following = try? Self.block(current, advancedBy: contiguous, label: "extent"),
+                      let next = try? blockRun(partition: reference, block: following, limit: wanted - contiguous),
                       next.sector == run.sector + contiguous {
                     contiguous = min(wanted, contiguous + next.blocks)
                 }
                 let bytes = min(remaining, contiguous * blockSize64)
                 sections.append(ByteRange(offset: try Checked.mul(run.sector, blockSize64), length: bytes))
                 remaining -= bytes
-                current = try UInt32(Checked.add(UInt64(current), contiguous))
+                // extent が番号 2^32 − 1 の block で終わるとき、次の番号は無い。
+                if remaining > 0 { current = try Self.block(current, advancedBy: contiguous, label: "extent") }
             }
             return sections
         }

@@ -10,7 +10,9 @@ final class ZstdInput {
     private let source: any ByteSource
     let end: UInt64
     private(set) var position: UInt64
+    // 最初の補充で確保し、以後は同じ領域へ読む。残量は減る一方なので、後の補充が最初の長さを超えることはない。
     private var buffer: [UInt8] = []
+    private var bufferCount = 0
     private var bufferOffset = 0
 
     init(source: any ByteSource, offset: UInt64, size: UInt64) throws {
@@ -23,16 +25,33 @@ final class ZstdInput {
     var remaining: UInt64 { end - position }
 
     func byte() throws -> UInt8 {
-        if bufferOffset == buffer.count {
+        if bufferOffset == bufferCount {
             guard position < end else { throw KaitoError.truncated }
-            let count = Int(min(UInt64(Self.readAhead), remaining))
-            buffer = try readByteRange(source: source, offset: position, count: count)
-            bufferOffset = 0
+            try refill()
         }
         let value = buffer[bufferOffset]
         bufferOffset += 1
         position += 1
         return value
+    }
+
+    // 先読みが空で、残りがあるときに呼ぶ。readByteRange と同じく short read を完了まで続ける。
+    private func refill() throws {
+        let count = Int(min(UInt64(Self.readAhead), remaining))
+        if buffer.isEmpty { buffer = [UInt8](repeating: 0, count: count) }
+        // 失敗したら空のままにし、次の呼出しは同じ位置から読み直す。
+        bufferOffset = 0
+        bufferCount = 0
+        try buffer.withUnsafeMutableBytes { bytes in
+            var filled = 0
+            while filled < count {
+                let actual = try source.read(into: UnsafeMutableRawBufferPointer(rebasing: bytes[filled..<count]),
+                                             at: position + UInt64(filled))
+                guard actual > 0, actual <= count - filled else { throw KaitoError.truncated }
+                filled += actual
+            }
+        }
+        bufferCount = count
     }
 
     func integer(_ count: Int) throws -> UInt64 {
@@ -46,8 +65,8 @@ final class ZstdInput {
         guard count >= 0, UInt64(count) <= remaining else { throw KaitoError.truncated }
         var filled = 0
         while filled < count {
-            if bufferOffset < buffer.count {
-                let amount = min(count - filled, buffer.count - bufferOffset)
+            if bufferOffset < bufferCount {
+                let amount = min(count - filled, bufferCount - bufferOffset)
                 buffer.withUnsafeBytes { bytes in
                     // 両範囲は残量で制限済みで、先読み配列と destination は独立している。
                     destination.advanced(by: filled).copyMemory(
@@ -68,19 +87,17 @@ final class ZstdInput {
                     position += UInt64(actual)
                 }
             } else {
-                let amount = Int(min(UInt64(Self.readAhead), remaining))
-                buffer = try readByteRange(source: source, offset: position, count: amount)
-                bufferOffset = 0
+                try refill()
             }
         }
     }
 
     func skip(_ count: UInt64) throws {
         guard count <= remaining else { throw KaitoError.truncated }
-        if count <= UInt64(buffer.count - bufferOffset) {
+        if count <= UInt64(bufferCount - bufferOffset) {
             bufferOffset += Int(count)
         } else {
-            buffer.removeAll(keepingCapacity: true)
+            bufferCount = 0
             bufferOffset = 0
         }
         position += count

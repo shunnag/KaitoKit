@@ -114,6 +114,72 @@ final class RAR13CryptoRandomAccessTests: XCTestCase {
         }
     }
 
+    /// The next eight key bytes. Three of them already determine the whole state.
+    private func fingerprint(_ cipher: RAR13LegacyCipher) -> [UInt8] {
+        var cipher = cipher
+        return (0..<8).map { _ in cipher.decrypt(0) }
+    }
+
+    func testClosedFormStateMatchesTheReplay() {
+        var random = ZipDeterministicRandom(state: 0x13)
+        for password in Self.passwords {
+            let start = RAR13LegacyCipher(password: Array(password.utf8))
+            var replayed = start
+            for offset in 0...4_096 as ClosedRange<UInt64> {
+                guard fingerprint(start.advanced(by: offset)) == fingerprint(replayed) else {
+                    return XCTFail("\(password) after \(offset)")
+                }
+                _ = replayed.decrypt(0)
+            }
+
+            // Large offsets are reached by addition: each part is checked against the replay above or
+            // against a sum of smaller parts.
+            var doubled = start.advanced(by: 4_096)
+            for shift in 12..<63 as Range<UInt64> {
+                XCTAssertEqual(fingerprint(doubled), fingerprint(start.advanced(by: 1 << shift)), "\(password) 2^\(shift)")
+                doubled = doubled.advanced(by: 1 << shift)
+            }
+            for _ in 0..<2_000 {
+                let left = UInt64(random.next(1 << 40)) << 22 | UInt64(random.next(1 << 22))
+                let right = UInt64(random.next(4_097))
+                let sum = start.advanced(by: left + right)
+                XCTAssertEqual(fingerprint(sum), fingerprint(start.advanced(by: left).advanced(by: right)))
+                var stepped = start.advanced(by: left)
+                for _ in 0..<(right % 600) { _ = stepped.decrypt(0) }
+                XCTAssertEqual(fingerprint(stepped), fingerprint(start.advanced(by: left + right % 600)))
+            }
+            XCTAssertEqual(fingerprint(start.advanced(by: .max).advanced(by: 1)), fingerprint(start))
+        }
+    }
+
+    func testEncryptedReadsAtRandomLargeOffsets() throws {
+        let plain = Self.randomBytes(3 * 1_024 * 1_024 + 77, seed: 0x36)
+        let source = try RAR13EncryptedByteSource(
+            source: DataByteSource(Data(ReplayedCipher.encrypt(plain, password: "password"))),
+            offset: 0, length: UInt64(plain.count), password: "password"
+        )
+        var random = ZipDeterministicRandom(state: 0x37)
+        for _ in 0..<500 {
+            let offset = random.next(plain.count)
+            let expected = Array(plain[offset..<min(offset + 200, plain.count)])
+            guard try read(source, at: UInt64(offset), count: 200) == expected else { return XCTFail("offset \(offset)") }
+        }
+    }
+
+    /// A member of 4 MiB is read in 64 blocks. Replaying the cipher from the start of the member for each
+    /// of them would read the packed data 2,016 more times.
+    func testEncryptedMemberIsReadOnce() throws {
+        let contents = Self.randomBytes(4 * 1_024 * 1_024, seed: 0x35)
+        let counting = CallCountingByteSource(DataByteSource(
+            Self.rar13Archive([("large.bin", contents)], password: "password")
+        ))
+        let reader = try ArchiveReader.open(source: counting, options: ReaderOptions(password: "password"))
+        counting.reset()
+        XCTAssertTrue(try drain(reader.stream(reader.entries[0]), bufferSize: 64 * 1_024) == Data(contents))
+        XCTAssertLessThanOrEqual(counting.readCount, 66)
+        XCTAssertLessThanOrEqual(counting.readBytes, contents.count + 64 * 1_024)
+    }
+
     func testEveryEntryPublishesTheArchiveComment() throws {
         let members = (0..<4).map { (name: "FILE\($0).TXT", contents: Array("contents \($0)".utf8)) }
         // CP932 bytes: the comment is decoded with the encoding detected from the names.

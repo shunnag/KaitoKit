@@ -30,6 +30,19 @@ struct RAR13LegacyCipher: Sendable {
         return byte &- key0
     }
 
+    /// The state after `count` more bytes. After n steps key1 is k1 + n k2 and key0 is k0 + n k1 +
+    /// n(n+1)/2 k2. The triangular number modulo 256 depends on n modulo 512, so n is reduced before halving.
+    func advanced(by count: UInt64) -> RAR13LegacyCipher {
+        let steps = UInt32(truncatingIfNeeded: count & 511)
+        let single = UInt8(truncatingIfNeeded: steps)
+        let triangle = UInt8(truncatingIfNeeded: steps * (steps + 1) / 2)
+        return RAR13LegacyCipher(
+            key0: key0 &+ single &* key1 &+ triangle &* key2,
+            key1: key1 &+ single &* key2,
+            key2: key2
+        )
+    }
+
     static func decryptComment(_ bytes: [UInt8]) -> [UInt8] {
         var cipher = RAR13LegacyCipher(key0: 0, key1: 7, key2: 77)
         return bytes.map { cipher.decrypt($0) }
@@ -61,25 +74,7 @@ final class RAR13EncryptedByteSource: ByteSource {
 
     func read(into buffer: UnsafeMutableRawBufferPointer, at readOffset: UInt64) throws -> Int {
         guard !buffer.isEmpty, readOffset < length else { return 0 }
-        var cipher = initialCipher
-        if readOffset > 0 {
-            var scratch = [UInt8](repeating: 0, count: Int(min(readOffset, 64 * 1_024)))
-            var remaining = readOffset
-            var sourceOffset = offset
-            while remaining > 0 {
-                let requested = min(scratch.count, Int(remaining))
-                let count = try scratch.withUnsafeMutableBytes { destination in
-                    try source.read(
-                        into: UnsafeMutableRawBufferPointer(rebasing: destination.prefix(requested)),
-                        at: sourceOffset
-                    )
-                }
-                guard count > 0, count <= requested else { throw KaitoError.truncated }
-                for index in 0..<count { _ = cipher.decrypt(scratch[index]) }
-                sourceOffset = try Checked.add(sourceOffset, UInt64(count))
-                remaining -= UInt64(count)
-            }
-        }
+        var cipher = initialCipher.advanced(by: readOffset)
         let requested = min(buffer.count, Int(length - readOffset))
         let count = try source.read(
             into: UnsafeMutableRawBufferPointer(rebasing: buffer.prefix(requested)),

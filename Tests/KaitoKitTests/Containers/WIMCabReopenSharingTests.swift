@@ -193,6 +193,17 @@ final class WIMCabReopenSharingTests: XCTestCase {
         }
     }
 
+    // MARK: - 読む回数
+
+    /// CFFILE の表は 16 KiB の窓を通して読み、file ごとには読まない。名前の先読みが窓の終わりを越えると、次の file のために
+    /// 少し戻って読み直すので、回数は表の大きさを窓で割った数の二、三倍になる。
+    func testCabFileTableIsReadThroughAWindow() throws {
+        let counting = CallCountingByteSource(DataByteSource(Self.largeCab()))
+        let reader = try CabReader(source: counting, options: ReaderOptions())
+        XCTAssertEqual(reader.entries.count, 30_000)
+        XCTAssertLessThan(counting.readCount, 30_000 / 100)
+    }
+
     // MARK: - 計測
 
     /// 300 directory × 100 file。file ごとに一つの小さい resource を持つ。

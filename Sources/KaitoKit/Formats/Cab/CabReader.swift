@@ -43,7 +43,10 @@ final class CabReader: FormatReader {
             }
         }
         try cursor.validateRecords(count: header.folderCount, stride: Checked.add(8, folderReserve))
-        var fileCursor = CabCursor(source: source, end: header.cabinetSize, offset: header.filesOffset)
+        // 名前の終端は 4 KiB ずつ先読みして探す。続く CFFILE と同じ窓を通し、同じ範囲を読み直さない。
+        let window = HeaderWindowByteSource(base: source, planner: HeaderReadPlanner(.fixed(16 << 10)),
+                                            maximumReadSize: max(1, Int(clamping: limits.maxMetadataSize)))
+        var fileCursor = CabCursor(source: window, end: header.cabinetSize, offset: header.filesOffset)
         try fileCursor.validateRecords(count: header.fileCount, stride: 17)
         try budget.array(count: header.folderCount, stride: 128)
         try budget.array(count: header.fileCount, stride: 256)

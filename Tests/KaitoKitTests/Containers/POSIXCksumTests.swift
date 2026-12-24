@@ -240,22 +240,6 @@ extension POSIXCksumTests {
         }
     }
 
-    /// 小さな entry の並びは窓ごとに、大きな本文を挟む header は header ごとに一回だけ読む。先頭の一回は形式の確認。
-    func testHeaderWalkReadsThroughAWindow() throws {
-        func open(count: Int, payload: Int) throws -> (source: CallCountingByteSource, length: Int) {
-            var archive = RawArchive()
-            for index in 0..<count { archive.file("entry-\(index)", [UInt8](repeating: 1, count: payload)) }
-            let source = CallCountingByteSource(DataByteSource(data: Data(archive.bytes)))
-            XCTAssertEqual(try AppleArchiveReader(source: source, options: ReaderOptions()).entries.count, count)
-            return (source, archive.bytes.count)
-        }
-        let small = try open(count: 2_000, payload: 10)
-        XCTAssertLessThanOrEqual(small.source.readCount, 2 * (small.length / (16 << 10) + 1) + 1)
-        let sparse = try open(count: 50, payload: 64 << 10)
-        XCTAssertEqual(sparse.source.readCount, 1 + 50)
-        XCTAssertLessThanOrEqual(sparse.source.readBytes, 12 + 50 * (16 << 10))
-    }
-
     /// source の誤りはそのまま届く。
     func testSourceErrorsInsideHeadersPropagate() throws {
         let archive = richArchive()

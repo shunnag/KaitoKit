@@ -271,14 +271,11 @@ final class AppleArchiveReader: FormatReader {
         // 展開後の長さを絶対上限と入力比の上限（expansionLimit）の小さい方と照合する。
         try Checked.size(decompressedLength, limit: options.outputLimit(forInputBytes: source.length))
 
-        let readAt: (UInt64, Int) throws -> [UInt8]
-        if let box {
-            readAt = { try box.readRange(offset: $0, count: $1) }
-        } else {
-            // 本文を飛び越す header の走査だけを窓に通す。entry の stream は元の source を読む。
-            let window = HeaderWindowByteSource(base: source, planner: HeaderReadPlanner(.fixed(16 << 10)),
-                                                maximumReadSize: max(1, Int(clamping: limits.maxMetadataSize)))
-            readAt = { try readByteRange(source: window, offset: $0, count: $1) }
+        let readAt: (UInt64, Int) throws -> [UInt8] = { offset, count in
+            if let box {
+                return try box.readRange(offset: offset, count: count)
+            }
+            return try readByteRange(source: source, offset: offset, count: count)
         }
 
         let methodLabel = compressionName.map { "Apple Archive (\($0))" } ?? "Apple Archive (raw)"

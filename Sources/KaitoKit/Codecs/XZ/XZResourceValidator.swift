@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 /// Checks every dictionary before Apple Compression can allocate it. The
@@ -16,27 +15,26 @@ enum XZResourceValidator {
         var streams: [XZStreamLayout.Stream] = []
         repeat {
             let streamStart = reader.offset
-            let header = try reader.readBytes(12)
-            guard header.prefix(6) == Data([0xfd, 0x37, 0x7a, 0x58, 0x5a, 0]),
+            let header = try readBytes(&reader, count: 12)
+            guard header.starts(with: XZStreamLayout.signature),
                   header[6] == 0, header[7] & 0xf0 == 0,
-                  CRC32.checksum(Data(header[6..<8])) == littleEndian(header, at: 8) else {
+                  checksum(header, 6..<8) == LittleEndian.uint32(header, at: 8) else {
                 throw KaitoError.malformed("invalid XZ stream header")
             }
             let check = header[7] & 0x0f
             let checkSize: UInt64 = check == 0 ? 0 : UInt64(1) << ((Int(check) - 1) / 3 + 2)
             recorder?.beginXZ(at: streamStart, flags: UInt16(header[6]) | UInt16(header[7]) << 8, checkSize: checkSize)
-            var blocks: UInt64 = 0
             var layoutBlocks: [XZStreamLayout.Block] = []
-            var actualIndex = SHA256()
             var indexStart: UInt64
             while true {
                 let blockStart = reader.offset
                 let encodedSize = try reader.readUInt8()
                 if encodedSize == 0 { indexStart = blockStart; break }
                 let headerSize = (Int(encodedSize) + 1) * 4
-                var block = Data([encodedSize])
-                block.append(try reader.readBytes(headerSize - 1))
-                let declared = try validateBlockHeader(block, dictionaryLimit: dictionaryLimit)
+                var blockHeader = [UInt8](repeating: 0, count: headerSize)
+                blockHeader[0] = encodedSize
+                try blockHeader.withUnsafeMutableBytes { try reader.read(into: UnsafeMutableRawBufferPointer(rebasing: $0[1...])) }
+                let declared = try validateBlockHeader(blockHeader, dictionaryLimit: dictionaryLimit)
                 let payloadStart = reader.offset
                 let outputSize = try skipLZMA2Payload(&reader)
                 let compressedSize = reader.offset - payloadStart
@@ -49,8 +47,6 @@ enum XZResourceValidator {
                 try zeros(&reader, count: (4 - compressedSize % 4) % 4)
                 try reader.seek(to: Checked.add(reader.offset, checkSize))
                 let unpaddedSize = try Checked.add(Checked.add(UInt64(headerSize), compressedSize), checkSize)
-                hashRecord(&actualIndex, unpaddedSize, outputSize)
-                blocks = try Checked.add(blocks, 1)
                 recorder?.appendXZ(compressedRange: blockStart..<reader.offset, headerSize: UInt64(headerSize),
                                    payloadSize: compressedSize, unpaddedSize: unpaddedSize,
                                    outputSize: outputSize)
@@ -61,34 +57,30 @@ enum XZResourceValidator {
                                           filterCount: declared.filterCount,
                                           usesRISCVFilter: declared.usesRISCVFilter))
             }
-            let records = try variableInteger(&reader)
-            guard records == blocks else { throw KaitoError.malformed("XZ Index block count mismatch") }
-            var storedIndex = SHA256()
-            for _ in 0..<records {
-                let unpadded = try variableInteger(&reader)
-                let unpacked = try variableInteger(&reader)
-                hashRecord(&storedIndex, unpadded, unpacked)
+            let records = try variableInteger { try reader.readUInt8() }
+            guard records == UInt64(layoutBlocks.count) else { throw KaitoError.malformed("XZ Index block count mismatch") }
+            // 切断と不正な整数を先に報告するため、不一致は全 record を読んでから投げる。
+            var sizesMatch = true
+            for block in layoutBlocks {
+                let unpaddedSize = try variableInteger { try reader.readUInt8() }
+                let outputSize = try variableInteger { try reader.readUInt8() }
+                if unpaddedSize != block.unpaddedSize || outputSize != block.outputSize { sizesMatch = false }
             }
-            guard actualIndex.finalize() == storedIndex.finalize() else {
-                throw KaitoError.malformed("XZ Index block sizes mismatch")
-            }
+            guard sizesMatch else { throw KaitoError.malformed("XZ Index block sizes mismatch") }
             try zeros(&reader, count: (4 - (reader.offset - indexStart) % 4) % 4)
             // The native decoder validates Index CRC and payload checksums.
             _ = try reader.readUInt32LE()
             let indexSize = reader.offset - indexStart
             let footerStart = reader.offset
-            let footer = try reader.readBytes(12)
-            guard footer.suffix(2) == Data([0x59, 0x5a]),
+            let footer = try readBytes(&reader, count: 12)
+            guard footer[10] == 0x59, footer[11] == 0x5a,
                   footer[8] == header[6], footer[9] == header[7],
-                  (UInt64(littleEndian(footer, at: 4)) + 1) * 4 == indexSize,
-                  CRC32.checksum(Data(footer[4..<10])) == littleEndian(footer, at: 0) else {
+                  (UInt64(LittleEndian.uint32(footer, at: 4)) + 1) * 4 == indexSize,
+                  checksum(footer, 4..<10) == LittleEndian.uint32(footer, at: 0) else {
                 throw KaitoError.malformed("invalid XZ stream footer")
             }
-            recorder?.endXZ(index: indexStart..<footerStart, footer: footerStart..<reader.offset)
-            streams.append(.init(headerRange: streamStart..<(try Checked.add(streamStart, 12)),
-                                 flags: UInt16(header[6]) | UInt16(header[7]) << 8, checkSize: checkSize,
-                                 blocks: layoutBlocks, indexRange: indexStart..<footerStart,
-                                 footerRange: footerStart..<reader.offset))
+            let footerEnd = reader.offset
+            recorder?.endXZ(index: indexStart..<footerStart, footer: footerStart..<footerEnd)
             while reader.remaining > 0 {
                 let offset = reader.offset
                 if try reader.readUInt32LE() != 0 {
@@ -97,36 +89,60 @@ enum XZResourceValidator {
                 }
                 recorder?.disable(.xzStreamPadding)
             }
+            streams.append(.init(headerRange: streamStart..<(try Checked.add(streamStart, 12)),
+                                 flags: UInt16(header[6]) | UInt16(header[7]) << 8, checkSize: checkSize,
+                                 blocks: layoutBlocks, indexRange: indexStart..<footerStart,
+                                 footerRange: footerStart..<footerEnd, paddingRange: footerEnd..<reader.offset))
         } while reader.remaining > 0
         return XZStreamLayout(streams: streams)
     }
 
-    private static func validateBlockHeader(_ header: Data, dictionaryLimit: UInt64) throws
+    /// CRC を除いた block header を先頭から読む。範囲の外は読まずに truncated を投げる。
+    private struct BlockHeaderCursor {
+        let bytes: [UInt8]
+        let end: Int
+        private(set) var offset: Int
+
+        init(_ bytes: [UInt8], fields: Range<Int>) {
+            self.bytes = bytes
+            offset = fields.lowerBound
+            end = fields.upperBound
+        }
+
+        mutating func readUInt8() throws -> UInt8 {
+            guard offset < end else { throw KaitoError.truncated }
+            defer { offset += 1 }
+            return bytes[offset]
+        }
+
+        mutating func skip(_ count: Int) { offset += count }
+    }
+
+    private static func validateBlockHeader(_ header: [UInt8], dictionaryLimit: UInt64) throws
         -> (compressed: UInt64?, uncompressed: UInt64?, dictionary: UInt64, dictionaryProperty: UInt8,
             filterCount: Int, usesRISCVFilter: Bool) {
-        let size = header.count
-        guard CRC32.checksum(Data(header.prefix(size - 4))) == littleEndian(header, at: size - 4) else {
+        let end = header.count - 4
+        guard checksum(header, 0..<end) == LittleEndian.uint32(header, at: end) else {
             throw KaitoError.malformed("XZ block header checksum mismatch")
         }
-        var reader = try ByteReader(source: DataByteSource(data: Data(header.prefix(size - 4))),
-                                    offset: 1, bufferCapacity: 1_024)
-        let flags = try reader.readUInt8()
+        var cursor = BlockHeaderCursor(header, fields: 1..<end)
+        let flags = try cursor.readUInt8()
         guard flags & 0x3c == 0 else { throw KaitoError.malformed("invalid XZ block flags") }
-        let compressed = flags & 0x40 == 0 ? nil : try variableInteger(&reader)
-        let uncompressed = flags & 0x80 == 0 ? nil : try variableInteger(&reader)
+        let compressed = flags & 0x40 == 0 ? nil : try variableInteger { try cursor.readUInt8() }
+        let uncompressed = flags & 0x80 == 0 ? nil : try variableInteger { try cursor.readUInt8() }
         let count = Int(flags & 3) + 1
         var dictionary: UInt64 = 0
         var dictionaryProperty: UInt8 = 0
         var usesRISCVFilter = false
         for index in 0..<count {
-            let id = try variableInteger(&reader)
-            let propertiesSize = try variableInteger(&reader)
-            guard propertiesSize <= reader.remaining else { throw KaitoError.truncated }
+            let id = try variableInteger { try cursor.readUInt8() }
+            let propertiesSize = try variableInteger { try cursor.readUInt8() }
+            guard propertiesSize <= UInt64(end - cursor.offset) else { throw KaitoError.truncated }
             if index == count - 1 {
                 guard id == 0x21, propertiesSize == 1 else {
                     throw KaitoError.unsupportedMethod("XZ final filter \(id)")
                 }
-                dictionaryProperty = try reader.readUInt8()
+                dictionaryProperty = try cursor.readUInt8()
                 dictionary = try LZMA2Decoder.dictionarySize(for: dictionaryProperty)
                 try Checked.size(dictionary, limit: dictionaryLimit)
             } else {
@@ -140,10 +156,10 @@ enum XZResourceValidator {
                 guard id != 0x21, id < (UInt64(1) << 62) else {
                     throw KaitoError.malformed("invalid XZ filter chain")
                 }
-                try reader.seek(to: Checked.add(reader.offset, propertiesSize))
+                cursor.skip(Int(propertiesSize))
             }
         }
-        try zeros(&reader, count: reader.remaining)
+        guard header[cursor.offset..<end].allSatisfy({ $0 == 0 }) else { throw KaitoError.malformed("invalid XZ padding") }
         return (compressed, uncompressed, dictionary, dictionaryProperty, count, usesRISCVFilter)
     }
 
@@ -169,10 +185,10 @@ enum XZResourceValidator {
         }
     }
 
-    private static func variableInteger(_ reader: inout ByteReader) throws -> UInt64 {
+    private static func variableInteger(_ next: () throws -> UInt8) throws -> UInt64 {
         var value: UInt64 = 0
         for index in 0..<9 {
-            let byte = try reader.readUInt8()
+            let byte = try next()
             guard index == 0 || byte != 0 else { throw KaitoError.malformed("noncanonical XZ integer") }
             value |= UInt64(byte & 0x7f) << (7 * index)
             if byte & 0x80 == 0 { return value }
@@ -186,15 +202,15 @@ enum XZResourceValidator {
         }
     }
 
-    private static func littleEndian(_ data: Data, at index: Int) -> UInt32 {
-        (0..<4).reduce(0) { $0 | (UInt32(data[index + $1]) << ($1 * 8)) }
+    private static func readBytes(_ reader: inout ByteReader, count: Int) throws -> [UInt8] {
+        var bytes = [UInt8](repeating: 0, count: count)
+        try bytes.withUnsafeMutableBytes { try reader.read(into: $0) }
+        return bytes
     }
 
-    private static func hashRecord(_ hash: inout SHA256, _ packed: UInt64, _ unpacked: UInt64) {
-        var bytes = Data()
-        for value in [packed, unpacked] {
-            bytes.append(contentsOf: (0..<8).map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) })
-        }
-        hash.update(data: bytes)
+    private static func checksum(_ bytes: [UInt8], _ range: Range<Int>) -> UInt32 {
+        var crc = CRC32()
+        bytes.withUnsafeBytes { crc.update(UnsafeRawBufferPointer(rebasing: $0[range])) }
+        return crc.value
     }
 }

@@ -2,7 +2,7 @@ public import Foundation
 
 /// XZ の連続 block を上限付き worker で復号し、job の順に出力する。
 /// 複数 stream、単一 block、保持量の上限で並列化できない入力は直列に渡す。
-/// 枠の走査は計画時と recorder 設定時（直列ならその init）に二度行う。
+/// 枠の走査は計画時の一度だけで、recorder と直列の decoder にはその配置を渡す。
 /// throw と deinit は worker を待たずに放棄する。throw 後の instance は再利用しない。
 final class ParallelXZDecompressor: Decompressor {
     private static let defaultTargetJobOutput = 16 * 1_048_576
@@ -61,7 +61,7 @@ final class ParallelXZDecompressor: Decompressor {
                 Result {
                     let reservation = queued.take()
                     if native, let output = try decodeNatively(job, source: source, stream: stream, limits: limits) {
-                        if last { try validateIndex(source: source, range: stream.indexRange) }
+                        if last { try verifyIndex(of: stream, source: source) }
                         return Decoded(bytes: output, reservation: reservation)
                     }
                     let synthetic = try XZSyntheticStream.make(source: source, stream: stream, blocks: stream.blocks[job.blocks])
@@ -83,7 +83,7 @@ final class ParallelXZDecompressor: Decompressor {
                         }
                     }
                     // 合成した Index では元の CRC を検査できない。最後の job の成功条件に含める。
-                    if last { try validateIndex(source: source, range: stream.indexRange) }
+                    if last { try verifyIndex(of: stream, source: source) }
                     output.removeLast()
                     return Decoded(bytes: output, reservation: reservation)
                 }
@@ -94,19 +94,10 @@ final class ParallelXZDecompressor: Decompressor {
             guard let result = try leaves.take(id) else { throw CancellationError() }
             return try result.get()
         }
-        private func validateIndex(source: any ByteSource, range: Range<UInt64>) throws {
-            let end = try Checked.sub(range.upperBound, 4)
-            var offset = range.lowerBound, crc = CRC32()
-            while offset < end {
-                if isAbandoned { throw CancellationError() }
-                let count = try Checked.toInt(min(UInt64(ParallelXZDecompressor.outputChunkSize), end - offset))
-                crc.update(try readByteRange(source: source, offset: offset, count: count))
-                offset = try Checked.add(offset, UInt64(count))
-            }
-            let bytes = try readByteRange(source: source, offset: end, count: 4)
-            guard crc.value == LittleEndian.uint32(bytes, at: 0) else {
-                throw KaitoError.malformed("invalid XZ stream")
-            }
+        /// 直列の Compression と同じ message で失敗させる。
+        private func verifyIndex(of stream: XZStreamLayout.Stream, source: any ByteSource) throws {
+            try XZNativeDecompressor.verifyIndex(source: source, range: stream.indexRange, mismatch: "invalid XZ stream",
+                                                 isAbandoned: { isAbandoned })
         }
     }
 
@@ -153,7 +144,7 @@ final class ParallelXZDecompressor: Decompressor {
         // the original streaming decoder's error and partial-output behavior.
         guard let decodedSizeHint, expectedSize == nil || expectedSize == decodedSizeHint else {
             diagnostics?.fallBack()
-            serial = try XZDecompressor(source: source, limits: limits, recorder: recorder)
+            serial = try XZDecompressor(source: source, layout: layout, limits: limits, recorder: recorder)
             return
         }
         // RISC-V は Compression が扱えないため必ず native にする。その stream は
@@ -180,7 +171,7 @@ final class ParallelXZDecompressor: Decompressor {
             let reservation = limits.reserveParallelDecodeMemory()
             let count = max(1, min(max(1, workers), planned.count, reservation.amount / perJobBytes - Self.spareJobCount))
             if count >= 2 {
-                try XZResourceValidator.validate(source: source, dictionaryLimit: limits.maxDictionarySize, recorder: recorder)
+                if let recorder { layout.replay(into: recorder) }
                 self.stream = stream; self.jobs = planned; self.workerCount = count
                 self.workers = Workers(diagnostics: diagnostics, reservation: reservation)
                 // recorder の再読と probe・結果受渡しに二つの job 分を予約する。
@@ -191,13 +182,11 @@ final class ParallelXZDecompressor: Decompressor {
         }
         diagnostics?.fallBack()
         if native {
-            if let recorder {
-                try XZResourceValidator.validate(source: source, dictionaryLimit: limits.maxDictionarySize, recorder: recorder)
-            }
+            if let recorder { layout.replay(into: recorder) }
             serial = XZNativeDecompressor(source: source, layout: layout, limits: limits, recorder: recorder,
                                           diagnostics: diagnostics)
         } else {
-            serial = try XZDecompressor(source: source, limits: limits, recorder: recorder)
+            serial = try XZDecompressor(source: source, layout: layout, limits: limits, recorder: recorder)
         }
     }
     deinit { workers?.abandon() }
@@ -247,10 +236,7 @@ final class ParallelXZDecompressor: Decompressor {
         guard let recorder, recorder.isRecording, let stream else { return }
         for block in stream.blocks[job.blocks] {
             try Task.checkCancellation()
-            let range = block.compressedRange
-            let bytes = try readByteRange(source: source, offset: range.lowerBound,
-                                          count: Checked.toInt(Checked.sub(range.upperBound, range.lowerBound)))
-            bytes.withUnsafeBytes { recorder.consumeXZ($0, at: range.lowerBound) }
+            try XZNativeDecompressor.record(block, source: source, recorder: recorder)
         }
     }
     private static func plan(_ blocks: [XZStreamLayout.Block], target: UInt64) throws -> [Job] {

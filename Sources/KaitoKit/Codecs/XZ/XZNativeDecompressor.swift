@@ -320,7 +320,10 @@ final class XZNativeDecompressor: Decompressor {
         }
     }
 
-    static func verifyIndex(source: any ByteSource, range: Range<UInt64>, isAbandoned: () -> Bool = { false }) throws {
+    /// Index の CRC を検める。`mismatch` は合わないときの message で、並列 job は Compression 経路の文言を渡す。
+    static func verifyIndex(source: any ByteSource, range: Range<UInt64>,
+                            mismatch: String = "XZ Index checksum mismatch",
+                            isAbandoned: () -> Bool = { false }) throws {
         let end = try Checked.sub(range.upperBound, 4)
         var offset = range.lowerBound, crc = CRC32()
         while offset < end {
@@ -331,7 +334,7 @@ final class XZNativeDecompressor: Decompressor {
         }
         let bytes = try readByteRange(source: source, offset: end, count: 4)
         guard crc.value == LittleEndian.uint32(bytes, at: 0) else {
-            throw KaitoError.malformed("XZ Index checksum mismatch")
+            throw KaitoError.malformed(mismatch)
         }
     }
 

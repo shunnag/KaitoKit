@@ -19,6 +19,12 @@ final class XZDecompressor: Decompressor {
     /// 仕事を作る時点で読み、引数で渡す。
     @TaskLocal static var testingSerialSelection: SerialTesting?
 
+    /// 復号する側。RISC-V だけを native decoder に委譲する。
+    private enum Backend {
+        case compression(AppleCompressionStream)
+        case native(XZNativeDecompressor)
+    }
+
     /// 検証済みの入力範囲。枠全体を歩く検証を、経路の選択と decoder の初期化で共有する。
     private struct Prepared {
         let source: any ByteSource
@@ -30,25 +36,28 @@ final class XZDecompressor: Decompressor {
 
     /// 入力の補充単位と、一回の read で返す出力の上限。`XZNativeDecompressor.holdback` はこの値に合わせる。
     static let chunkSize = 256 * 1_024
-    private static let signature: [UInt8] = [0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00]
 
     private var input: ChunkedSourceInput
-    private var stream = compression_stream(
-        dst_ptr: UnsafeMutablePointer<UInt8>(bitPattern: 1)!,
-        dst_size: 0,
-        src_ptr: UnsafePointer<UInt8>(bitPattern: 1)!,
-        src_size: 0,
-        state: nil
-    )
-    private var streamWasInitialized = false
+    private let backend: Backend
     private var finished = false
     private let recorder: CompressedTarMapRecorder?
-    private var nativeRISCV: XZNativeDecompressor?
 
     convenience init(source: any ByteSource, offset: UInt64 = 0, compressedSize: UInt64? = nil,
                      limits: ReadLimits, recorder: CompressedTarMapRecorder? = nil) throws {
         try self.init(
             Self.prepare(source: source, offset: offset, compressedSize: compressedSize, limits: limits, recorder: recorder),
+            limits: limits, recorder: recorder
+        )
+    }
+
+    /// 検証済みの配置から作り、枠を読み直さない。recorder には、走査で渡すのと同じ通知を配置から渡す。
+    /// `layout` は、同じ `source` の全体を同じ `limits` の辞書上限で `XZResourceValidator.validate` が検証した結果に限る。
+    convenience init(source: any ByteSource, layout: XZStreamLayout, limits: ReadLimits,
+                     recorder: CompressedTarMapRecorder? = nil) throws {
+        if let recorder { layout.replay(into: recorder) }
+        let window = try BoundedByteSource(source: source, baseOffset: 0, length: source.length)
+        try self.init(
+            Prepared(source: source, offset: 0, end: window.length, window: window, layout: layout),
             limits: limits, recorder: recorder
         )
     }
@@ -125,24 +134,26 @@ final class XZDecompressor: Decompressor {
             guard XZNativeDecompressor.isEligible(prepared.layout) else {
                 throw KaitoError.unsupportedMethod("XZ RISC-V filter chain")
             }
-            nativeRISCV = XZNativeDecompressor(
+            backend = .native(XZNativeDecompressor(
                 source: prepared.window, layout: prepared.layout, limits: limits, recorder: recorder
-            )
+            ))
             return
         }
-        try initializeStream()
+        guard let stream = AppleCompressionStream(decoding: COMPRESSION_LZMA) else { throw Self.initializationError }
+        backend = .compression(stream)
     }
 
-    deinit {
-        if streamWasInitialized {
-            compression_stream_destroy(&stream)
-        }
+    var isFinished: Bool {
+        if case .native(let decoder) = backend { return decoder.isFinished }
+        return finished
     }
-
-    var isFinished: Bool { nativeRISCV?.isFinished ?? finished }
 
     func read(into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
-        if let nativeRISCV { return try nativeRISCV.read(into: buffer) }
+        let stream: AppleCompressionStream
+        switch backend {
+        case .native(let decoder): return try decoder.read(into: buffer)
+        case .compression(let compression): stream = compression
+        }
         guard !buffer.isEmpty, !finished else { return 0 }
         let outputCapacity = min(buffer.count, Self.chunkSize)
         var totalProduced = 0
@@ -151,51 +162,36 @@ final class XZDecompressor: Decompressor {
             if input.availableCount == 0 {
                 try input.refill()
             }
-            let availableInput = input.availableCount
-            guard availableInput > 0 else { throw KaitoError.truncated }
-            let availableOutput = outputCapacity - totalProduced
-            let flags = input.isSourceExhausted
-                ? Int32(COMPRESSION_STREAM_FINALIZE.rawValue)
-                : 0
+            guard input.availableCount > 0 else { throw KaitoError.truncated }
+            let inputExhausted = input.isSourceExhausted
 
-            let status: compression_status = try input.withUnsafeBytes { inputBytes in
-                guard let inputBase = inputBytes.baseAddress,
-                      let outputBase = buffer.baseAddress else {
+            let result = try input.withUnsafeBytes { inputBytes in
+                guard inputBytes.baseAddress != nil, buffer.baseAddress != nil else {
                     throw KaitoError.malformed("XZ buffer has no storage")
                 }
-                stream.src_ptr = inputBase.assumingMemoryBound(to: UInt8.self)
-                stream.src_size = availableInput
-                stream.dst_ptr = outputBase
-                    .assumingMemoryBound(to: UInt8.self)
-                    .advanced(by: totalProduced)
-                stream.dst_size = availableOutput
-                defer {
-                    stream.src_ptr = UnsafePointer<UInt8>(bitPattern: 1)!
-                    stream.dst_ptr = UnsafeMutablePointer<UInt8>(bitPattern: 1)!
-                }
-                return compression_stream_process(&stream, flags)
+                return stream.process(
+                    inputBytes, into: UnsafeMutableRawBufferPointer(rebasing: buffer[totalProduced..<outputCapacity]),
+                    finalize: inputExhausted
+                )
             }
-
-            guard stream.src_size <= availableInput,
-                  stream.dst_size <= availableOutput else {
+            guard let step = result else {
                 throw KaitoError.malformed("Compression returned invalid XZ buffer accounting")
             }
-            let consumed = availableInput - stream.src_size
-            let produced = availableOutput - stream.dst_size
             if let recorder, recorder.isRecording {
                 let offset = try currentCompressedOffset()
                 input.withUnsafeBytes {
-                    recorder.consumeXZ(UnsafeRawBufferPointer(rebasing: $0[..<consumed]), at: offset)
+                    recorder.consumeXZ(UnsafeRawBufferPointer(rebasing: $0[..<step.consumed]), at: offset)
                 }
             }
-            input.consume(consumed)
-            totalProduced += produced
+            input.consume(step.consumed)
+            totalProduced += step.produced
 
-            switch status {
+            switch step.status {
             case COMPRESSION_STATUS_END:
                 let nextOffset = try currentCompressedOffset()
                 if let nextStream = try nextStreamOffset(after: nextOffset) {
-                    try restartStream(at: nextStream)
+                    input.reset(to: nextStream)
+                    guard stream.restart() else { throw Self.initializationError }
                     continue
                 }
                 finished = true
@@ -203,7 +199,7 @@ final class XZDecompressor: Decompressor {
 
             case COMPRESSION_STATUS_OK:
                 if totalProduced > 0 { return totalProduced }
-                if consumed == 0 {
+                if step.consumed == 0 {
                     throw KaitoError.malformed("XZ stream made no progress")
                 }
 
@@ -217,33 +213,7 @@ final class XZDecompressor: Decompressor {
         return totalProduced
     }
 
-    private func initializeStream() throws {
-        let status = compression_stream_init(
-            &stream,
-            COMPRESSION_STREAM_DECODE,
-            COMPRESSION_LZMA
-        )
-        guard status != COMPRESSION_STATUS_ERROR else {
-            throw KaitoError.malformed("Compression could not initialize XZ decoding")
-        }
-        streamWasInitialized = true
-    }
-
-    private func restartStream(at offset: UInt64) throws {
-        if streamWasInitialized {
-            compression_stream_destroy(&stream)
-            streamWasInitialized = false
-        }
-        stream = compression_stream(
-            dst_ptr: UnsafeMutablePointer<UInt8>(bitPattern: 1)!,
-            dst_size: 0,
-            src_ptr: UnsafePointer<UInt8>(bitPattern: 1)!,
-            src_size: 0,
-            state: nil
-        )
-        input.reset(to: offset)
-        try initializeStream()
-    }
+    private static var initializationError: KaitoError { .malformed("Compression could not initialize XZ decoding") }
 
     private func currentCompressedOffset() throws -> UInt64 {
         try input.consumedSourceOffset
@@ -274,12 +244,9 @@ final class XZDecompressor: Decompressor {
         }
         guard cursor < input.endOffset else { return nil }
         let remaining = try Checked.sub(input.endOffset, cursor)
-        guard remaining >= UInt64(Self.signature.count),
-              try readByteRange(
-                source: input.source,
-                offset: cursor,
-                count: Self.signature.count
-              ) == Self.signature else {
+        let signature = XZStreamLayout.signature
+        guard remaining >= UInt64(signature.count),
+              try readByteRange(source: input.source, offset: cursor, count: signature.count) == signature else {
             throw KaitoError.malformed("XZ stream has trailing bytes")
         }
         return cursor

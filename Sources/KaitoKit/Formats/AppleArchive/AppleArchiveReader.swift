@@ -635,27 +635,51 @@ final class AppleArchiveReader: FormatReader {
 /// 下位 byte から（必要な byte 数だけ）足して補数をとる。Apple Archive の `CKS` field（AADefs.h の
 /// AA_HASH_FUNCTION_CRC32）はこの値を little-endian で持つ。
 struct POSIXCksum {
-    private static let table: [UInt32] = (0..<256).map { index in
-        var crc = UInt32(index) << 24
-        for _ in 0..<8 {
-            crc = crc & 0x8000_0000 != 0 ? (crc << 1) ^ 0x04C1_1DB7 : crc << 1
+    /// 256 件ずつ 8 段。n 段目は、その byte の後に 0 が n byte 続いたときの値（CRC16XModem と同じ並び）。
+    private static let tables: [UInt32] = {
+        var tables = [UInt32](repeating: 0, count: 8 * 256)
+        for byte in 0..<256 {
+            var crc = UInt32(byte) << 24
+            for _ in 0..<8 { crc = crc & 0x8000_0000 != 0 ? (crc << 1) ^ 0x04C1_1DB7 : crc << 1 }
+            tables[byte] = crc
         }
-        return crc
-    }
+        for index in 256..<tables.count {
+            let previous = tables[index - 256]
+            tables[index] = (previous << 8) ^ tables[Int(previous >> 24)]
+        }
+        return tables
+    }()
 
     private var crc: UInt32 = 0
     private var length: UInt64 = 0
 
     mutating func update(_ bytes: UnsafeRawBufferPointer) {
-        let table = Self.table
-        for byte in bytes {
-            crc = (crc << 8) ^ table[Int((crc >> 24) ^ UInt32(byte))]
+        crc = Self.tables.withUnsafeBufferPointer { table in
+            var crc = crc
+            var position = 0
+            while position <= bytes.count - 8 {
+                let first = Int(bytes[position]) ^ Int(crc >> 24)
+                let second = Int(bytes[position + 1]) ^ Int((crc >> 16) & 255)
+                let third = Int(bytes[position + 2]) ^ Int((crc >> 8) & 255)
+                let fourth = Int(bytes[position + 3]) ^ Int(crc & 255)
+                let upper = table[1792 + first] ^ table[1536 + second]
+                let middle = table[1280 + third] ^ table[1024 + fourth]
+                let lower = table[768 + Int(bytes[position + 4])] ^ table[512 + Int(bytes[position + 5])]
+                let tail = table[256 + Int(bytes[position + 6])] ^ table[Int(bytes[position + 7])]
+                crc = upper ^ middle ^ lower ^ tail
+                position += 8
+            }
+            while position < bytes.count {
+                crc = (crc << 8) ^ table[Int((crc >> 24) ^ UInt32(bytes[position]))]
+                position += 1
+            }
+            return crc
         }
         length &+= UInt64(bytes.count)
     }
 
     var value: UInt32 {
-        let table = Self.table
+        let table = Self.tables
         var result = crc
         var remaining = length
         while remaining != 0 {

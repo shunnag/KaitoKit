@@ -4,6 +4,9 @@ import Synchronization
 import XCTest
 
 /// DMG / HFS+ の reopen() が、同じ option で開き直した reader と同じ一覧・本文・誤りを返すことを確かめる。
+///
+/// KAITOKIT_DMG_SCALE_PROBE に HFS+ の disk image の path を入れると、その open と reopen の時間を KAITOKIT-PROBE 行で
+/// 出す（無ければ skip）。
 final class DMGReopenSharingTests: XCTestCase {
     private enum Outcome: Equatable {
         case bytes(Data)
@@ -177,5 +180,41 @@ final class DMGReopenSharingTests: XCTestCase {
         let reader: ArchiveReader
         init(reader: sending ArchiveReader) { self.reader = reader }
         func outcomes() throws -> [Outcome] { try DMGReopenSharingTests.outcomes(reader) }
+    }
+
+    // MARK: - 計測
+
+    func testScaleProbe() throws {
+        guard let path = ProcessInfo.processInfo.environment["KAITOKIT_DMG_SCALE_PROBE"], !path.isEmpty else {
+            throw XCTSkip("set KAITOKIT_DMG_SCALE_PROBE to the path of an HFS+ disk image to measure open and reopen")
+        }
+        func milliseconds(_ duration: Duration) -> Double {
+            Double(duration.components.seconds) * 1e3 + Double(duration.components.attoseconds) / 1e15
+        }
+        // catalog は 10 万 file で既定の maxMetadataSize（16 MiB）を超える。
+        let options = ReaderOptions(limits: ReadLimits(maxMetadataSize: 1 << 30))
+        let source = CallCountingByteSource(try FileByteSource(url: URL(fileURLWithPath: path)))
+        let reader = try ArchiveReader.open(source: source, options: options)
+        print("KAITOKIT-PROBE\tdmg\topen\treads\t\(source.readCount)\tbytes\t\(source.readBytes)\tentries\t\(reader.entries.count)")
+        source.reset()
+        let reopened = try reader.reopen()
+        XCTAssertEqual(reopened.entries, reader.entries)
+        print("KAITOKIT-PROBE\tdmg\treopen\treads\t\(source.readCount)\tbytes\t\(source.readBytes)\tentries\t\(reopened.entries.count)")
+        var opens: [Double] = [], reopens: [Double] = []
+        // 最初の一回は暖機として捨てる。
+        for round in 0..<10 {
+            let start = ContinuousClock.now
+            let reader = try ArchiveReader.open(source: source, options: options)
+            let opened = ContinuousClock.now
+            let reopened = try reader.reopen()
+            let end = ContinuousClock.now
+            XCTAssertEqual(reopened.entries.count, reader.entries.count)
+            guard round > 0 else { continue }
+            opens.append(milliseconds(start.duration(to: opened)))
+            reopens.append(milliseconds(opened.duration(to: end)))
+        }
+        for (metric, samples) in [("open", opens.sorted()), ("reopen", reopens.sorted())] {
+            print("KAITOKIT-PROBE\tdmg\t\(metric)\tms\t" + String(format: "%.3f\tmin\t%.3f", samples[samples.count / 2], samples[0]))
+        }
     }
 }

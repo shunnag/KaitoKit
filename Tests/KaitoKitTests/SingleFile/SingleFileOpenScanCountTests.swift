@@ -259,6 +259,44 @@ final class SingleFileOpenScanCountTests: XCTestCase {
         }
     }
 
+    // MARK: - ZstdInput の補充
+
+    /// 指定した回だけ失敗し、他は 1,000 byte ずつ返す。
+    private final class InterruptedSource: ByteSource, @unchecked Sendable {
+        let bytes: Data
+        let failures: Set<Int>
+        private let lock = NSLock()
+        private var calls = 0
+        var length: UInt64 { UInt64(bytes.count) }
+        init(_ bytes: Data, failures: Set<Int>) { self.bytes = bytes; self.failures = failures }
+        func read(into buffer: UnsafeMutableRawBufferPointer, at offset: UInt64) throws -> Int {
+            let call = lock.withLock { calls += 1; return calls }
+            if failures.contains(call) { throw KaitoError.io(5) }
+            let start = Int(offset), count = min(1_000, buffer.count, bytes.count - start)
+            bytes.withUnsafeBytes { buffer.copyMemory(from: UnsafeRawBufferPointer(rebasing: $0[start..<(start + count)])) }
+            return count
+        }
+    }
+
+    /// 先読みの補充が途中で失敗しても位置は進まず、半端に読んだ byte も返さない。次の呼出しは同じ位置から読む。
+    func testZstdInputRefillFailureKeepsThePosition() throws {
+        let bytes = Data(Self.body.prefix(9_000))
+        // 4,096 byte の補充は 5 回の読出し。最初の補充の 3 回目、二度目の補充の先頭、最後の短い補充で失敗する。
+        let input = try ZstdInput(source: InterruptedSource(bytes, failures: [3, 9, 15]), offset: 0, size: UInt64(bytes.count))
+        var actual = Data(), failures = 0
+        while input.remaining > 0 {
+            let position = input.position
+            do { actual.append(try input.byte()) } catch {
+                XCTAssertEqual(error as? KaitoError, .io(5))
+                XCTAssertEqual(input.position, position)
+                failures += 1
+            }
+        }
+        XCTAssertEqual(failures, 3)
+        XCTAssertEqual(actual, bytes)
+        XCTAssertEqual(failure { _ = try input.byte() }, .truncated)
+    }
+
     // MARK: - 読出し回数
 
     /// 一つの stream が source を読む回数。作るときと、最後まで読むときに分ける。

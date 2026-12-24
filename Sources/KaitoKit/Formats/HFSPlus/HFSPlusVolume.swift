@@ -207,18 +207,22 @@ final class HFSPlusVolume {
         guard try Checked.add(offset, UInt64(count)) <= max(fork.logicalSize, UInt64(fork.totalBlocks) * blockSize) else {
             throw KaitoError.truncated
         }
-        var result = [UInt8](repeating: 0, count: count)
-        var filled = 0
-        var cursor = offset
-        while filled < count {
-            guard let (physical, available) = locate(extents: extents, offset: cursor) else { throw KaitoError.truncated }
-            let take = Int(min(UInt64(count - filled), available))
-            let bytes = try readByteRange(source: source, offset: Checked.add(baseOffset, physical), count: take)
-            result.replaceSubrange(filled..<(filled + take), with: bytes)
-            filled += take
-            cursor += UInt64(take)
+        // extent ごとの範囲を結果の領域へ直接読む。範囲の検査と短い読み出しの扱いは readByteRange と同じ。
+        return try [UInt8](unsafeUninitializedCapacity: count) { storage, filled in
+            let buffer = UnsafeMutableRawBufferPointer(storage)
+            while filled < count {
+                guard let (physical, available) = locate(extents: extents, offset: offset + UInt64(filled)) else { throw KaitoError.truncated }
+                let end = filled + Int(min(UInt64(count - filled), available))
+                var position = try Checked.add(baseOffset, physical)
+                guard try Checked.add(position, UInt64(end - filled)) <= source.length else { throw KaitoError.truncated }
+                while filled < end {
+                    let actual = try source.read(into: UnsafeMutableRawBufferPointer(rebasing: buffer[filled..<end]), at: position)
+                    guard actual > 0, actual <= end - filled else { throw KaitoError.truncated }
+                    filled += actual
+                    position += UInt64(actual)
+                }
+            }
         }
-        return result
     }
 
     /// fork 内 offset → (volume 内 byte offset、その extent に残る byte 数)。

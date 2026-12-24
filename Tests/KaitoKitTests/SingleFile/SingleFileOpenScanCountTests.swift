@@ -326,11 +326,21 @@ final class SingleFileOpenScanCountTests: XCTestCase {
         for (bytes, count) in [(Self.pbzx(raw), 1), (Self.pbzx(raw, xz, raw), 4)] {
             let source = CallCountingByteSource(DataByteSource(bytes))
             let fresh = try reads(source) { try PbzxDecompressor.parallel(source: source, limits: ReadLimits(), workers: 8) }
-            // chunk 表に加えて、本文の先頭と XZ の枠も読む。
-            XCTAssertGreaterThanOrEqual(fresh.creating, 1 + 2 * count)
-            let actual = try readerReads(.pbzx, bytes)
-            XCTAssertEqual(actual.opening, 1 + count)
-            XCTAssertEqual(actual.streams, [fresh, fresh])
+            let actual = try readerReads(.pbzx, bytes), reused: StreamReads
+            if count == 1 {
+                // 並列にならない chunk 数なら本文は読まない。直列の decoder は自分で header を読む。
+                XCTAssertEqual(fresh.creating, 3)
+                XCTAssertEqual(actual.opening, 2)
+                reused = StreamReads(creating: 1, draining: fresh.draining)
+            } else {
+                // chunk 表に加えて、本文の先頭と XZ の枠も open 時に一度だけ読む。
+                XCTAssertGreaterThan(fresh.creating, 1 + 2 * count)
+                XCTAssertEqual(actual.opening, fresh.creating)
+                reused = StreamReads(creating: 0, draining: fresh.draining)
+            }
+            XCTAssertEqual(actual.streams, [reused, reused])
+            // 直列でだけ読む reader は本文を先に読まない。
+            XCTAssertEqual(try readerReads(.pbzx, bytes, threads: 1).opening, 1 + count)
         }
     }
 
@@ -344,7 +354,7 @@ final class SingleFileOpenScanCountTests: XCTestCase {
         let inputs: [(name: String, bytes: Data, rescan: Int)] = [
             ("body.zst", Self.zstdFrame(), 0), ("bundle.tar.zst", packedTar, 0),
             ("text.lz", member, 3), ("bundle.tar.lz", try TestFixtures.base64("lzip/bundle.tar.lz"), 3),
-            ("Payload", Self.pbzx(Self.rawChunk()), 3)
+            ("Payload", Self.pbzx(Self.rawChunk()), 0)
         ]
         for item in inputs {
             func count(threads: Int) throws -> Int {

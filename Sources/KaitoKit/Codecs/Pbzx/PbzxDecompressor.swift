@@ -25,6 +25,81 @@ struct PbzxHeader: Equatable {
         try Checked.size(chunkSize, limit: max(limits.maxDictionarySize, 16 * 1_024 * 1_024))
         self.chunkSize = chunkSize
     }
+
+    init(source: any ByteSource, limits: ReadLimits) throws {
+        let count = try Checked.toInt(min(UInt64(Self.size), source.length))
+        try self.init(prefix: readByteRange(source: source, offset: 0, count: count), limits: limits)
+    }
+
+    /// `offset` にある chunk header。本文が source に収まることも確かめる。
+    func chunkHeader(at offset: UInt64, in source: any ByteSource) throws -> (unpacked: UInt64, stored: UInt64) {
+        guard try Checked.add(offset, 16) <= source.length else { throw KaitoError.truncated }
+        let bytes = try readByteRange(source: source, offset: offset, count: 16)
+        let unpacked = BigEndian.uint64(bytes, at: 0)
+        let stored = BigEndian.uint64(bytes, at: 8)
+        guard unpacked <= chunkSize else {
+            throw KaitoError.malformed("pbzx chunk exceeds the declared chunk size")
+        }
+        guard try Checked.add(Checked.add(offset, 16), stored) <= source.length else {
+            throw KaitoError.truncated
+        }
+        return (unpacked, stored)
+    }
+}
+
+/// chunk 表を一度歩いた結果。合計サイズと並列の単位の両方をここから作る。
+struct PbzxChunkIndex: Sendable {
+    struct Chunk: Sendable {
+        /// chunk header の offset。
+        let offset: UInt64
+        let unpacked: UInt64
+        let stored: UInt64
+        var body: UInt64 { offset + 16 }
+    }
+
+    let chunks: [Chunk]
+    /// 各 chunk を並列に復号する葉の作業領域。求めていないか、XZ の枠が壊れていれば nil で、直列に任せる。
+    let scratchSizes: [UInt64]?
+    /// 展開後サイズの合計。
+    let contentSize: UInt64
+
+    /// 葉の作業領域には本文の XZ の枠の走査が要るので、並列に復号するときだけ `measuresScratch` を渡す。
+    init(source: any ByteSource, limits: ReadLimits, measuresScratch: Bool) throws {
+        let header = try PbzxHeader(source: source, limits: limits)
+        var chunks: [Chunk] = []
+        var total: UInt64 = 0
+        var cursor = UInt64(PbzxHeader.size)
+        while cursor < source.length {
+            let (unpacked, stored) = try header.chunkHeader(at: cursor, in: source)
+            total = try Checked.add(total, unpacked)
+            try Checked.size(total, limit: limits.maxEntrySize)
+            guard chunks.count < limits.maxMetadataRecordCount else {
+                throw KaitoError.limitExceeded("pbzx chunk count")
+            }
+            chunks.append(Chunk(offset: cursor, unpacked: unpacked, stored: stored))
+            cursor = try Checked.add(Checked.add(cursor, 16), stored)
+        }
+        self.chunks = chunks
+        contentSize = total
+        // 単位が二つ無ければ並列にならない。
+        scratchSizes = measuresScratch && chunks.count >= 2
+            ? try? chunks.map { try Self.scratchSize(of: $0, source: source, limits: limits) } : nil
+    }
+
+    private static func scratchSize(of chunk: Chunk, source: any ByteSource, limits: ReadLimits) throws -> UInt64 {
+        var scratch: UInt64 = 1_048_576
+        let probe = try readByteRange(source: source, offset: chunk.body, count: Int(min(6, chunk.stored)))
+        if probe == [0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00] {
+            let view = try BoundedByteSource(source: source, baseOffset: chunk.body, length: chunk.stored)
+            let layout = try XZResourceValidator.validate(source: view, dictionaryLimit: limits.maxDictionarySize)
+            let dictionary = layout.streams.flatMap(\.blocks).map(\.dictionarySize).max() ?? 0
+            // native XZ decoder の辞書と入力、filter scratch、layout の上限を予約する。
+            scratch = try Checked.add(Checked.add(dictionary, chunk.stored), scratch)
+            // RISC-V の filter buffer（256 KiB + 16 byte）は固定分に収まらない。
+            if layout.hasRISCVFilter { scratch = try Checked.add(scratch, 256 * 1_024 + 16) }
+        }
+        return scratch
+    }
 }
 
 /// pbzx の chunk 列を一つの出力として復号する。chunk ごとに宣言サイズを検証する。
@@ -43,85 +118,39 @@ final class PbzxDecompressor: Decompressor {
     init(source: any ByteSource, limits: ReadLimits) throws {
         self.source = source
         self.limits = limits
-        let count = try Checked.toInt(min(UInt64(PbzxHeader.size), source.length))
-        header = try PbzxHeader(prefix: readByteRange(source: source, offset: 0, count: count), limits: limits)
+        header = try PbzxHeader(source: source, limits: limits)
     }
 
     /// chunk 表を歩いて展開後サイズの合計を求める（open 時の宣言サイズ）。
     static func contentSize(source: any ByteSource, limits: ReadLimits) throws -> UInt64 {
-        let decoder = try PbzxDecompressor(source: source, limits: limits)
-        var total: UInt64 = 0
-        var cursor = UInt64(PbzxHeader.size)
-        var chunks: UInt64 = 0
-        while cursor < source.length {
-            let (unpacked, stored) = try decoder.chunkHeader(at: cursor)
-            total = try Checked.add(total, unpacked)
-            try Checked.size(total, limit: limits.maxEntrySize)
-            cursor = try Checked.add(Checked.add(cursor, 16), stored)
-            chunks += 1
-            guard chunks <= UInt64(limits.maxMetadataRecordCount) else {
-                throw KaitoError.limitExceeded("pbzx chunk count")
-            }
-        }
-        return total
+        try PbzxChunkIndex(source: source, limits: limits, measuresScratch: false).contentSize
     }
 
-    static func parallel(source: any ByteSource, limits: ReadLimits, workers: Int) throws -> any Decompressor {
-        if workers > 1, let units = try? parallelUnits(source: source, limits: limits),
+    /// `index` は同じ source と上限で、葉の作業領域も求めたもの。無ければここで走査する。
+    static func parallel(source: any ByteSource, limits: ReadLimits, workers: Int,
+                         index: PbzxChunkIndex? = nil) throws -> any Decompressor {
+        if workers > 1, let units = try? parallelUnits(source: source, limits: limits, index: index),
            let decoder = ParallelIndependentDecompressor(units: units, limits: limits, workers: workers) {
             return decoder
         }
         return try PbzxDecompressor(source: source, limits: limits)
     }
 
-    static func parallelUnits(source: any ByteSource, limits: ReadLimits) throws -> [ParallelIndependentDecompressor.Unit] {
-        let decoder = try PbzxDecompressor(source: source, limits: limits)
-        var cursor = UInt64(PbzxHeader.size), total: UInt64 = 0
-        var units: [ParallelIndependentDecompressor.Unit] = []
-        while cursor < source.length {
-            guard units.count < limits.maxMetadataRecordCount else { throw KaitoError.limitExceeded("pbzx chunk count") }
-            let offset = cursor
-            let (unpacked, stored) = try decoder.chunkHeader(at: offset)
-            total = try Checked.add(total, unpacked)
-            try Checked.size(total, limit: limits.maxEntrySize)
-            let body = try Checked.add(offset, 16)
-            cursor = try Checked.add(body, stored)
-            let probe = try readByteRange(source: source, offset: body, count: Int(min(6, stored)))
-            var scratch: UInt64 = 1_048_576
-            if probe == [0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00] {
-                let view = try BoundedByteSource(source: source, baseOffset: body, length: stored)
-                let layout = try XZResourceValidator.validate(source: view, dictionaryLimit: limits.maxDictionarySize)
-                let dictionary = layout.streams.flatMap(\.blocks).map(\.dictionarySize).max() ?? 0
-                // native XZ decoder の辞書と入力、filter scratch、layout の上限を予約する。
-                scratch = try Checked.add(Checked.add(dictionary, stored), scratch)
-                // RISC-V の filter buffer（256 KiB + 16 byte）は固定分に収まらない。
-                if layout.hasRISCVFilter { scratch = try Checked.add(scratch, 256 * 1_024 + 16) }
-            }
-            let chunkLength = cursor - offset
-            units.append(try .init(outputSize: unpacked, scratchBytes: scratch) {
+    /// 並列に復号できなければ空。
+    static func parallelUnits(source: any ByteSource, limits: ReadLimits,
+                              index: PbzxChunkIndex? = nil) throws -> [ParallelIndependentDecompressor.Unit] {
+        let index = try index ?? PbzxChunkIndex(source: source, limits: limits, measuresScratch: true)
+        guard let scratchSizes = index.scratchSizes else { return [] }
+        return try zip(index.chunks, scratchSizes).map { chunk, scratch in
+            try .init(outputSize: chunk.unpacked, scratchBytes: scratch) {
                 // header を共有し、元の chunk 検証とエラーをそのまま使う。
                 let single = try ConcatenatedByteSource(segments: [
                     SourceSegment(source: source, offset: 0, length: UInt64(PbzxHeader.size)),
-                    SourceSegment(source: source, offset: offset, length: chunkLength)
+                    SourceSegment(source: source, offset: chunk.offset, length: 16 + chunk.stored)
                 ], maximumLength: source.length, label: "pbzx chunk")
                 return try PbzxDecompressor(source: single, limits: limits)
-            })
+            }
         }
-        return units
-    }
-
-    private func chunkHeader(at offset: UInt64) throws -> (unpacked: UInt64, stored: UInt64) {
-        guard try Checked.add(offset, 16) <= source.length else { throw KaitoError.truncated }
-        let bytes = try readByteRange(source: source, offset: offset, count: 16)
-        let unpacked = BigEndian.uint64(bytes, at: 0)
-        let stored = BigEndian.uint64(bytes, at: 8)
-        guard unpacked <= header.chunkSize else {
-            throw KaitoError.malformed("pbzx chunk exceeds the declared chunk size")
-        }
-        guard try Checked.add(Checked.add(offset, 16), stored) <= source.length else {
-            throw KaitoError.truncated
-        }
-        return (unpacked, stored)
     }
 
     func read(into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
@@ -152,7 +181,7 @@ final class PbzxDecompressor: Decompressor {
                 guard chunkCount <= UInt64(limits.maxMetadataRecordCount) else {
                     throw KaitoError.limitExceeded("pbzx chunk count")
                 }
-                let (unpacked, stored) = try chunkHeader(at: cursor)
+                let (unpacked, stored) = try header.chunkHeader(at: cursor, in: source)
                 let body = try Checked.add(cursor, 16)
                 cursor = try Checked.add(body, stored)
                 currentExpected = unpacked

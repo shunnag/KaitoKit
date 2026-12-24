@@ -18,6 +18,7 @@ final class SingleFileReader: FormatReader {
     /// open 時に枠を歩いた結果。stream ごとに歩き直さず、並列の単位をここから作る。
     private struct ScanIndex: Sendable {
         var zstd: ZstdFrameIndex?
+        var pbzx: PbzxChunkIndex?
     }
 
     // fallbackFileName は通常 URL の末尾要素。gzip の FNAME を優先する。
@@ -90,7 +91,10 @@ final class SingleFileReader: FormatReader {
 
         case .pbzx:
             // chunk 表を歩いて展開後サイズを確定する（chunk 数と合計は上限で制限）。
-            uncompressedSize = try PbzxDecompressor.contentSize(source: source, limits: options.limits)
+            // ArchiveReader は pbzx を open の中で展開するので、並列に使う葉の作業領域もここで求める。
+            let index = try PbzxChunkIndex(source: source, limits: options.limits, measuresScratch: decodeThreads > 1)
+            uncompressedSize = index.contentSize
+            scanIndex.pbzx = index
 
         case .lzfse:
             try LZFSEDecompressor.validateHeader(source: source)
@@ -192,7 +196,7 @@ final class SingleFileReader: FormatReader {
         } else if format == .lzip {
             return try LzipDecompressor.parallel(source: source, limits: limits, workers: decodeThreads)
         } else if format == .pbzx {
-            return try PbzxDecompressor.parallel(source: source, limits: limits, workers: decodeThreads)
+            return try PbzxDecompressor.parallel(source: source, limits: limits, workers: decodeThreads, index: index.pbzx)
         } else {
             return try Self.makeDecompressor(format: format, source: source, limits: limits, recorder: recorder)
         }

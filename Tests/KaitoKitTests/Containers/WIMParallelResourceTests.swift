@@ -296,6 +296,16 @@ final class WIMParallelResourceTests: XCTestCase {
         }
     }
 
+    /// 一つの葉は 256 KiB 分の chunk を展開する。
+    func testLeavesTakeSeveralChunks() throws {
+        for resource in try Self.resources() {
+            let reader = try ArchiveReader.open(data: resource.archive(), options: ReaderOptions(
+                limits: ReadLimits(parallelDecodeMemory: 64 << 20), decodeThreads: 4))
+            let count = try leaves { XCTAssertTrue(try reader.read(reader.entries[0]) == resource.plain, resource.name) }
+            XCTAssertEqual(count, (resource.plain.count + (256 << 10) - 1) / (256 << 10), resource.name)
+        }
+    }
+
     /// 待機中・展開中・未返却の chunk が持つ byte 数は予算を越えず、読み終えれば共有の予算へ返る。
     func testLeavesStayWithinTheMemoryBudget() throws {
         for resource in try Self.resources() {

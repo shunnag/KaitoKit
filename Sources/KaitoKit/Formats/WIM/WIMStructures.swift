@@ -129,6 +129,8 @@ struct WIMHeader {
 final class WIMResourceDecompressor: Decompressor {
     /// これより chunk の少ない resource は、葉に分けず直列で展開する。
     private static let minimumParallelChunks = 16
+    /// 一つの葉が展開する byte 数の目安。
+    private static let parallelUnitSize = 256 << 10
     /// 単位の列の要素一つと、それが持つ closure の context の byte 数。
     private static let unitOverhead = MemoryLayout<ParallelIndependentDecompressor.Unit>.stride + 64
 
@@ -142,6 +144,8 @@ final class WIMResourceDecompressor: Decompressor {
     private let chunkCount: Int
     private let tableEntrySize: Int
     private var decoder: (any Decompressor)?
+    /// 次に返す byte の、chunk の中の位置。
+    private var chunkPosition = 0
 
     init(source: any ByteSource, resource: WIMResourceHeader, chunkSize: UInt32, compression: WIMCompression, limits: ReadLimits,
          workers: Int = 1, diagnostics: LeafDecodeDiagnostics? = nil) throws {
@@ -198,23 +202,30 @@ final class WIMResourceDecompressor: Decompressor {
             let table = try loadTable()
             decoder = parallelDecoder(table) ?? WIMChunkDecompressor(table: table, chunks: 0..<table.count)
         }
-        return try decoder!.read(into: buffer)
+        // 複数の chunk を持つ単位からも、直列と同じく chunk の境界を越えずに返す。
+        let count = try decoder!.read(into: UnsafeMutableRawBufferPointer(rebasing: buffer.prefix(chunkSize - chunkPosition)))
+        chunkPosition = (chunkPosition + count) % chunkSize
+        return count
     }
 
-    /// chunk を一つずつの単位にして並列に展開する。並列にできなければ nil。
+    /// 続いた chunk を一つの単位にして並列に展開する。並列にできなければ nil。
     private func parallelDecoder(_ table: WIMChunkTable) -> (any Decompressor)? {
         guard workers > 1, compression != .none, table.count >= Self.minimumParallelChunks else { return nil }
         let reservation = limits.reserveParallelDecodeMemory()
         // 単位の列そのものも予算に数える。
-        let overhead = table.count.multipliedReportingOverflow(by: Self.unitOverhead)
+        let chunksPerUnit = max(1, Self.parallelUnitSize / chunkSize)
+        let starts = stride(from: 0, to: table.count, by: chunksPerUnit)
+        let overhead = (table.count / chunksPerUnit + 1).multipliedReportingOverflow(by: Self.unitOverhead)
         guard !overhead.overflow, overhead.partialValue < reservation.amount else { return nil }
         // 大きすぎる chunk があれば直列に任せ、手前までの byte と誤りの順を保つ。
-        guard let units = try? (0..<table.count).map({ index in
-            let size = UInt64(table.outputSize(of: index))
-            // 復号器は入力のほかに、自分の出力の配列と、LZX では 32 KiB の窓を持つ。
-            let scratch = try UInt64(table.packedRange(of: index).count) + size + (compression == .lzx ? 32 << 10 : 0)
-            return try ParallelIndependentDecompressor.Unit(outputSize: size, scratchBytes: scratch) {
-                WIMChunkDecompressor(table: table, chunks: index..<(index + 1))
+        guard let units = try? starts.map({ start in
+            let chunks = start..<min(table.count, start + chunksPerUnit)
+            // 復号器は一つの chunk の入力のほかに、自分の出力の配列と、LZX では 32 KiB の窓を持つ。
+            let packed = try chunks.reduce(0) { try max($0, table.packedRange(of: $1).count) }
+            let scratch = UInt64(packed) + UInt64(chunkSize) + (compression == .lzx ? 32 << 10 : 0)
+            return try ParallelIndependentDecompressor.Unit(
+                outputSize: chunks.reduce(0) { $0 + UInt64(table.outputSize(of: $1)) }, scratchBytes: scratch) {
+                WIMChunkDecompressor(table: table, chunks: chunks)
             }
         }) else { return nil }
         return ParallelIndependentDecompressor(units: units, limits: limits, workers: workers, diagnostics: diagnostics,

@@ -16,12 +16,43 @@ enum ZipEndRecords {
         let totalEntries: UInt16
         let centralDirectorySize: UInt32
         let centralDirectoryOffset: UInt32
+
+        /// どれかの欄が、値を ZIP64 end record に置いたことを示す番兵（全 bit が 1）か。
+        var hasZIP64Sentinel: Bool {
+            diskNumber == UInt16.max || centralDirectoryDisk == UInt16.max
+                || entriesOnDisk == UInt16.max || totalEntries == UInt16.max
+                || centralDirectorySize == UInt32.max || centralDirectoryOffset == UInt32.max
+        }
     }
 
     struct Locator {
         let recordDisk: UInt32
         let relativeRecordOffset: UInt64
         let diskCount: UInt32
+    }
+
+    /// ZIP64 end record の固定部（`ZipRecordSize.zip64EndFixed` byte）の欄。値の検査と誤りは呼出側が決める。
+    struct ZIP64EndFields {
+        /// size 欄。先頭の署名と size 欄自身を数えない。
+        let payloadSize: UInt64
+        let diskNumber: UInt32
+        let centralDirectoryDisk: UInt32
+        let entriesOnDisk: UInt64
+        let totalEntries: UInt64
+        let centralDirectorySize: UInt64
+        let centralDirectoryOffset: UInt64
+
+        /// 署名が違えば nil。
+        init?(fixed: [UInt8]) {
+            guard LittleEndian.uint32(fixed, at: 0) == ZipSignature.zip64End else { return nil }
+            payloadSize = LittleEndian.uint64(fixed, at: 4)
+            diskNumber = LittleEndian.uint32(fixed, at: 16)
+            centralDirectoryDisk = LittleEndian.uint32(fixed, at: 20)
+            entriesOnDisk = LittleEndian.uint64(fixed, at: 24)
+            totalEntries = LittleEndian.uint64(fixed, at: 32)
+            centralDirectorySize = LittleEndian.uint64(fixed, at: 40)
+            centralDirectoryOffset = LittleEndian.uint64(fixed, at: 48)
+        }
     }
 
     static func locator(source: any ByteSource, end: EndRecord) throws -> Locator? {
@@ -116,15 +147,12 @@ enum ZipEndRecords {
 
     private static func declaredLastDisk(source: any ByteSource, end: EndRecord,
                                          budget: inout ZipEndRecordParseBudget) throws -> UInt64 {
-        let hasSentinel = end.diskNumber == UInt16.max || end.centralDirectoryDisk == UInt16.max
-            || end.entriesOnDisk == UInt16.max || end.totalEntries == UInt16.max
-            || end.centralDirectorySize == UInt32.max || end.centralDirectoryOffset == UInt32.max
         // 通常の CD が EOCD まで届くなら、そのコメント内の locator 署名を採用しない。
-        let isZIP32Directory = try !hasSentinel && (Checked.add(
+        let isZIP32Directory = try !end.hasZIP64Sentinel && (Checked.add(
             UInt64(end.centralDirectoryOffset), UInt64(end.centralDirectorySize))) == end.offset
         if !isZIP32Directory, let locator = try locator(source: source, end: end) {
             // SFX 単巻では相対位置だけでは判断できないため、既存の索引候補検査を共有する。
-            if !hasSentinel, end.diskNumber == 0,
+            if !end.hasZIP64Sentinel, end.diskNumber == 0,
                try ZipEndRecordRecovery.hasCoherentZIP32End(source: source, end: end, budget: &budget) {
                 return 0
             }

@@ -51,6 +51,9 @@ final class XarTOC {
         let offset: UInt64
         let size: UInt64
     }
+    private static let fileTags: Set<String> = ["name", "type", "link", "data", "mode", "mtime", "uid", "gid", "user", "group"]
+    private static let dataTags: Set<String> = ["offset", "length", "size", "encoding", "extracted-checksum"]
+
     private(set) var files: [XarFileNode] = []
     private(set) var checksum: Checksum?
     private(set) var metadataSize: UInt64 = 0
@@ -138,8 +141,7 @@ final class XarTOC {
                 try self.readFile(parent: index, attributes: attrs)
                 return
             }
-            let known = ["name", "type", "link", "data", "mode", "mtime", "uid", "gid", "user", "group"]
-            guard known.contains(tag) else { try self.parser.skip(); return }
+            guard Self.fileTags.contains(tag) else { try self.parser.skip(); return }
             guard seen.insert(tag).inserted else { throw KaitoError.malformed("xar duplicate file field") }
             if tag == "data" { node.data = try self.readData(); return }
             let text = try self.parser.text()
@@ -167,7 +169,7 @@ final class XarTOC {
         var data = XarData()
         var seen = Set<String>()
         try children { tag, attrs in
-            guard ["offset", "length", "size", "encoding", "extracted-checksum"].contains(tag) else {
+            guard Self.dataTags.contains(tag) else {
                 try self.parser.skip(); return
             }
             guard seen.insert(tag).inserted else { throw KaitoError.malformed("xar duplicate data field") }

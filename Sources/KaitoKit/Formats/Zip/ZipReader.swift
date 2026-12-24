@@ -76,7 +76,10 @@ final class ZipReader: FormatReader {
     // 通常の読取は payload 終端まで検証する。descriptor を含む検証の進捗は分離する。
     private var validatedRawRangePosition = -1
     private var password: String?
+    /// HMAC の検証を通った鍵。7z の `SevenZipAESKeyCache` と同じく最大 64 鍵を FIFO で保ち、追い出した鍵は導出し直す。
+    private static let aesDerivedKeyCacheCapacity = 64
     private var aesDerivedKeyCache: [WinZipAESKeyCacheKey: WinZipAESDerivedKeys] = [:]
+    private var aesDerivedKeyInsertionOrder: [WinZipAESKeyCacheKey] = []
     private var aesKeyLookAhead: ZipAESKeyLookAhead?
     private var lastStreamIndex = -1
     var aesKeyLookAheadForTesting: ZipAESKeyLookAhead? { aesKeyLookAhead }
@@ -172,8 +175,20 @@ final class ZipReader: FormatReader {
             aesKeyLookAhead?.reset()
             aesKeyLookAhead = nil
             lastStreamIndex = -1
+            // 以前の password から導出した鍵は残さない。
+            aesDerivedKeyCache.removeAll(keepingCapacity: false)
+            aesDerivedKeyInsertionOrder.removeAll(keepingCapacity: false)
         }
         self.password = password
+    }
+
+    private func cacheAuthenticatedKeys(_ keys: WinZipAESDerivedKeys, for key: WinZipAESKeyCacheKey) {
+        // 同じ鍵を使う二つの stream がどちらも読み終えると、同じ key が二度届く。
+        guard aesDerivedKeyCache.updateValue(keys, forKey: key) == nil else { return }
+        if aesDerivedKeyInsertionOrder.count == Self.aesDerivedKeyCacheCapacity {
+            aesDerivedKeyCache.removeValue(forKey: aesDerivedKeyInsertionOrder.removeFirst())
+        }
+        aesDerivedKeyInsertionOrder.append(key)
     }
 
     func stream(for entry: ArchiveEntry, limits: ReadLimits) throws -> EntryStream {
@@ -707,7 +722,7 @@ final class ZipReader: FormatReader {
                 try decryptedSource.finishAndVerify()
                 if shouldCacheDerivedKeys {
                     // HMAC 検証成功後の鍵だけを保持する。
-                    self?.aesDerivedKeyCache[cacheKey] = derivedKeys
+                    self?.cacheAuthenticatedKeys(derivedKeys, for: cacheKey)
                 }
             }
             if stagesXZ, record.method == ZipMethod.xz {

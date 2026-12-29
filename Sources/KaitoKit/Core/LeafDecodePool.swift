@@ -115,8 +115,12 @@ final class LeafDecodePool: @unchecked Sendable {
     }
 
     /// pending / Dispatch 未開始のどちらでも、実行枠を使わず caller が自分の葉を実行する。
-    func runInline(_ ticket: Ticket) -> Bool {
-        let body = lock.withLock {
+    func runInline(_ ticket: Ticket) -> Bool { runInline(ticket, onlyWithoutSlot: false) }
+
+    /// `onlyWithoutSlot` なら、枠を得て worker が始めるのを待つだけの葉には触れない。
+    private func runInline(_ ticket: Ticket, onlyWithoutSlot: Bool) -> Bool {
+        let body: (@Sendable () -> Void)? = lock.withLock {
+            guard !(onlyWithoutSlot && ticket.hasSlot) else { return nil }
             let body = claim(ticket, as: .claimedInline)
             if body != nil { pending.removeAll { $0 === ticket } }
             return body
@@ -127,8 +131,9 @@ final class LeafDecodePool: @unchecked Sendable {
         return true
     }
 
-    /// 結果を待つ consumer の loop の一巡。まず Dispatch に譲って一度待ち、それでも未開始の葉は caller の
-    /// thread で実行する。待つ caller が thread を使い切って worker が動けなくても、処理は進む。
+    /// 結果を待つ consumer の loop の一巡。枠の空きを待つ葉は、すぐに caller の thread で実行する。Dispatch に渡した葉は
+    /// 一度待って譲り、それでも未開始なら caller の thread で実行する。待つ caller が thread を使い切って worker が
+    /// 動けなくても、処理は進む。
     /// 取消の確認、結果の受取り、放棄の扱いは呼出元の loop が持つ。
     /// - Parameters:
     ///   - ticket: 待っている結果を作る葉。実行先が決まっていれば待つだけになる。
@@ -137,7 +142,7 @@ final class LeafDecodePool: @unchecked Sendable {
     ///   - isReady: `condition` の lock 内で呼ぶ。true なら待たずに戻る。
     func waitOrRunInline(_ ticket: Ticket?, hasWaited: inout Bool, on condition: NSCondition,
                          pollInterval: TimeInterval = LeafDecodePool.resultPollInterval, isReady: () -> Bool) {
-        if hasWaited, let ticket, runInline(ticket) { return }
+        if let ticket, runInline(ticket, onlyWithoutSlot: !hasWaited) { return }
         condition.lock()
         defer { condition.unlock() }
         guard !isReady() else { return }

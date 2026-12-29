@@ -125,6 +125,21 @@ final class OrderedLeafResultsTests: XCTestCase {
         XCTAssertEqual(threads.withLock { $0.count }, 1, "a claimed leaf runs once")
     }
 
+    /// 実行枠の空きを待つ葉は、枠が空くのを待たず、最初の一巡で caller が実行する。
+    func testWaitStepRunsALeafWithoutASlotAtOnce() {
+        let pool = LeafDecodePool(capacity: 1, executor: { _ in })
+        let condition = NSCondition(), threads = Mutex<[ObjectIdentifier]>([])
+        pool.submit(group: LeafDecodePool.Group()) { XCTFail("the leaf that holds the slot never starts") }
+        let ticket = pool.submit(group: LeafDecodePool.Group()) {
+            condition.withLock { threads.withLock { $0.append(ObjectIdentifier(Thread.current)) } }
+        }
+        var hasWaited = false
+        pool.waitOrRunInline(ticket, hasWaited: &hasWaited, on: condition, pollInterval: 1) { false }
+        XCTAssertFalse(hasWaited, "no worker is about to start this leaf")
+        XCTAssertEqual(threads.withLock { $0 }, [ObjectIdentifier(Thread.current)])
+        XCTAssertEqual(pool.runningJobs, 1)
+    }
+
     func testWaitStepReturnsWhenTheResultIsReadyOrPublished() {
         let pool = LeafDecodePool(capacity: 1, executor: { _ in })
         let condition = NSCondition(), start = Date()

@@ -15,7 +15,8 @@ import Foundation
 /// stream. A member whose decode failed is simply absent: the reader then
 /// decodes it serially, which reproduces the exact error and partial output of
 /// the serial path. A waiting consumer runs its own unstarted batch inline
-/// after one poll, so a saturated pool never blocks the caller.
+/// (at once when the batch has no slot, else after one wait), so a saturated
+/// pool never blocks the caller.
 final class IndependentEntryPrefetcher: @unchecked Sendable {
     struct Candidate: Sendable {
         let index: Int

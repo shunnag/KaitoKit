@@ -1,4 +1,5 @@
 import AppleArchive
+import CryptoKit
 import Foundation
 @testable import KaitoKit
 import System
@@ -389,7 +390,200 @@ final class AppleArchiveHardeningTests: XCTestCase {
         }
     }
 
+    // MARK: - Damaged headers
+
+    /// framework が書く field の符号化は全種類とも読め、一覧の値も変わらない。大きさが 4 GiB 以上の blob（C）は
+    /// 本文を置けないので、2 byte の大きさ（A）を手で 8 byte に広げる。
+    func testEveryFieldEncodingIsRead() throws {
+        let large = Data(repeating: 0x5A, count: 70_000)
+        func fields(data: ArchiveHeader.Field) -> [ArchiveHeader.Field] {
+            [
+                .uint(key: Self.key("TYP"), value: 0x46),
+                .string(key: Self.key("PAT"), value: "a.txt"),
+                .flag(key: Self.key("ZZA")),
+                .uint(key: Self.key("ZZB"), value: 0x1234),
+                .uint(key: Self.key("ZZC"), value: 0x1234_5678),
+                .uint(key: Self.key("ZZD"), value: 0x1234_5678_9ABC),
+                .timespec(key: Self.key("CTM"), value: timespec(tv_sec: 1_700_000_000, tv_nsec: 0)),
+                .timespec(key: Self.key("BTM"), value: timespec(tv_sec: 1_700_000_000, tv_nsec: 5)),
+                .hash(key: Self.key("ZZE"), hashFunction: .crc32, value: ContiguousArray(repeating: 1, count: 4)),
+                .hash(key: Self.key("SH1"), hashFunction: .sha1, value: ContiguousArray(repeating: 2, count: 20)),
+                .hash(key: Self.key("ZZF"), hashFunction: .sha256, value: ContiguousArray(repeating: 3, count: 32)),
+                .hash(key: Self.key("SH3"), hashFunction: .sha384, value: ContiguousArray(repeating: 4, count: 48)),
+                .hash(key: Self.key("SH5"), hashFunction: .sha512, value: ContiguousArray(repeating: 5, count: 64)),
+                .string(key: Self.key("ZZG"), value: ""),
+                data,
+                .uint(key: Self.key("UID"), value: 501),
+            ]
+        }
+        func check(_ archive: Data, _ expected: Data, _ label: String) throws {
+            let reader = try AppleArchiveReader(source: DataByteSource(data: archive), options: ReaderOptions())
+            XCTAssertEqual(reader.entries.map(\.name), ["a.txt"], label)
+            let entry = try XCTUnwrap(reader.entries.first)
+            XCTAssertEqual(entry.formatSpecific, ["uid": "501"], label)
+            XCTAssertEqual(try reader.stream(for: entry, limits: ReadLimits()).readAll(), expected, label)
+        }
+        let small = rawEntry(fields(data: .blob(key: Self.key("DAT"), size: 4)), Data("one\n".utf8))
+        for encoding in ["ZZA*", "TYP1", "ZZB2", "ZZC4", "ZZD8", "CTMS", "BTMT", "ZZEF", "SH1G", "ZZFH", "SH3I", "SH5J", "ZZGP", "DATA"] {
+            XCTAssertNotNil(small.firstRange(of: Data(encoding.utf8)), encoding)
+        }
+        try check(small, Data("one\n".utf8), "A")
+        let medium = rawEntry(fields(data: .blob(key: Self.key("DAT"), size: UInt64(large.count))), large)
+        XCTAssertNotNil(medium.firstRange(of: Data("DATB".utf8)))
+        try check(medium, large, "B")
+        var wide = small
+        wide.replaceSubrange(try XCTUnwrap(wide.firstRange(of: Data("DATA\u{4}\u{0}".utf8))), with: Data("DATC\u{4}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}".utf8))
+        let headerLength = Int(wide[4]) + Int(wide[5]) << 8 + 6
+        wide[4] = UInt8(truncatingIfNeeded: headerLength)
+        wide[5] = UInt8(truncatingIfNeeded: headerLength >> 8)
+        try check(wide, Data("one\n".utf8), "C")
+    }
+
+    /// 書庫の外へ出る blob の誤りは、その後ろの壊れた key より先に出る。
+    func testErrorsBeforeADamagedFieldKeyComeFirst() throws {
+        var archive = rawEntry([
+            .uint(key: Self.key("TYP"), value: 0x46), .string(key: Self.key("PAT"), value: "a.txt"),
+            .blob(key: Self.key("DAT"), size: 1_000), .uint(key: Self.key("UID"), value: 501),
+        ], Data())
+        archive[try XCTUnwrap(archive.firstRange(of: Data("UID".utf8))).lowerBound] |= 0x80
+        XCTAssertThrowsError(try ArchiveReader.open(data: archive)) { XCTAssertEqual($0 as? KaitoError, .truncated) }
+    }
+
+    /// framework の parser は key の byte を調べないが、Swift の ArchiveHeader は制御文字か ASCII でない byte を含む
+    /// key の field を取り出すと trap し、process ごと落ちていた。
+    func testDamagedFieldKeysAreMalformed() throws {
+        let archive = rawArchiveWithEveryMetadataBlob()
+        for key in ["TYP", "PAT", "MOD", "MTM", "ZZZ", "SH2", "CKS", "XAT", "DAT", "ACL"] {
+            let range = try XCTUnwrap(archive.firstRange(of: Data(key.utf8)), key)
+            for position in range {
+                for value in [0x00, 0x1F, 0x80, archive[position] | 0x80, 0xFF] as [UInt8] {
+                    var damaged = archive
+                    damaged[position] = value
+                    XCTAssertThrowsError(
+                        try AppleArchiveReader(source: DataByteSource(data: damaged), options: ReaderOptions()),
+                        "\(key) \(position) \(value)"
+                    ) { error in
+                        XCTAssertEqual(
+                            error as? KaitoError, .malformed("Apple Archive entry header field key is invalid"),
+                            "\(key) \(position) \(value)"
+                        )
+                    }
+                }
+                // 英大文字でなくても framework が受け取る key は、知らない field として読み飛ばす。
+                for value in [0x20, 0x7F] as [UInt8] where key == "ZZZ" {
+                    var unusual = archive
+                    unusual[position] = value
+                    XCTAssertEqual(try ArchiveReader.open(data: unusual).entries.count, 3, "\(position) \(value)")
+                }
+            }
+        }
+
+        // 公開 API からも、圧縮 stream の中の header でも、後ろの blob が書庫の外へ出ていても同じ誤りになる。
+        let dir = try TarTestSupport.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var damaged = archive
+        damaged[try XCTUnwrap(archive.firstRange(of: Data("XAT".utf8))).lowerBound] |= 0x80
+        let compressed = dir.appendingPathComponent("damaged.aar")
+        try compressBytes(damaged, with: .lzfse, to: compressed)
+        var damagedTwice = damaged
+        damagedTwice[try XCTUnwrap(archive.firstRange(of: Data("DATA".utf8))).upperBound + 1] = 0xFF
+        for data in [damaged, try Data(contentsOf: compressed), damagedTwice] {
+            assertMalformed { try ArchiveReader.open(data: data) }
+        }
+    }
+
+    /// 小さい書庫のどの 1 byte を変えても、open と読取は値か KaitoError で終わる。
+    func testOneByteChangesNeverTrap() throws {
+        let plain = rawEntry([
+            .uint(key: Self.key("TYP"), value: 0x46), .string(key: Self.key("PAT"), value: "a.txt"),
+            .blob(key: Self.key("DAT"), size: 4),
+        ], Data("one\n".utf8))
+        for (name, archive) in [("plain", plain), ("metadata", rawArchiveWithEveryMetadataBlob())] {
+            var opened = 0
+            var rejected = 0
+            for position in archive.indices {
+                let original = archive[position]
+                let values: Set<UInt8> = [0x00, 0x1F, 0x20, 0x7F, 0x80, 0xFF, original ^ 0x01, original ^ 0x20, original ^ 0x80]
+                for value in values.sorted() where value != original {
+                    var damaged = archive
+                    damaged[position] = value
+                    do {
+                        let reader = try AppleArchiveReader(source: DataByteSource(data: damaged), options: ReaderOptions())
+                        opened += 1
+                        for entry in reader.entries {
+                            do {
+                                _ = try reader.stream(for: entry, limits: ReadLimits()).readAll()
+                            } catch {
+                                XCTAssertTrue(error is KaitoError, "\(name) \(position) \(value): \(error)")
+                            }
+                        }
+                    } catch {
+                        rejected += 1
+                        XCTAssertTrue(error is KaitoError, "\(name) \(position) \(value): \(error)")
+                    }
+                }
+            }
+            XCTAssertGreaterThan(opened, 0, name)
+            XCTAssertGreaterThan(rejected, 0, name)
+        }
+    }
+
+    /// `ArchiveHeader.entryType` は 32 bit に収まらない TYP で trap し、process ごと落ちていた。
+    func testEntryTypeBeyond32BitsIsMalformed() throws {
+        func archive(type: UInt64, dataSize: UInt64 = 4) -> Data {
+            rawEntry([
+                .uint(key: Self.key("TYP"), value: type), .string(key: Self.key("PAT"), value: "a.txt"),
+                .blob(key: Self.key("DAT"), size: dataSize),
+            ], Data("one\n".utf8))
+        }
+        for type in [UInt64(1) << 32, 1 << 32 | 0x46, .max] {
+            XCTAssertThrowsError(try ArchiveReader.open(data: archive(type: type)), "\(type)") {
+                XCTAssertEqual($0 as? KaitoError, .malformed("Apple Archive entry type is invalid"), "\(type)")
+            }
+        }
+        // 32 bit に収まる知らない種類はこれまでどおり一覧に出す。blob の誤りは種類の誤りより先に出る。
+        XCTAssertEqual(try ArchiveReader.open(data: archive(type: UInt64(UInt32.max))).entries.map(\.kind), [.other])
+        XCTAssertThrowsError(try ArchiveReader.open(data: archive(type: 1 << 32, dataSize: 1_000))) {
+            XCTAssertEqual($0 as? KaitoError, .truncated)
+        }
+    }
+
     // MARK: - Helpers
+
+    private static func key(_ name: String) -> ArchiveHeader.FieldKey { ArchiveHeader.FieldKey(name) }
+
+    /// framework が符号化した header に blob の中身を続けた、非圧縮の entry 1 件。
+    private func rawEntry(_ fields: [ArchiveHeader.Field], _ blobs: Data) -> Data {
+        let header = ArchiveHeader()
+        for field in fields { header.append(field) }
+        return header.withAAEncodedData { Data($0) } + blobs
+    }
+
+    /// 中身のある file（XAT・DAT・ACL の blob と CKS・SH2 の hash を持つ）、中身を共有する file、symbolic link。
+    private func rawArchiveWithEveryMetadataBlob() -> Data {
+        let content = Data("one\n".utf8)
+        var cksum = POSIXCksum()
+        content.withUnsafeBytes { cksum.update($0) }
+        let cksumBytes = ContiguousArray((0..<4).map { UInt8(truncatingIfNeeded: cksum.value >> (8 * $0)) })
+        let shared = rawEntry([
+            .uint(key: Self.key("TYP"), value: 0x46), .string(key: Self.key("PAT"), value: "a.txt"),
+            .uint(key: Self.key("MOD"), value: 0o644), .flag(key: Self.key("ZZZ")),
+            .timespec(key: Self.key("MTM"), value: timespec(tv_sec: 1_700_000_000, tv_nsec: 5)),
+            .uint(key: Self.key("SLC"), value: 3),
+            .hash(key: Self.key("SH2"), hashFunction: .sha256, value: ContiguousArray(SHA256.hash(data: content))),
+            .hash(key: Self.key("CKS"), hashFunction: .crc32, value: cksumBytes),
+            .blob(key: Self.key("XAT"), size: 3), .blob(key: Self.key("DAT"), size: 4), .blob(key: Self.key("ACL"), size: 5),
+        ], Data([1, 2, 3]) + content + Data([1, 2, 3, 4, 5]))
+        let sharing = rawEntry([
+            .uint(key: Self.key("TYP"), value: 0x46), .string(key: Self.key("PAT"), value: "b.txt"),
+            .uint(key: Self.key("SLC"), value: 3), .uint(key: Self.key("SIZ"), value: 4),
+        ], Data())
+        let link = rawEntry([
+            .uint(key: Self.key("TYP"), value: 0x4C), .string(key: Self.key("PAT"), value: "c"),
+            .string(key: Self.key("LNK"), value: "a.txt"),
+        ], Data())
+        return shared + sharing + link
+    }
 
     /// one.txt と hard link、two.txt と hard link・clone・同じ中身の copy、空 file 2 個、大きな file。
     private func makeTree(in dir: URL) throws -> URL {

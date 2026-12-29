@@ -74,6 +74,18 @@ final class MacWrapperReader: FormatReader {
         entries = result
     }
 
+    private init(envelope: MacEnvelope, format: ArchiveFormat, entries: [ArchiveEntry], nameCodec: ArchiveNameEncoding?) {
+        self.envelope = envelope
+        self.format = format
+        self.entries = entries
+        self.nameCodec = nameCodec
+    }
+
+    func reopened(options: ReaderOptions) -> sending (any FormatReader)? {
+        // 一覧と二つの fork の範囲は不変。BinHex の fork は復号済みの byte 列を指すので、復号と CRC の照合をやり直さない。
+        MacWrapperReader(envelope: envelope, format: format, entries: entries, nameCodec: nameCodec)
+    }
+
     private static func fallbackName(_ fileName: String?, kind: MacWrapperInfo.Kind) -> String {
         guard let fileName, !fileName.isEmpty else { return "data" }
         let url = URL(fileURLWithPath: fileName)

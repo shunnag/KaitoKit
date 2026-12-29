@@ -102,10 +102,7 @@ enum ZipEndRecordRecovery {
             claimLimits.maxMetadataSize = UInt64.max
             claimLimits.maxTotalMetadataSize = UInt64.max
             let location: ZipDirectoryLocation
-            if try end.diskNumber == UInt16.max || end.centralDirectoryDisk == UInt16.max
-                || end.entriesOnDisk == UInt16.max || end.totalEntries == UInt16.max
-                || end.centralDirectorySize == UInt32.max || end.centralDirectoryOffset == UInt32.max
-                || ZipEndRecords.locator(source: source, end: end) != nil {
+            if try end.hasZIP64Sentinel || ZipEndRecords.locator(source: source, end: end) != nil {
                 location = try ZipDirectoryLocationResolver.locateZIP64Directory(source: source, diskLayout: diskLayout,
                     end: end, limits: claimLimits, budget: &budget)
             } else {
@@ -116,13 +113,7 @@ enum ZipEndRecordRecovery {
                 archiveBase: 0, directoryStart: location.offset, directorySize: location.size,
                 entryCount: location.entryCount, upperBound: end.offset, budget: &budget)
         }
-        let usesZIP64 = end.diskNumber == UInt16.max
-            || end.centralDirectoryDisk == UInt16.max
-            || end.entriesOnDisk == UInt16.max
-            || end.totalEntries == UInt16.max
-            || end.centralDirectorySize == UInt32.max
-            || end.centralDirectoryOffset == UInt32.max
-        if usesZIP64 {
+        if end.hasZIP64Sentinel {
             do {
                 return try hasCoherentZIP64DirectoryClaim(
                     source: source,
@@ -213,20 +204,9 @@ enum ZipEndRecordRecovery {
         limits: ReadLimits,
         budget: inout ZipEndRecordParseBudget
     ) throws -> Bool {
-        guard end.offset >= UInt64(ZipRecordSize.zip64Locator) else { return false }
+        // locator の disk 番号と disk 数は policy 検査の欄で、ここでは見ない。
+        guard let locator = try ZipEndRecords.locator(source: source, end: end) else { return false }
         let locatorOffset = try Checked.sub(end.offset, UInt64(ZipRecordSize.zip64Locator))
-        let locatorBytes = try readByteRange(
-            source: source,
-            offset: locatorOffset,
-            count: ZipRecordSize.zip64Locator
-        )
-        var locator = ZipByteCursor(locatorBytes)
-        guard try locator.readUInt32LE() == ZipSignature.zip64Locator else {
-            return false
-        }
-        _ = try locator.readUInt32LE() // locator の disk 番号（policy 検査の欄で、ここでは見ない）
-        let relativeRecordOffset = try locator.readUInt64LE()
-        _ = try locator.readUInt32LE() // disk 数（同上）
 
         // 上限付きの後方探索で、ZIP64 record が実際にこの locator の直前で終わることを確かめる。
         // locator の形をした末尾だけでは根拠にならない。
@@ -238,13 +218,11 @@ enum ZipEndRecordRecovery {
             limits: limits
         )
         let fixed = try readByteRange(source: source, offset: recordOffset, count: ZipRecordSize.zip64EndFixed)
-        var record = ZipByteCursor(fixed)
-        guard try record.readUInt32LE() == ZipSignature.zip64End else { return false }
-        let payloadSize = try record.readUInt64LE()
-        guard payloadSize >= UInt64(ZipRecordSize.zip64EndMinimumPayload) else { return false }
+        guard let record = ZipEndRecords.ZIP64EndFields(fixed: fixed) else { return false }
+        guard record.payloadSize >= UInt64(ZipRecordSize.zip64EndMinimumPayload) else { return false }
         let fullRecordSize: UInt64
         do {
-            fullRecordSize = try Checked.add(payloadSize, UInt64(ZipRecordSize.zip64EndLeadingFields))
+            fullRecordSize = try Checked.add(record.payloadSize, UInt64(ZipRecordSize.zip64EndLeadingFields))
         } catch {
             return false
         }
@@ -253,14 +231,10 @@ enum ZipEndRecordRecovery {
             return false
         }
 
-        _ = try record.readUInt16LE()
-        _ = try record.readUInt16LE()
-        _ = try record.readUInt32LE() // record の disk 番号（policy 検査の欄で、ここでは見ない）
-        _ = try record.readUInt32LE() // 中央ディレクトリの disk 番号（同上）
-        _ = try record.readUInt64LE() // disk ごとの件数（同上）
-        let totalEntries = try record.readUInt64LE()
-        let directorySize = try record.readUInt64LE()
-        let relativeDirectoryOffset = try record.readUInt64LE()
+        // 二つの disk 番号と disk ごとの件数も policy 検査の欄で、ここでは見ない。
+        let totalEntries = record.totalEntries
+        let directorySize = record.centralDirectorySize
+        let relativeDirectoryOffset = record.centralDirectoryOffset
 
         if end.totalEntries != UInt16.max,
            UInt64(end.totalEntries) != totalEntries {
@@ -279,7 +253,7 @@ enum ZipEndRecordRecovery {
         let directoryStart: UInt64
         let directoryEnd: UInt64
         do {
-            archiveBase = try Checked.sub(recordOffset, relativeRecordOffset)
+            archiveBase = try Checked.sub(recordOffset, locator.relativeRecordOffset)
             directoryStart = try Checked.add(archiveBase, relativeDirectoryOffset)
             directoryEnd = try Checked.add(directoryStart, directorySize)
         } catch {

@@ -54,7 +54,7 @@ enum ZipCentralDirectoryParser {
         let decoded: [String?]
     }
 
-    /// 中央 header の固定部と、名前・extra。comment は読み飛ばす。
+    /// 中央 header の固定部と、名前・extra の位置。comment は読み飛ばす。
     private struct CentralHeader {
         let versionMadeBy: UInt16
         let flags: UInt16
@@ -67,69 +67,13 @@ enum ZipCentralDirectoryParser {
         let diskStart16: UInt16
         let externalAttributes: UInt32
         let localOffset32: UInt32
-        let rawName: [UInt8]
-        let extra: [UInt8]
+        /// 名前と extra の、中央ディレクトリの byte 列の中の範囲。
+        let rawName: Range<Int>
+        let extra: Range<Int>
 
         /// versionMadeBy の上位 byte。0 は MS-DOS / Windows。
         var hostOS: UInt8 { UInt8(truncatingIfNeeded: versionMadeBy >> 8) }
         var hasUTF8Names: Bool { flags & ZipGeneralPurposeFlag.utf8Names != 0 }
-    }
-
-    /// formatSpecific の辞書を CD 解析ごとに 8 枠の FIFO で共有する（COW）。
-    /// key は実方式・versionMadeBy・flags・暗号種別・AES 強度・symlink の有無。
-    private struct FormatSpecificCache {
-        private static let capacity = 8
-        private var slots: [(key: UInt64, value: [String: String])] = []
-        private var nextReplacement = 0
-
-        init() {
-            slots.reserveCapacity(Self.capacity)
-        }
-
-        mutating func value(
-            method: UInt16,
-            versionMadeBy: UInt16,
-            flags: UInt16,
-            encryption: ZipEntryEncryption,
-            isSymbolicLink: Bool
-        ) -> [String: String] {
-            let encryptionKey: UInt64
-            switch encryption {
-            case .none: encryptionKey = 0
-            case .traditional: encryptionKey = 1 << 48
-            case let .aes(metadata):
-                encryptionKey = (2 << 48) | (UInt64(metadata.strength.rawValue) << 50)
-            }
-            let key = UInt64(method) | UInt64(versionMadeBy) << 16 | UInt64(flags) << 32
-                | encryptionKey | (isSymbolicLink ? UInt64(1) << 58 : 0)
-            if let cached = slots.first(where: { $0.key == key }) {
-                return cached.value
-            }
-            let encryptionDescription: String
-            switch encryption {
-            case .none: encryptionDescription = "none"
-            case .traditional: encryptionDescription = "ZipCrypto"
-            case let .aes(metadata):
-                encryptionDescription = "AES-\(metadata.strength.keyLength * 8)"
-            }
-            var value: [String: String] = [
-                "method": String(method),
-                "versionMadeBy": String(versionMadeBy),
-                "flags": ZipCentralDirectoryParser.flagsDescription(flags),
-                "hostOS": String(UInt8(truncatingIfNeeded: versionMadeBy >> 8)),
-                "encryption": encryptionDescription,
-            ]
-            if isSymbolicLink {
-                value["linkTargetStoredAsData"] = "true"
-            }
-            if slots.count < Self.capacity {
-                slots.append((key, value))
-            } else {
-                slots[nextReplacement] = (key, value)
-                nextReplacement = (nextReplacement + 1) % Self.capacity
-            }
-            return value
-        }
     }
 
     /// `recoveredBytes` は ZipLocalHeaderRecovery が組み直した中央 header 列。nil なら source の `location` を読む。
@@ -177,22 +121,22 @@ enum ZipCentralDirectoryParser {
         var archiveNameIndex = 0
         var dosTimestampDecoder = DOSTimestampDecoder()
         var pathSplitter = PathComponentSplitter()
-        var specificCache = FormatSpecificCache()
+        // 同じ値の entry が続くので、formatSpecific の辞書を CD 解析ごとに 8 枠で共有する（COW）。
+        var specificCache = BoundedFIFOCache<UInt64, [String: String]>(capacity: 8)
 
         for index in 0..<location.entryCount {
             try checkCancellation(every: index)
-            let header = try readCentralHeader(&cursor)
-            let extraFields = try ZipExtraFields.parse(
-                header.extra,
-                recordLimit: limits.maxMetadataRecordCount,
-                tailPolicy: .ignoreUnparsableTail
+            let header = try readCentralHeader(&cursor, in: bytes)
+            let rawName = Array(bytes[header.rawName])
+            let extraFields = try ZipCentralExtraFields(
+                bytes, in: header.extra, recordLimit: limits.maxMetadataRecordCount
             )
             let zip64 = try ZipExtraFields.resolveZIP64Values(
                 compressed32: header.compressed32,
                 uncompressed32: header.uncompressed32,
                 localOffset32: header.localOffset32,
                 diskStart16: header.diskStart16,
-                fields: extraFields
+                extra: extraFields.zip64.unique.map { ZipByteCursor(bytes, in: $0) }
             )
             guard location.diskLayout != nil || zip64.diskStart == 0 else {
                 throw KaitoError.unsupportedMethod("spanned")
@@ -212,6 +156,7 @@ enum ZipCentralDirectoryParser {
             let (encryption, method, expectedCRC) = try classifyEncryption(header, extraFields: extraFields)
             let name = try resolveName(
                 header,
+                rawName: rawName,
                 extraFields: extraFields,
                 archiveNames: archiveNames,
                 archiveNameIndex: &archiveNameIndex,
@@ -241,16 +186,17 @@ enum ZipCentralDirectoryParser {
                 dosTimestampDecoder: &dosTimestampDecoder
             )
             let methodName = methodDescription(method)
-            let specific = specificCache.value(
+            let specific = formatSpecific(
                 method: method,
                 versionMadeBy: header.versionMadeBy,
                 flags: header.flags,
                 encryption: encryption,
-                isSymbolicLink: isSymbolicLink
+                isSymbolicLink: isSymbolicLink,
+                cache: &specificCache
             )
 
             let metadataCost = try retainedMetadataCost(
-                rawName: header.rawName,
+                rawName: rawName,
                 name: name,
                 components: pathComponents,
                 specific: specific
@@ -261,7 +207,7 @@ enum ZipCentralDirectoryParser {
             let entry = ArchiveEntry(
                 index: index,
                 rawName: RawName(
-                    bytes: header.rawName,
+                    bytes: rawName,
                     declaredEncoding: header.hasUTF8Names ? .utf8 : nil,
                     isDirectoryHint: kind == .directory
                 ),
@@ -290,7 +236,7 @@ enum ZipCentralDirectoryParser {
                 method: method,
                 headerMethod: header.headerMethod,
                 encryption: encryption,
-                usesZIP64: extraFields.contains { $0.identifier == ZipExtraFieldID.zip64 },
+                usesZIP64: extraFields.zip64.first != nil,
                 availableCompressedSize: extent?.availableSize,
                 hasKnownCompressedSize: extent?.unknownSize != true,
                 localMetadataSizeHint: header.rawName.count + header.extra.count
@@ -311,7 +257,8 @@ enum ZipCentralDirectoryParser {
         )
     }
 
-    private static func readCentralHeader(_ cursor: inout ZipByteCursor) throws -> CentralHeader {
+    /// `cursor` は `bytes` の上を進むもの。
+    private static func readCentralHeader(_ cursor: inout ZipByteCursor, in bytes: [UInt8]) throws -> CentralHeader {
         guard cursor.remaining >= ZipRecordSize.centralHeader else {
             throw KaitoError.malformed("ZIP central-directory entry count exceeds its data")
         }
@@ -343,10 +290,10 @@ enum ZipCentralDirectoryParser {
         guard fullVariableLength <= UInt64(cursor.remaining) else {
             throw KaitoError.malformed("ZIP central variable fields overrun the directory")
         }
-        let rawName = try cursor.readBytes(nameLength)
-        let extra = try cursor.readBytes(extraLength)
+        let rawName = try cursor.readRange(nameLength)
+        let extra = try cursor.readRange(extraLength)
         try cursor.skip(commentLength)
-        guard !rawName.contains(0) else {
+        guard !bytes[rawName].contains(0) else {
             throw KaitoError.malformed("ZIP entry name contains NUL")
         }
         return CentralHeader(
@@ -369,7 +316,7 @@ enum ZipCentralDirectoryParser {
     /// 暗号方式と、展開に使う実方式・照合する CRC を決める。AES は 0x9901 の方式を使い、AE-2 は CRC を照合しない。
     private static func classifyEncryption(
         _ header: CentralHeader,
-        extraFields: [ZipExtraField]
+        extraFields: ZipCentralExtraFields
     ) throws -> (encryption: ZipEntryEncryption, method: UInt16, expectedCRC: UInt32?) {
         let aes = try parseAESExtra(fields: extraFields, headerMethod: header.headerMethod)
         guard header.flags & ZipGeneralPurposeFlag.strongEncryption == 0 else {
@@ -394,19 +341,18 @@ enum ZipCentralDirectoryParser {
     /// 書庫全体の推定に参加する名前は `archiveNameIndex` を一つ進める。
     private static func resolveName(
         _ header: CentralHeader,
-        extraFields: [ZipExtraField],
+        rawName: [UInt8],
+        extraFields: ZipCentralExtraFields,
         archiveNames: ArchiveNames,
         archiveNameIndex: inout Int,
         policy: EncodingPolicy
     ) throws -> String {
-        let rawName = header.rawName
-        let unicodeName = ZipExtraFields.unicodePath(from: extraFields, rawName: rawName)
         let hasUTF8Flag = header.hasUTF8Names
         let name: String
         if hasUTF8Flag,
            let decoded = EncodingDetector.decode(bytes: rawName, as: .utf8) {
             name = decoded
-        } else if let unicodeName {
+        } else if let unicodeName = try ZipExtraFields.unicodePath(in: extraFields, rawName: header.rawName) {
             name = unicodeName
         } else {
             let archiveDecodedName: String?
@@ -434,6 +380,8 @@ enum ZipCentralDirectoryParser {
         return name
     }
 
+    /// 全 entry の構造と名前の NUL を調べ、書庫全体の推定に参加する名前だけを写して集める。
+    /// ここで投げる誤りは、どの entry のものでも本段（`parse`）の誤りより先に出る。
     private static func archiveNames(
         in bytes: [UInt8],
         entryCount: Int,
@@ -468,22 +416,18 @@ enum ZipCentralDirectoryParser {
             guard fullVariableLength <= UInt64(cursor.remaining) else {
                 throw KaitoError.malformed("ZIP central variable fields overrun the directory")
             }
-            let rawName = try cursor.readBytes(nameLength)
-            let extra = try cursor.readBytes(extraLength)
+            let rawName = try cursor.readRange(nameLength)
+            let extra = try cursor.readRange(extraLength)
             try cursor.skip(commentLength)
-            guard !rawName.contains(0) else {
+            guard !bytes[rawName].contains(0) else {
                 throw KaitoError.malformed("ZIP entry name contains NUL")
             }
 
             guard flags & ZipGeneralPurposeFlag.utf8Names == 0 else { continue }
-            let extraFields = try ZipExtraFields.parse(
-                extra,
-                recordLimit: recordLimit,
-                tailPolicy: .ignoreUnparsableTail
-            )
-            guard ZipExtraFields.unicodePath(from: extraFields, rawName: rawName) == nil else { continue }
-            guard participatesInArchiveDetection(rawName, policy: policy) else { continue }
-            undecoratedNames.append(rawName)
+            let extraFields = try ZipCentralExtraFields(bytes, in: extra, recordLimit: recordLimit)
+            guard try ZipExtraFields.unicodePath(in: extraFields, rawName: rawName) == nil else { continue }
+            guard let name = archiveDetectionName(bytes[rawName], policy: policy) else { continue }
+            undecoratedNames.append(name)
             if UInt8(truncatingIfNeeded: versionMadeBy >> 8) == 0 {
                 windowsNameCount += 1
             }
@@ -508,6 +452,21 @@ enum ZipCentralDirectoryParser {
         return ArchiveNames(encoding: encoding, decoded: decodedNames)
     }
 
+    /// 書庫全体の推定に参加する名前なら、その写し。ASCII だけの名前は厳密な UTF-8 なので、写さずに除く。
+    private static func archiveDetectionName(
+        _ rawName: ArraySlice<UInt8>,
+        policy: EncodingPolicy
+    ) -> [UInt8]? {
+        switch policy {
+        case .automatic, .utf8Only:
+            if rawName.allSatisfy({ $0 < 0x80 }) { return nil }
+        case .fixed, .tcvn3:
+            break
+        }
+        let name = Array(rawName)
+        return participatesInArchiveDetection(name, policy: policy) ? name : nil
+    }
+
     private static func participatesInArchiveDetection(
         _ rawName: [UInt8],
         policy: EncodingPolicy
@@ -521,26 +480,22 @@ enum ZipCentralDirectoryParser {
     }
 
     private static func parseAESExtra(
-        fields: [ZipExtraField],
+        fields: ZipCentralExtraFields,
         headerMethod: UInt16
     ) throws -> WinZipAESMetadata? {
-        var data: [UInt8]?
-        for field in fields where field.identifier == ZipExtraFieldID.winZipAES {
-            guard data == nil, headerMethod == ZipMethod.winZipAES else {
-                throw KaitoError.malformed("ambiguous WinZip AES metadata")
-            }
-            data = field.data
-        }
-        guard let data else {
+        guard let field = fields.winZipAES.first else {
             if headerMethod == ZipMethod.winZipAES {
                 throw KaitoError.malformed("WinZip AES extra field is missing")
             }
             return nil
         }
-        guard data.count == 7 else {
+        guard !fields.winZipAES.repeats, headerMethod == ZipMethod.winZipAES else {
+            throw KaitoError.malformed("ambiguous WinZip AES metadata")
+        }
+        guard field.count == 7 else {
             throw KaitoError.malformed("invalid WinZip AES extra-field length")
         }
-        var cursor = ZipByteCursor(data)
+        var cursor = ZipByteCursor(fields.bytes, in: field)
         let version = try cursor.readUInt16LE()
         let vendor0 = try cursor.readUInt8()
         let vendor1 = try cursor.readUInt8()
@@ -560,26 +515,50 @@ enum ZipCentralDirectoryParser {
     // MARK: formatSpecific の値の表記
 
     static func flagsDescription(_ flags: UInt16) -> String {
-        String(unsafeUninitializedCapacity: 6) { buffer in
-            buffer[0] = 0x30
-            buffer[1] = 0x78
-            for index in 0..<4 {
-                let digit = UInt8((flags >> (12 - index * 4)) & 0x0f)
-                buffer[index + 2] = digit < 10 ? digit + 0x30 : digit + 0x57
-            }
-            return 6
-        }
+        HexEncoding.lowercase(flags, minimumWidth: 4, prefixed: true)
     }
 
     static func crc32Description(_ crc: UInt32) -> String {
-        String(unsafeUninitializedCapacity: 10) { buffer in
-            buffer[0] = 0x30
-            buffer[1] = 0x78
-            for index in 0..<8 {
-                let digit = UInt8((crc >> (28 - index * 4)) & 0x0f)
-                buffer[index + 2] = digit < 10 ? digit + 0x30 : digit + 0x57
+        HexEncoding.lowercase(crc, minimumWidth: 8, prefixed: true)
+    }
+
+    /// 辞書を決める値（実方式・versionMadeBy・flags・暗号種別・AES 強度・symlink の有無）を一つの整数に詰めて `cache` の key にする。
+    private static func formatSpecific(
+        method: UInt16,
+        versionMadeBy: UInt16,
+        flags: UInt16,
+        encryption: ZipEntryEncryption,
+        isSymbolicLink: Bool,
+        cache: inout BoundedFIFOCache<UInt64, [String: String]>
+    ) -> [String: String] {
+        let encryptionKey: UInt64
+        switch encryption {
+        case .none: encryptionKey = 0
+        case .traditional: encryptionKey = 1 << 48
+        case let .aes(metadata):
+            encryptionKey = (2 << 48) | (UInt64(metadata.strength.rawValue) << 50)
+        }
+        let key = UInt64(method) | UInt64(versionMadeBy) << 16 | UInt64(flags) << 32
+            | encryptionKey | (isSymbolicLink ? UInt64(1) << 58 : 0)
+        return cache.value(for: key) {
+            let encryptionDescription: String
+            switch encryption {
+            case .none: encryptionDescription = "none"
+            case .traditional: encryptionDescription = "ZipCrypto"
+            case let .aes(metadata):
+                encryptionDescription = "AES-\(metadata.strength.keyLength * 8)"
             }
-            return 10
+            var value: [String: String] = [
+                "method": String(method),
+                "versionMadeBy": String(versionMadeBy),
+                "flags": flagsDescription(flags),
+                "hostOS": String(UInt8(truncatingIfNeeded: versionMadeBy >> 8)),
+                "encryption": encryptionDescription,
+            ]
+            if isSymbolicLink {
+                value["linkTargetStoredAsData"] = "true"
+            }
+            return value
         }
     }
 

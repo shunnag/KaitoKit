@@ -166,13 +166,7 @@ enum ZipCentralDirectoryLocator {
         budget: inout ZipEndRecordParseBudget
     ) throws -> ZipParsedDirectory {
         try budget.chargeAttempt()
-        let usesZIP64 = end.diskNumber == UInt16.max
-            || end.centralDirectoryDisk == UInt16.max
-            || end.entriesOnDisk == UInt16.max
-            || end.totalEntries == UInt16.max
-            || end.centralDirectorySize == UInt32.max
-            || end.centralDirectoryOffset == UInt32.max
-        if usesZIP64 {
+        if end.hasZIP64Sentinel {
             let location = try ZipDirectoryLocationResolver.locateZIP64Directory(
                 source: source,
                 diskLayout: diskLayout,

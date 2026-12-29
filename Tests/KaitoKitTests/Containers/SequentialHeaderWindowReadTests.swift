@@ -46,9 +46,9 @@ final class SequentialHeaderWindowReadTests: XCTestCase {
         let start, data, next: Int
     }
 
-    /// member が first と last だけの書庫。本文は 5 byte（奇数なので詰め物が付く）。
-    private func twoMembers(_ kind: Kind) -> (bytes: [UInt8], members: [Member]) {
-        let payloads: [(String, [UInt8])] = [("first", [1, 2, 3, 4, 5]), ("last", [6, 7, 8, 9, 10])]
+    /// member が first と last だけの書庫。指定しなければ本文は 5 byte（奇数なので詰め物が付く）。
+    private func twoMembers(_ kind: Kind, payloads: [(String, [UInt8])] = [("first", [1, 2, 3, 4, 5]), ("last", [6, 7, 8, 9, 10])])
+        -> (bytes: [UInt8], members: [Member]) {
         var members: [Member] = []
         func add(_ name: String, _ payload: [UInt8], start: Int, end: Int, padding: Int) {
             members.append(Member(name: name, payload: payload, start: start, data: end - padding - payload.count, next: end))
@@ -449,6 +449,103 @@ final class SequentialHeaderWindowReadTests: XCTestCase {
         let reads = source.readRanges.filter { $0 != table }
         assertDisjoint(reads, maximum: 16 << 10, "ar")
         XCTAssertLessThanOrEqual(reads.count, builder.bytes.count / (16 << 10) + 1)
+    }
+
+    // MARK: - 読めない byte
+
+    /// open が失敗するのは、走査が求めた byte が読めないときだけである。窓が求めの外まで読むことは結果に現れない。
+    func testOpenFailsOnlyForFaultsInRequestedBytes() throws {
+        let payloads: [(String, [UInt8])] = [("first", Array(repeating: 1, count: 151)), ("last", Array(repeating: 2, count: 93))]
+        for kind in Kind.allCases {
+            let (bytes, members) = twoMembers(kind, payloads: payloads)
+            let requested: [Range<Int>]
+            switch kind {
+            // main header を探す走査が、先頭の 1 MiB あまりを窓を通さずに一度に読む。
+            case .arj: requested = [bytes.indices]
+            case .ar: requested = [0..<8] + members.map { $0.start..<$0.data }
+            default:
+                // 固定部は variant に依らず 110 byte を一度に求めるので、短い固定部では本文の先頭にも掛かる。
+                let headerSize = kind == .odc ? 76 : (kind == .binLittle || kind == .binBig ? 26 : 110)
+                requested = members.flatMap {
+                    [$0.start..<min($0.start + 110, bytes.count), $0.start..<$0.start + headerSize + $0.name.utf8.count + 1]
+                }
+            }
+            let expected = requested.reduce(into: IndexSet()) { $0.insert(integersIn: $1) }
+            let source = FailingByteSource(DataByteSource(data: Data(bytes)))
+            for latency in [InputLatency.low, .high] {
+                for recover in [false, true] {
+                    let label = "\(kind) latency=\(latency) recover=\(recover)"
+                    var options = ReaderOptions(recoverDamagedArchives: recover)
+                    options.inputLatency = latency
+                    source.fail(at: .max)
+                    let entries = try kind.open(source, options).entries
+                    XCTAssertEqual(entries.map(\.name), members.map(\.name), label)
+                    var failed = IndexSet()
+                    for offset in bytes.indices {
+                        source.fail(at: offset)
+                        do {
+                            let reader = try kind.open(source, options)
+                            XCTAssertEqual(reader.entries, entries, "\(label) offset=\(offset)")
+                            for (entry, member) in zip(reader.entries, members) {
+                                let stream = try reader.stream(for: entry, limits: ReadLimits())
+                                if (member.data..<member.data + member.payload.count).contains(offset) {
+                                    XCTAssertThrowsError(try stream.readAll(), "\(label) offset=\(offset)") { XCTAssertEqual($0 as? KaitoError, .io(EIO)) }
+                                } else {
+                                    XCTAssertEqual(try stream.readAll(), Data(member.payload), "\(label) offset=\(offset)")
+                                }
+                            }
+                        } catch {
+                            XCTAssertEqual(error as? KaitoError, .io(EIO), "\(label) offset=\(offset)")
+                            failed.insert(offset)
+                        }
+                    }
+                    XCTAssertEqual(Array(failed.rangeView), Array(expected.rangeView), label)
+                }
+            }
+        }
+    }
+
+    /// ARJ の先頭の走査より後ろの member では、header の byte だけが open を失敗させる。
+    func testARJOpenIgnoresPayloadFaultsBeyondTheMainHeaderScan() throws {
+        let scanned = Int(FormatDetector.maximumSFXScanSize) + ARJHeader.maximumBasicSize + 8
+        var bytes = SequentialARJHeader(name: "main.arj", fileType: 2).bytes
+        var members: [(header: Range<Int>, payload: [UInt8])] = []
+        for (name, payload) in [("lead", Array(repeating: 1, count: scanned)), ("first", Array(repeating: 2, count: 40_001)),
+                                ("last", Array(repeating: 3, count: 20_000))] as [(String, [UInt8])] {
+            let header = SequentialARJHeader(name: name, payload: payload).bytes
+            members.append((bytes.count..<bytes.count + header.count, payload))
+            bytes += header + payload
+        }
+        bytes += SequentialARJHeader.endMarker
+        let source = FailingByteSource(DataByteSource(data: Data(bytes)))
+        for latency in [InputLatency.low, .high] {
+            var options = ReaderOptions()
+            options.inputLatency = latency
+            source.fail(at: .max)
+            let entries = try ARJReader(source: source, options: options).entries
+            XCTAssertEqual(entries.count, members.count)
+            for (index, member) in members.enumerated().dropFirst() {
+                let label = "latency=\(latency) \(entries[index].name)"
+                let data = member.header.upperBound..<member.header.upperBound + member.payload.count
+                var failed: [Int] = []
+                for offset in Array(member.header) + [data.lowerBound, data.lowerBound + 1, data.lowerBound + 9_000, data.upperBound - 1] {
+                    source.fail(at: offset)
+                    do {
+                        let reader = try ARJReader(source: source, options: options)
+                        XCTAssertEqual(reader.entries, entries, label)
+                        XCTAssertThrowsError(try reader.stream(for: entries[index], limits: ReadLimits()).readAll(), label) {
+                            XCTAssertEqual($0 as? KaitoError, .io(EIO), label)
+                        }
+                        let other = members.count - index       // 1 と 2 を入れ替える
+                        XCTAssertEqual(try reader.stream(for: entries[other], limits: ReadLimits()).readAll(), Data(members[other].payload), label)
+                    } catch {
+                        XCTAssertEqual(error as? KaitoError, .io(EIO), label)
+                        failed.append(offset)
+                    }
+                }
+                XCTAssertEqual(failed, Array(member.header), label)
+            }
+        }
     }
 
     // MARK: - 欠けた member の救済

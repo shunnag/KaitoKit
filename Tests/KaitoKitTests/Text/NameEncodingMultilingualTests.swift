@@ -49,11 +49,7 @@ final class NameEncodingMultilingualTests: XCTestCase {
     private func names() throws -> [Name] {
         return try TestFixtures.text("encoding/names-multilingual.tsv").split(separator: "\n").dropFirst().map { line in
             let fields = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
-            let hex = Array(fields[3])
-            let bytes = try stride(from: 0, to: hex.count, by: 2).map { i in
-                try XCTUnwrap(UInt8(String(hex[i...i + 1]), radix: 16))
-            }
-            return Name(id: fields[0], language: fields[1], encoding: fields[2], bytes: bytes, text: fields[4])
+            return Name(id: fields[0], language: fields[1], encoding: fields[2], bytes: try Hex.bytes(fields[3]), text: fields[4])
         }
     }
 

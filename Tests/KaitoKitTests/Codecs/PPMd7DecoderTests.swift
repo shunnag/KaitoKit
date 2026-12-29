@@ -18,7 +18,7 @@ final class PPMd7DecoderTests: XCTestCase {
         ]
 
         for vector in vectors {
-            let packed = try XCTUnwrap(Data(hexadecimal: vector.packed))
+            let packed = try Hex.data(vector.packed)
             let decoder = try PPMd7Decoder(
                 source: DataByteSource(packed),
                 offset: 0,
@@ -33,7 +33,7 @@ final class PPMd7DecoderTests: XCTestCase {
 
         // 現行 7zz encoder は order 64 を拒否するが、最初の symbol は order に
         // 依存しないため、実際の PPMd7z range stream で decoder 上限も通す。
-        let order64Packed = try XCTUnwrap(Data(hexadecimal: "00609f609f00"))
+        let order64Packed = try Hex.data("00609f609f00")
         let order64Decoder = try PPMd7Decoder(
             source: DataByteSource(order64Packed),
             offset: 0,
@@ -83,9 +83,7 @@ final class PPMd7DecoderTests: XCTestCase {
     }
 
     func testCorruptPPMdStreamsThrowOrRemainOutputBounded() throws {
-        let seed = try XCTUnwrap(Data(hexadecimal:
-            "00620279778de882efeeaedc2f74e42e003a0d19919ed570d672bc71e6c3ce82ee"
-        ))
+        let seed = try Hex.data("00620279778de882efeeaedc2f74e42e003a0d19919ed570d672bc71e6c3ce82ee")
         var completed = 0
         for mutation in 0..<64 {
             var bytes = seed
@@ -230,20 +228,5 @@ final class PPMd7DecoderTests: XCTestCase {
             result.append(contentsOf: buffer[..<count])
         }
         return result
-    }
-}
-
-private extension Data {
-    init?(hexadecimal: String) {
-        guard hexadecimal.count.isMultiple(of: 2) else { return nil }
-        self.init()
-        reserveCapacity(hexadecimal.count / 2)
-        var index = hexadecimal.startIndex
-        while index < hexadecimal.endIndex {
-            let end = hexadecimal.index(index, offsetBy: 2)
-            guard let byte = UInt8(hexadecimal[index..<end], radix: 16) else { return nil }
-            append(byte)
-            index = end
-        }
     }
 }

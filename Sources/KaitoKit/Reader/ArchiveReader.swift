@@ -65,8 +65,7 @@ public final class ArchiveReader {
         FormatReaderFactory.isUnjoinedSingleSource(source, volumeSet: assembledVolumeSet)
     }
 
-    private init(input: OpenedArchiveInput, options: ReaderOptions, openingOptions: ReaderOptions? = nil,
-                 originalOutputLimit: UInt64? = nil) throws {
+    private init(input: OpenedArchiveInput, options: ReaderOptions, openingOptions: ReaderOptions? = nil) throws {
         self.openingOptions = openingOptions ?? options
         let options = options.resolvingDecodeThreads().resolvingInputLatency(for: input.source)
         self.source = input.source
@@ -85,7 +84,7 @@ public final class ArchiveReader {
         self.tarEditingState = opened.tarEditingState
         self.outputBudget = try ArchiveOutputBudget(
             entries: entries,
-            limit: try originalOutputLimit ?? options.outputLimit(forInputBytes:
+            limit: options.outputLimit(forInputBytes:
                 Checked.add(input.inputByteCount, opened.reader.additionalVolumeBytes))
         )
     }
@@ -305,6 +304,7 @@ public final class ArchiveReader {
     /// to the same root with this reader. Forward references must be deferred
     /// until their targets are extracted. Switching roots or
     /// calling ``reopen()`` starts independent extraction provenance.
+    /// To extract the whole archive, follow ``extractionOrder()``.
     public func extract(
         _ entry: ArchiveEntry,
         to directory: URL,
@@ -399,14 +399,6 @@ public final class ArchiveReader {
                 volumeSet: volumeSet,
                 stagedContainerSource: stagedContainerSource,
                 tarEditingState: tarEditingState
-            )
-        }
-        if let stagedContainerSource, reader is CpioReader {
-            // 圧縮 cpio / pbzx の展開結果は保持済みなので、再展開せずその source から開き直す。
-            return try ArchiveReader(
-                input: OpenedArchiveInput(source: stagedContainerSource, volumeSet: volumeSet),
-                options: reopenedOptions,
-                openingOptions: openingOptions, originalOutputLimit: maximumTotalOutputSize
             )
         }
         return try ArchiveReader(

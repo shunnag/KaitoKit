@@ -472,7 +472,7 @@ final class WIMParallelResourceTests: XCTestCase {
 
     /// 取り合いの列の一回分。
     private struct ReadersRun {
-        let milliseconds: Double, cpu: Double, waits: LeafDecodePool.WaitDiagnostics
+        let milliseconds: Double, cpu: Double
         let digests: [Int: String]
     }
 
@@ -500,8 +500,9 @@ final class WIMParallelResourceTests: XCTestCase {
     /// KaitoFinder の ParallelExtraction と同じく、reader の数だけの consumer が一つの列から file を取り合う。書き出しはしない。
     /// `onThreads` なら consumer を Dispatch の worker でなく独立した thread で動かす。
     private func extract(_ readers: [ReaderBox], _ entries: [ArchiveEntry], passes: Int, budget: ParallelDecodeMemoryBudget,
-                         onThreads: Bool, digesting: Bool = false) throws -> ReadersRun {
-        let tally = ReadersTally(), waits = LeafDecodePool.WaitDiagnostics(), group = DispatchGroup()
+                         onThreads: Bool, digesting: Bool = false,
+                         waits: LeafDecodePool.WaitDiagnostics = LeafDecodePool.WaitDiagnostics()) throws -> ReadersRun {
+        let tally = ReadersTally(), group = DispatchGroup()
         let cpu = Self.cpuMilliseconds(), start = ContinuousClock.now
         for box in readers {
             group.enter()
@@ -545,31 +546,56 @@ final class WIMParallelResourceTests: XCTestCase {
         let elapsed = Self.milliseconds(since: start), used = Self.cpuMilliseconds() - cpu
         XCTAssertEqual(tally.failures.withLock { $0 }, [])
         XCTAssertEqual(tally.bytes.withLock { $0 }, entries.reduce(0) { $0 + Int($1.uncompressedSize ?? 0) } * passes)
-        return ReadersRun(milliseconds: elapsed, cpu: used, waits: waits, digests: tally.digests.withLock { $0 })
+        return ReadersRun(milliseconds: elapsed, cpu: used, digests: tally.digests.withLock { $0 })
     }
 
-    /// 0.5〜2 MiB の file が 128 個並ぶ WIM と、その最後に 64 MiB の file を足した WIM。
-    private static func mediumWIMArchives() throws -> [(name: String, data: Data)] {
-        func archive(_ counts: ClosedRange<Int>, last: Int? = nil, _ make: (Int) throws -> Resource) throws -> Data {
-            let first = try make(counts.lowerBound)
-            var builder = WIMImageBuilder(compression: first.compression, chunkSize: first.chunkSize), known: [Int: Int] = [:]
-            for file in 0..<128 {
+    /// 複数の reader で読む書庫。`separatePasses` なら、列の終わりに一つだけ残る file が次の回の列に隠れないよう、一回ずつ読み終えてから繰り返す。
+    private struct ReadersArchive {
+        let name: String, separatePasses: Bool
+        let data: () throws -> Data
+    }
+
+    /// 0.5〜2 MiB の file が 128 個並ぶ WIM と、その最後に大きい file を足した WIM、小さい file の列の先頭に一つだけ大きい file のある WIM。
+    private static func readersWIMArchives() -> [ReadersArchive] {
+        func wim(_ counts: ClosedRange<Int>, files: Int = 128, first: Int? = nil, last: Int? = nil, _ make: (Int) throws -> Resource) throws -> Data {
+            let sample = try make(counts.lowerBound)
+            var builder = WIMImageBuilder(compression: sample.compression, chunkSize: sample.chunkSize), known: [Int: Int] = [:]
+            func add(_ count: Int) throws -> Int {
+                let resource = try make(count)
+                return builder.add(WIMImageBuilder.Resource(chunks: resource.chunks, plain: resource.plain))
+            }
+            if let first {
+                let resource = try add(first)
+                builder.file("first.bin", resource: resource)
+            }
+            for file in 0..<files {
                 let count = counts.lowerBound + file * 7 % counts.count
-                if known[count] == nil {
-                    let resource = try make(count)
-                    known[count] = builder.add(WIMImageBuilder.Resource(chunks: resource.chunks, plain: resource.plain))
-                }
+                if known[count] == nil { known[count] = try add(count) }
                 builder.file("file\(file).bin", resource: known[count])
             }
             if let last {
-                let resource = try make(last)
-                builder.file("last.bin", resource: builder.add(WIMImageBuilder.Resource(chunks: resource.chunks, plain: resource.plain)))
+                let resource = try add(last)
+                builder.file("last.bin", resource: resource)
             }
             return builder.build()
         }
-        return [("wim-lzx", try archive(16...64) { try lzx(count: $0) }), ("wim-xpress", try archive(16...64) { try xpress(count: $0) }),
-                ("wim-xpress-4k", try archive(128...512) { try xpress4K(count: $0) }),
-                ("wim-lzx-large-last", try archive(16...64, last: 2_048) { try lzx(count: $0) })]
+        var archives: [ReadersArchive] = []
+        func add(_ name: String, separatePasses: Bool = false, _ data: @escaping () throws -> Data) {
+            archives.append(ReadersArchive(name: name, separatePasses: separatePasses, data: data))
+        }
+        // 32 KiB の chunk で 24 MiB と、worker に葉を一つずつ配る大きさ。
+        let large = 768, oneLeafEach = 8 * LeafDecodePool.shared.capacity
+        add("wim-lzx") { try wim(16...64) { try Self.lzx(count: $0) } }
+        add("wim-xpress") { try wim(16...64) { try Self.xpress(count: $0) } }
+        add("wim-xpress-4k") { try wim(128...512) { try Self.xpress4K(count: $0) } }
+        add("wim-lzx-4m") { try wim(96...160, files: 64) { try Self.lzx(count: $0) } }
+        add("wim-lzx-large-last", separatePasses: true) { try wim(16...64, last: 2_048) { try Self.lzx(count: $0) } }
+        add("wim-lzx-24m-last", separatePasses: true) { try wim(16...64, last: large) { try Self.lzx(count: $0) } }
+        add("wim-xpress-24m-last", separatePasses: true) { try wim(16...64, last: large) { try Self.xpress(count: $0) } }
+        add("wim-lzx-24m-alone", separatePasses: true) { try wim(2...5, files: 127, first: large) { try Self.lzx(count: $0) } }
+        add("wim-xpress-24m-alone", separatePasses: true) { try wim(2...5, files: 127, first: large) { try Self.xpress(count: $0) } }
+        add("wim-lzx-bound-alone", separatePasses: true) { try wim(2...5, files: 127, first: oneLeafEach) { try Self.lzx(count: $0) } }
+        return archives
     }
 
     /// 前から pool を使っていた形式の、同じ大きさの file の書庫。道具が無い形式は省く。
@@ -623,12 +649,18 @@ final class WIMParallelResourceTests: XCTestCase {
         let readerCounts = list("READERS")?.compactMap { Int($0) } ?? [1, 4, 8, 10]
         let directory = try SevenZipTestSupport.temporaryDirectory(label: "many-readers")
         defer { try? FileManager.default.removeItem(at: directory) }
-        let archives = try (Self.mediumWIMArchives() + Self.otherArchives(in: directory)).filter { list("ARCHIVES")?.contains($0.name) ?? true }
+        var archives = Self.readersWIMArchives()
+        let known = archives.map(\.name), wanted = list("ARCHIVES")
+        if wanted?.allSatisfy({ known.contains($0) }) != true {
+            for (name, data) in try Self.otherArchives(in: directory) { archives.append(ReadersArchive(name: name, separatePasses: false) { data }) }
+        }
+        if let wanted { archives.removeAll { !wanted.contains($0.name) } }
         let capacity = ProcessInfo.processInfo.physicalMemory / 2, budget = ParallelDecodeMemoryBudget(capacity: capacity)
         for archive in archives {
+            let data = try archive.data()
             func readers(_ count: Int, threads: Int?) throws -> [ReaderBox] {
                 try ParallelDecodeMemoryBudget.$active.withValue(budget) {
-                    let primary = try ArchiveReader.open(data: archive.data, options: ReaderOptions(
+                    let primary = try ArchiveReader.open(data: data, options: ReaderOptions(
                         limits: ReadLimits(maxTotalUncompressedSize: 1 << 50), decodeThreads: threads))
                     return try (0..<count).map { _ in
                         ReaderBox(count == 1 ? try primary.reopen() : try primary.reopen(parallelDecodeMemory: capacity / UInt64(count)))
@@ -644,19 +676,24 @@ final class WIMParallelResourceTests: XCTestCase {
                 ]
                 XCTAssertEqual(try extract(modes[1].readers, entries, passes: 1, budget: budget, onThreads: false, digesting: true).digests, expected, archive.name)
                 let once = try extract(modes[0].readers, entries, passes: 1, budget: budget, onThreads: false).milliseconds
-                for passes in Set([1, max(1, Int((target / once).rounded(.up)))]).sorted() {
+                let repeats = max(1, Int((target / once).rounded(.up)))
+                for (passes, times) in archive.separatePasses ? [(1, repeats)] : Set([1, repeats]).sorted().map({ ($0, 1) }) {
                     for onThreads in list("CONSUMERS") == ["threads"] ? [true] : list("CONSUMERS") == nil ? [false] : [false, true] {
                         for round in 0..<rounds {
                             for mode in round % 2 == 0 ? modes : modes.reversed() {
-                                let run = try extract(mode.readers, entries, passes: passes, budget: budget, onThreads: onThreads)
+                                let diagnostics = LeafDecodePool.WaitDiagnostics()
+                                let runs = try (0..<times).map { _ in
+                                    try extract(mode.readers, entries, passes: passes, budget: budget, onThreads: onThreads, waits: diagnostics)
+                                }
+                                let milliseconds = runs.reduce(0) { $0 + $1.milliseconds }, cpu = runs.reduce(0) { $0 + $1.cpu }
                                 let waits = LeafDecodePool.WaitDiagnostics.LeafState.allCases.map { state in
-                                    let waits = run.waits.waits(state)
+                                    let waits = diagnostics.waits(state)
                                     return "\(state)\t\(waits.count)/\(waits.timeouts)/" + String(format: "%.1f", Double(waits.nanoseconds) / 1e6)
                                 }
-                                let starts = run.waits.workerStarts
-                                print("KAITOKIT-PROBE\twim-readers\t\(archive.name)\treaders\t\(count)\tpasses\t\(passes)\ton\t\(onThreads ? "threads" : "dispatch")"
-                                    + "\t\(mode.name)\tms\t" + String(format: "%.3f\tcpu\t%.1f", run.milliseconds, run.cpu)
-                                    + "\tcount/timeouts/ms\t" + waits.joined(separator: "\t") + "\tinline\t\(run.waits.inlineLeaves)\tstarts\t\(starts.count)"
+                                let starts = diagnostics.workerStarts
+                                print("KAITOKIT-PROBE\twim-readers\t\(archive.name)\treaders\t\(count)\tpasses\t\(passes)\ttimes\t\(times)"
+                                    + "\ton\t\(onThreads ? "threads" : "dispatch")\t\(mode.name)\tms\t" + String(format: "%.3f\tcpu\t%.1f", milliseconds, cpu)
+                                    + "\tcount/timeouts/ms\t" + waits.joined(separator: "\t") + "\tinline\t\(diagnostics.inlineLeaves)\tstarts\t\(starts.count)"
                                     + String(format: "\tstart-us\t%.1f\tlongest\t%.1f", Double(starts.nanoseconds) / 1e3 / Double(max(1, starts.count)), Double(starts.longest) / 1e3))
                             }
                         }

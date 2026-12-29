@@ -470,6 +470,41 @@ final class RARVolumeLocatorErrorIdentityTests: XCTestCase {
         }
     }
 
+    // MARK: - RAR5 published fields
+
+    /// Twelve kinds of entries, three times over: more kinds than the publisher keeps at once.
+    func testPublishedFieldsOfAlternatingEntries() throws {
+        let digest = (0..<32).map { UInt8(truncatingIfNeeded: $0 * 9) }
+        let digits = digest.map { String(format: "%02x", $0) }.joined()
+        var blocks: [Data] = []
+        var expected: [[String: String]] = []
+        for index in 0..<36 {
+            let kind = index % 12
+            let method = kind % 6, exponent = kind % 4
+            let compression = UInt64(method << 7 | exponent << 10)
+            let isUnix = kind % 2 == 1
+            let attributes: UInt64 = isUnix ? 0o100_644 : 0x20
+            let hasHash = kind % 3 == 0
+            blocks.append(RAR5TestSupport.storedFile(
+                name: "\(index).bin", contents: Data([UInt8(index)]), hostOS: isUnix ? 1 : 0, attributes: attributes,
+                compressionInfo: compression, extra: hasHash ? RAR5TestSupport.extraRecord(type: 2, payload: [0] + digest) : []
+            ))
+            var fields = [
+                "rarVersion": "5", "compressionInfo": "0x" + String(compression, radix: 16), "method": "\(method)",
+                "dictionarySize": "\(128 * 1_024 << exponent)", "hostOS": isUnix ? "1" : "0",
+                "attributes": isUnix ? "0x81a4" : "0x20", "solid": "false", "splitBefore": "false", "splitAfter": "false",
+                "multiVolume": "false", "volumeSegmentCount": "1", "unpackedSizeUnknown": "false", "encryption": "none",
+            ]
+            if hasHash {
+                fields["hashType"] = "BLAKE2sp"
+                fields["hash"] = digits
+            }
+            expected.append(fields)
+        }
+        let reader = try ArchiveReader.open(data: RAR5TestSupport.archive(blocks: blocks))
+        XCTAssertEqual(reader.entries.map(\.formatSpecific), expected)
+    }
+
     // MARK: - RAR 1.3-4.x locators
 
     private static let rar4Signature = Data(RAR4Reader.signature)

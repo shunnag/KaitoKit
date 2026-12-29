@@ -238,21 +238,16 @@ enum NameEncodingScorer {
     // 言語名の解決は一度だけ。BMP の所属マスクは候補をまたいで共有する（Documentation/verification/2026-09-14-name-encoding-multilingual.md）。
     static let exemplarLanguages = exemplars.keys.sorted()
     static let exemplarSets = exemplarLanguages.map { exemplars[$0]! }
-    // legacy の互換綴りと es / pt の序数標識は CLDR main と同じ所属にする。
-    private static let compatibleMain: [[UInt32]] = exemplarLanguages.map { language in
-        switch language {
-        case "fa": return [0x64A, 0x643]
-        case "ro": return [0x15E, 0x15F, 0x162, 0x163]
-        case "es", "pt": return [0xAA, 0xBA]
-        default: return []
-        }
-    }
     static let basicTraits: [Traits] = makeBasicTraits()
     static func traits(_ value: UInt32) -> Traits {
         value <= 0xFFFF ? basicTraits[Int(value)] : makeTraits(value)
     }
     /// 0...0xFFFF の makeTraits を並べた表。所属は scalar ごとに全言語の区間を探さず、各区間を一度だけたどって加える。
     private static func makeBasicTraits() -> [Traits] {
+        // makeTraits と同じ互換綴りと序数標識。照合する test が違いを見つけられるように、makeTraits とは別に持つ。
+        let compatibleMain: [String: [UInt32]] = [
+            "fa": [0x64A, 0x643], "ro": [0x15E, 0x15F, 0x162, 0x163], "es": [0xAA, 0xBA], "pt": [0xAA, 0xBA],
+        ]
         var mainMasks = [UInt64](repeating: 0, count: 0x10000)
         var auxiliaryMasks = mainMasks
         func insert(_ bit: UInt64, ranges: [UInt32], into masks: inout [UInt64]) {
@@ -264,7 +259,7 @@ enum NameEncodingScorer {
             let bit = UInt64(1) << i
             insert(bit, ranges: set.main, into: &mainMasks)
             insert(bit, ranges: set.auxiliary, into: &auxiliaryMasks)
-            for value in compatibleMain[i] { mainMasks[Int(value)] |= bit }
+            for value in compatibleMain[exemplarLanguages[i], default: []] { mainMasks[Int(value)] |= bit }
         }
         return (0...0xFFFF).map { makeTraits(UInt32($0), mainMask: mainMasks[$0], auxiliaryMask: auxiliaryMasks[$0]) }
     }
@@ -273,7 +268,11 @@ enum NameEncodingScorer {
         var mainMask: UInt64 = 0
         var auxiliaryMask: UInt64 = 0
         for (i, set) in exemplarSets.enumerated() {
-            if compatibleMain[i].contains(value) || contains(value, ranges: set.main) { mainMask |= 1 << i }
+            // legacy の互換綴りと es / pt の序数標識は CLDR main と同じ所属にする。
+            let compatible = exemplarLanguages[i] == "fa" && [UInt32(0x64A), 0x643].contains(value)
+                || exemplarLanguages[i] == "ro" && [UInt32(0x15E), 0x15F, 0x162, 0x163].contains(value)
+                || (exemplarLanguages[i] == "es" || exemplarLanguages[i] == "pt") && (value == 0xAA || value == 0xBA)
+            if compatible || contains(value, ranges: set.main) { mainMask |= 1 << i }
             if contains(value, ranges: set.auxiliary) { auxiliaryMask |= 1 << i }
         }
         return makeTraits(value, mainMask: mainMask, auxiliaryMask: auxiliaryMask)

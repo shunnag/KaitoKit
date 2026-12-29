@@ -274,4 +274,20 @@ final class UDFDirectoryTableBoundTests: XCTestCase {
             assertOpen(image.source, limits: limits, throws: error, "file: \(name)")
         }
     }
+
+    /// 上限を越えた範囲は一つだけ残るが、その後の block の写像も調べる。
+    func testRangesBeyondTheLimitAreCheckedButNotKept() throws {
+        let volume = try UDFVolume(source: Self.image(.virtual(Self.scattered)).source, limits: ReadLimits())
+        func ranges(_ blocks: UInt64, limit: Int) throws -> [ByteRange] {
+            try volume.physicalRanges(partition: 1, block: 100, length: blocks * UInt64(Self.blockSize), limit: limit)
+        }
+        let all = try volume.physicalRanges(partition: 1, block: 100, length: 20 * UInt64(Self.blockSize))
+        XCTAssertEqual(all.count, 20)
+        for (limit, count) in [(0, 1), (1, 2), (18, 19), (19, 20), (20, 20), (.max, 20)] as [(Int, Int)] {
+            XCTAssertEqual(try ranges(20, limit: limit), Array(all.prefix(count)), "\(limit)")
+            XCTAssertThrowsError(try ranges(21, limit: limit), "\(limit)") {
+                XCTAssertEqual($0 as? KaitoError, .malformed("udf virtual block 120 is unused"), "\(limit)")
+            }
+        }
+    }
 }

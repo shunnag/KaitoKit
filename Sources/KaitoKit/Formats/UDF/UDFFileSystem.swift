@@ -162,7 +162,8 @@ final class UDFFileSystem: Sendable {
             let target = Int(allocation.partition ?? UInt16(reference))
             switch allocation.type {
             case 0:
-                let sections = try volume.physicalRanges(partition: target, block: allocation.block, length: bytes)
+                let sections = try volume.physicalRanges(partition: target, block: allocation.block, length: bytes,
+                                                         limit: limits.maxMetadataRecordCount - result.count)
                 result.append(contentsOf: sections.map { .range($0) })
                 if blockTable {
                     // 番号は一つずつ増えるので、最後の block の番号が収まれば全て収まる。表に入れない extent でも調べる。
@@ -179,7 +180,7 @@ final class UDFFileSystem: Sendable {
             default:
                 throw KaitoError.malformed("udf allocation descriptor type \(allocation.type)")
             }
-            guard result.count <= volume.budget.limits.maxMetadataRecordCount else {
+            guard result.count <= limits.maxMetadataRecordCount else {
                 throw KaitoError.limitExceeded("udf extent count")
             }
         }

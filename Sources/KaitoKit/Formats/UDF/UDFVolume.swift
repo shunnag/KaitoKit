@@ -483,7 +483,8 @@ final class UDFVolume {
     }
 
     /// partition 内の連続 block 範囲を、物理的に連続する byte 範囲の列に分ける（metadata 空間は run 境界で切る）。
-    func physicalRanges(partition reference: Int, block: UInt32, length: UInt64) throws -> [ByteRange] {
+    /// 範囲が `limit` より多ければ、越えたことが分かる一つまでを返す。残りの block の写像も最後まで調べる。
+    func physicalRanges(partition reference: Int, block: UInt32, length: UInt64, limit: Int = .max) throws -> [ByteRange] {
         guard length > 0 else { return [] }
         guard partitions.indices.contains(reference) else { throw KaitoError.malformed("udf partition reference \(reference)") }
         let partition = partitions[reference]
@@ -512,7 +513,8 @@ final class UDFVolume {
                     contiguous = min(wanted, contiguous + next.blocks)
                 }
                 let bytes = min(remaining, contiguous * blockSize64)
-                sections.append(ByteRange(offset: try Checked.mul(run.sector, blockSize64), length: bytes))
+                let offset = try Checked.mul(run.sector, blockSize64)
+                if sections.count <= limit { sections.append(ByteRange(offset: offset, length: bytes)) }
                 remaining -= bytes
                 // extent が番号 2^32 − 1 の block で終わるとき、次の番号は無い。
                 if remaining > 0 { current = try Self.block(current, advancedBy: contiguous, label: "extent") }

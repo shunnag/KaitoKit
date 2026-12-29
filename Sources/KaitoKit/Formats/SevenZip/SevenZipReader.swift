@@ -173,6 +173,8 @@ final class SevenZipReader: FormatReader {
         editState?.snapshot(streams: streams)
     }
 
+    var editingHeader: SevenZipEditHeader? { editState?.header }
+
     func decryptedPackedStream(folder index: Int, packedInput: Int) throws -> EntryStream {
         guard let streams, streams.folders.indices.contains(index) else {
             throw KaitoError.notFound("7z folder \(index)")

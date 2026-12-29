@@ -127,6 +127,7 @@ final class ZipCentralDirectoryPrepassTests: XCTestCase {
         let laterUT = try ZipTestSupport.extendedTimestampExtra(seconds: 1_650_000_000)
         let ux = try field(0x7875, [1, 4, 0xE8, 3, 0, 0, 4, 0xE8, 3, 0, 0])
         let ntfs = try ZipTestSupport.ntfsTimestampExtra(secondsSince1970: 1_500_000_000)
+        let laterNTFS = try ZipTestSupport.ntfsTimestampExtra(secondsSince1970: 1_550_000_000)
         let laterNTFSTime: [UInt8] = [0, 0, 0, 0, 2, 0, 1, 0, 9] + ntfs.dropFirst(8)
         let unixDate = Date(timeIntervalSince1970: 1_600_000_000), ntfsDate = Date(timeIntervalSince1970: 1_500_000_000)
         let cases: [(name: String, extra: Data, date: Date?)] = [
@@ -142,6 +143,7 @@ final class ZipCentralDirectoryPrepassTests: XCTestCase {
             ("only the first UT counts", try field(0x5455, [1]) + ut, dos),
             ("two UT", ut + laterUT, unixDate),
             ("NTFS", ntfs, ntfsDate),
+            ("two NTFS", ntfs + laterNTFS, ntfsDate),
             ("NTFS wins over UT", ut + ntfs, ntfsDate),
             ("NTFS after another attribute", try field(0x000A, laterNTFSTime), ntfsDate),
             ("NTFS without attributes", try field(0x000A, [0, 0, 0, 0]) + ut, unixDate),
@@ -259,6 +261,32 @@ final class ZipCentralDirectoryPrepassTests: XCTestCase {
         XCTAssertTrue(reader.entries.allSatisfy { $0.modificationDate == Date(timeIntervalSince1970: 1_600_000_000) })
         XCTAssertEqual(try [0, 2].map { try reader.rawRecord(for: reader.entries[$0], limits: ReadLimits())?.formatSpecific["isZIP64"] },
                        ["true", "true"])
+    }
+
+    /// 要る ZIP64 と AES の field は一つだけでなければならない。重複しても最初のものを使わず、欠けても補わない。
+    func testRepeatedOrMissingZIP64AndAESFieldsAreRejected() throws {
+        let ut = try ZipTestSupport.extendedTimestampExtra(seconds: 1_600_000_000)
+        let zip64 = try ZipTestSupport.zip64Extra(values: [3, 3])
+        let aes = try field(0x9901, [2, 0, 0x41, 0x45, 3, 8, 0])
+        func wide(_ extra: Data) -> HandZipEntry {
+            HandZipEntry(name: "wide", uncompressedData: Data([1, 2, 3]), flags: 0, centralExtra: extra,
+                         centralCompressedSize: .max, centralUncompressedSize: .max)
+        }
+        func encrypted(_ extra: Data) -> HandZipEntry {
+            HandZipEntry(name: "aes", uncompressedData: Data(count: 40), method: 99, flags: 1, centralExtra: extra, centralCRC32: 0)
+        }
+        // 同じ field が一つなら開けるので、下の誤りは重複・欠落・長さだけから出る。
+        XCTAssertEqual(try open([wide(zip64 + ut)]).entries.map(\.uncompressedSize), [3])
+        XCTAssertEqual(try open([encrypted(aes + ut)]).entries.map(\.methodDescription), ["deflate"])
+        let cases: [(name: String, entry: HandZipEntry, error: KaitoError)] = [
+            ("two ZIP64", wide(zip64 + ut + zip64), .malformed("ZIP64 central values are missing")),
+            ("no ZIP64", wide(ut), .malformed("ZIP64 central values are missing")),
+            ("two AES", encrypted(aes + ut + aes), .malformed("ambiguous WinZip AES metadata")),
+            ("no AES", encrypted(Data()), .malformed("WinZip AES extra field is missing")),
+            ("short AES", encrypted(try field(0x9901, [2, 0, 0x41, 0x45, 3, 8])),
+             .malformed("invalid WinZip AES extra-field length")),
+        ]
+        for item in cases { assertOpen([item.entry], throws: item.error, item.name) }
     }
 
     // MARK: - 誤りの順

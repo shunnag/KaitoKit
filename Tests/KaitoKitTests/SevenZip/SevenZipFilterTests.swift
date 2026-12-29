@@ -482,6 +482,7 @@ final class SevenZipFilterTests: XCTestCase {
         XCTAssertEqual(try drain(decoder, bufferSize: 1), expected)
     }
 
+    /// 進まない decoder を `KaitoError.malformed` として扱う。共有の `drain` は `DrainError` を投げるので使わない。
     private func drain(
         _ decoder: any Decompressor,
         bufferSize: Int

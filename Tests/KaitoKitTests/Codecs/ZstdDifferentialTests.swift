@@ -23,13 +23,7 @@ final class ZstdDifferentialTests: XCTestCase {
     private func decode(_ encoded: Data, chunk: Int = 65_536, tuning: ZstdTuning = .default) throws -> Data {
         let limits = ReadLimits(maxEntrySize: 8 << 20, maxDictionarySize: 128 << 20)
         let decoder = try ZstdDecompressor(source: DataByteSource(encoded), limits: limits, tuning: tuning)
-        var buffer = [UInt8](repeating: 0, count: chunk)
-        var result = Data()
-        while true {
-            let count = try buffer.withUnsafeMutableBytes { try decoder.read(into: $0) }
-            if count == 0 { return result }
-            result.append(contentsOf: buffer.prefix(count))
-        }
+        return try drain(decoder, bufferSize: chunk, until: .zeroRead)
     }
 
     private func randomBytes(_ count: Int) -> Data {

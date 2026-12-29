@@ -371,12 +371,7 @@ final class DMGDecmpfsTests: XCTestCase {
     }
 
     private func drain(_ decoder: any Decompressor) throws -> [UInt8] {
-        var result: [UInt8] = [], buffer = [UInt8](repeating: 0, count: 131)
-        while true {
-            let count = try buffer.withUnsafeMutableBytes { try decoder.read(into: $0) }
-            if count == 0 { break }
-            result.append(contentsOf: buffer.prefix(count))
-        }
+        let result = try drainBytes(decoder, bufferSize: 131, until: .zeroRead)
         XCTAssertTrue(decoder.isFinished)
         return result
     }

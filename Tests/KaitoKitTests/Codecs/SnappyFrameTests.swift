@@ -389,13 +389,7 @@ final class SnappyFrameTests: XCTestCase {
 
     private func decode(_ data: Data, limits: ReadLimits = ReadLimits(), bufferSize: Int = 65_536) throws -> Data {
         let decoder = try SnappyFrameDecompressor(source: DataByteSource(data: data), limits: limits)
-        var output = Data()
-        var buffer = [UInt8](repeating: 0, count: bufferSize)
-        while true {
-            let count = try buffer.withUnsafeMutableBytes { try decoder.read(into: $0) }
-            if count == 0 { break }
-            output.append(Data(buffer[..<count]))
-        }
+        let output = try drain(decoder, bufferSize: bufferSize, until: .zeroRead)
         XCTAssertTrue(decoder.isFinished)
         return output
     }

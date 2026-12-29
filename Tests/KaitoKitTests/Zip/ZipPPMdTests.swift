@@ -86,7 +86,7 @@ final class ZipPPMdTests: XCTestCase {
         for index in [4, 5] {
             let packed = try packedFixture(index)
             let decoder = try makeDecoder(packed)
-            let output = try drain(decoder, chunkSize: 113)
+            let output = try drain(decoder, bufferSize: 113, until: .zeroRead)
             XCTAssertEqual(output.sha256Hex, Self.fixtures[index].1[0].sha)
             if index == 4 { XCTAssertGreaterThanOrEqual(decoder.model.restartCount, 1) }
             else { XCTAssertGreaterThanOrEqual(decoder.model.cutOffCount, 1) }
@@ -189,19 +189,19 @@ final class ZipPPMdTests: XCTestCase {
         changed.parameter = 0x0FF7
         changed.size = 1
         let decoder = try makeDecoder(changed, limit: ReadLimits().maxDictionarySize)
-        XCTAssertEqual(try drain(decoder).first, UInt8(ascii: "r"))
+        XCTAssertEqual(try drain(decoder, until: .zeroRead).first, UInt8(ascii: "r"))
         XCTAssertTrue(decoder.model.isArenaReleased)
     }
 
     func testFreezeParameterAndCorruptRestoration() throws {
         var text = try packedFixture(0)
         text.parameter |= 0x2000
-        XCTAssertEqual(try drain(makeDecoder(text)).sha256Hex, Self.fixtures[0].1[0].sha)
+        XCTAssertEqual(try drain(makeDecoder(text), until: .zeroRead).sha256Hex, Self.fixtures[0].1[0].sha)
         var random = try packedFixture(4)
         random.parameter = (random.parameter & ~0x3000) | 0x2000
         let decoder = try makeDecoder(random)
         do {
-            let output = try drain(decoder)
+            let output = try drain(decoder, until: .zeroRead)
             XCTAssertNotEqual(CRC32.checksum(output), random.crc)
         } catch { assertDecodeError(error) }
         XCTAssertGreaterThanOrEqual(decoder.model.freezeCount, 1)
@@ -240,7 +240,7 @@ final class ZipPPMdTests: XCTestCase {
         // ローカルヘッダの整合性検査とは別に、model の root escape も検証する。
         var packed = try packedFixture(0)
         packed.size += 1
-        XCTAssertThrowsError(try drain(makeDecoder(packed))) {
+        XCTAssertThrowsError(try drain(makeDecoder(packed), until: .zeroRead)) {
             XCTAssertEqual($0 as? KaitoError, .truncated)
         }
     }
@@ -253,7 +253,7 @@ final class ZipPPMdTests: XCTestCase {
         let decoder = try PPMdVarIDecoder(source: source, offset: UInt64(source.start),
                                          compressedSize: UInt64(packed.bytes.count), parameterWord: packed.parameter,
                                          expectedSize: packed.size, memorySizeLimit: 1 << 20)
-        XCTAssertEqual(try drain(decoder, chunkSize: 1).sha256Hex, Self.fixtures[0].1[0].sha)
+        XCTAssertEqual(try drain(decoder, bufferSize: 1, until: .zeroRead).sha256Hex, Self.fixtures[0].1[0].sha)
     }
 
     private struct ShortSource: ByteSource {
@@ -319,14 +319,6 @@ final class ZipPPMdTests: XCTestCase {
         return try TestFixtures.base64(contentsOf: url)
     }
 
-    private func drain(_ decoder: any Decompressor, chunkSize: Int = 4096) throws -> Data {
-        var output = Data(), bytes = [UInt8](repeating: 0, count: chunkSize)
-        while true {
-            let n = try bytes.withUnsafeMutableBytes { try decoder.read(into: $0) }
-            if n == 0 { return output }
-            output.append(contentsOf: bytes.prefix(n))
-        }
-    }
     private func u16(_ data: Data, _ offset: Int) -> UInt16 {
         UInt16(data[offset]) | (UInt16(data[offset + 1]) << 8)
     }

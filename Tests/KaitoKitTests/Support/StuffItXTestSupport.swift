@@ -16,11 +16,7 @@ enum StuffItXTestSupport {
 
     /// `decoder` を `chunk` バイトの buffer で 0 を返すまで読み、読み終えた状態になっていることも確かめる。
     static func collect(_ decoder: any Decompressor, chunk: Int) throws -> Data {
-        var bytes = [UInt8](repeating: 0, count: chunk), output = Data()
-        while true {
-            let n = try bytes.withUnsafeMutableBytes { try decoder.read(into: $0) }
-            if n == 0 { break }; output.append(contentsOf: bytes[..<n])
-        }
+        let output = try drain(decoder, bufferSize: chunk, until: .zeroRead)
         XCTAssertTrue(decoder.isFinished)
         return output
     }

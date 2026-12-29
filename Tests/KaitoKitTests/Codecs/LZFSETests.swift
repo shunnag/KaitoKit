@@ -144,13 +144,7 @@ final class LZFSETests: XCTestCase {
 
     private func decodeAll(_ data: Data) throws -> Data {
         let decoder = try LZFSEDecompressor(source: DataByteSource(data: data))
-        var output = Data()
-        var buffer = [UInt8](repeating: 0, count: 65_536)
-        while true {
-            let count = try buffer.withUnsafeMutableBytes { try decoder.read(into: $0) }
-            if count == 0 { break }
-            output.append(Data(buffer[..<count]))
-        }
+        let output = try drain(decoder, bufferSize: 65_536, until: .zeroRead)
         XCTAssertTrue(decoder.isFinished)
         return output
     }

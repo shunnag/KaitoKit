@@ -199,22 +199,7 @@ final class SevenZipBranchLargePayloadTests: XCTestCase {
     }
 
     private func drain(_ decoder: any Decompressor, bufferSize: Int) throws -> [UInt8] {
-        var result = [UInt8]()
-        var buffer = [UInt8](repeating: 0, count: bufferSize)
-        var iterations = 0
-        while !decoder.isFinished {
-            let count = try buffer.withUnsafeMutableBytes { storage in
-                // storage は固定長配列で、decoder は返却 count より先へ書き込まない。
-                try decoder.read(into: storage)
-            }
-            guard count > 0 else { throw KaitoError.malformed("test decoder stalled") }
-            result.append(contentsOf: buffer[..<count])
-            iterations += 1
-            guard iterations < 1_000_000 else {
-                throw KaitoError.malformed("test decoder did not terminate")
-            }
-        }
-        return result
+        try drainBytes(decoder, bufferSize: bufferSize, maxReads: 1_000_000, until: .finishedWithoutEmptyRead)
     }
 }
 

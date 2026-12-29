@@ -348,14 +348,7 @@ final class LHLegacyDecoderTests: XCTestCase {
     }
 
     private func drain(_ decoder: any Decompressor, bufferSize: Int) throws -> Data {
-        var result = Data()
-        var storage = [UInt8](repeating: 0, count: bufferSize)
-        while !decoder.isFinished {
-            let count = try storage.withUnsafeMutableBytes { try decoder.read(into: $0) }
-            guard count > 0 else { throw TestError.noProgress }
-            result.append(contentsOf: storage[..<count])
-        }
-        return result
+        try KaitoKitTests.drain(decoder, bufferSize: bufferSize, until: .finishedWithoutEmptyRead)
     }
 
     private func readPrefix(

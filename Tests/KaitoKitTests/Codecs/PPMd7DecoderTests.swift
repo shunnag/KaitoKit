@@ -215,6 +215,8 @@ final class PPMd7DecoderTests: XCTestCase {
         return result
     }
 
+    /// 進まない decoder を `KaitoError` として扱う（変異した入力の検査は `KaitoError` だけを受け入れる）。
+    /// 共有の `drain` は `DrainError` を投げるので使わない。
     private func drain(_ decoder: PPMd7Decoder, chunkSize: Int) throws -> Data {
         var result = Data()
         var buffer = [UInt8](repeating: 0, count: chunkSize)

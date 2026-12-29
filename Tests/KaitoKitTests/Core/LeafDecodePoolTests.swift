@@ -82,5 +82,36 @@ final class LeafDecodePoolTests: XCTestCase {
         XCTAssertEqual(pool.runningJobs, 0)
     }
 
+    /// 枠を待つ葉は、枠の空いた worker が Dispatch に戻らずに順に実行する。終えた葉の capture は、次の葉より先に手放す。
+    func testWorkerRunsQueuedLeavesWithoutReturningToDispatch() throws {
+        let blocks = Mutex<[@Sendable () -> Void]>([]), executions = Mutex(0), order = Mutex<[Int]>([])
+        let pool = LeafDecodePool(capacity: 1, executor: { block in
+            executions.withLock { $0 += 1 }; blocks.withLock { $0.append(block) }
+        })
+        var inputs = (0..<6).map { _ in CapturedInput() }
+        let released = inputs.map { WeakInput($0) }
+        let tickets = inputs.enumerated().map { id, input in
+            pool.submit(group: LeafDecodePool.Group()) {
+                withExtendedLifetime(input) {}
+                // 1 は worker が 0 を始める前に caller が実行する。
+                if id != 1 { XCTAssertTrue(released[..<id].allSatisfy { $0.input == nil }, "leaf \(id) started while an earlier leaf held its input") }
+                order.withLock { $0.append(id) }
+            }
+        }
+        inputs = []
+        XCTAssertTrue(pool.runInline(tickets[1]))
+        XCTAssertTrue(pool.discard(tickets[3]))
+        try XCTUnwrap(blocks.withLock { $0.popLast() })()
+        XCTAssertEqual(order.withLock { $0 }, [1, 0, 2, 4, 5])
+        XCTAssertEqual(executions.withLock { $0 }, 1, "a free slot goes to the next leaf on the same thread")
+        XCTAssertTrue(released.allSatisfy { $0.input == nil })
+        XCTAssertEqual(pool.runningJobs, 0)
+        XCTAssertEqual(pool.peakRunningJobs, 1)
+    }
+
     private final class CapturedInput: Sendable {}
+    private final class WeakInput: Sendable {
+        weak let input: CapturedInput?
+        init(_ input: CapturedInput) { self.input = input }
+    }
 }

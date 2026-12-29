@@ -1,7 +1,8 @@
 import Foundation
 
 /// process 全体で共有する葉の実行枠。待機するのは結果を読む consumer だけ。
-/// 空き枠ができてから Dispatch に投入する。consumer は未開始の自分の葉を実行でき、葉同士は待たない。
+/// 空き枠がある時だけ Dispatch に投入し、枠を待つ葉は、枠の空いた worker が同じ thread で続けて実行する。
+/// consumer は未開始の自分の葉を実行でき、葉同士は待たない。
 final class LeafDecodePool: @unchecked Sendable {
     static let shared = LeafDecodePool(capacity: CPUTopology.current.activeLogicalCPUs)
     /// consumer が結果を一度に待つ長さの既定値（秒）。Task の取消を確かめる間隔にもなる。
@@ -15,13 +16,13 @@ final class LeafDecodePool: @unchecked Sendable {
 
     /// consumer の待ちを、待ち始めた時の葉の状態ごとに数える。
     final class WaitDiagnostics: @unchecked Sendable {
-        /// 実行枠の空きを待つ葉、Dispatch に渡したがまだ始まっていない葉、実行先の決まった葉。
+        /// 実行枠の空きを待つ葉、枠を得たがまだ始まっていない葉、実行先の決まった葉。
         enum LeafState: Int, CaseIterable, Sendable { case queued, dispatched, claimed }
         struct Waits: Sendable {
             var count = 0, timeouts = 0
             var nanoseconds: UInt64 = 0
         }
-        /// Dispatch に渡してから worker が葉を始めるまで。
+        /// 枠を得てから worker が葉を始めるまで。
         struct Starts: Sendable {
             var count = 0
             var nanoseconds: UInt64 = 0, longest: UInt64 = 0
@@ -60,11 +61,11 @@ final class LeafDecodePool: @unchecked Sendable {
         fileprivate let group: Group
         fileprivate var state = State.unclaimed
         fileprivate var body: (@Sendable () -> Void)?
-        /// 実行枠を得て Dispatch に渡した葉。false の間は枠の空きを待っている。
+        /// 実行枠を得た葉。false の間は枠の空きを待っている。
         fileprivate var hasSlot = false
         fileprivate let afterWorkerJob: (@Sendable () -> Void)?
         fileprivate let waits: WaitDiagnostics?
-        /// `waits` がある時だけ、Dispatch に渡す直前に入れる。
+        /// `waits` がある時だけ、枠を得た時に入れる。
         fileprivate var handedOverAt: UInt64 = 0
         fileprivate init(group: Group, afterWorkerJob: (@Sendable () -> Void)?, waits: WaitDiagnostics?,
                          body: @escaping @Sendable () -> Void) {
@@ -194,24 +195,38 @@ final class LeafDecodePool: @unchecked Sendable {
         withExtendedLifetime(removed) {}
     }
 
-    private func execute(_ job: Ticket) {
-        if job.waits != nil { job.handedOverAt = WaitDiagnostics.now }
+    /// 枠を待つ葉がある間は Dispatch に戻らない。葉ごとに渡し直すと、consumer も Dispatch の worker で動いている時に、
+    /// 枠が空いたまま次の worker の起動を待つ。
+    private func execute(_ first: Ticket) {
+        if first.waits != nil { first.handedOverAt = WaitDiagnostics.now }
         executor { [self] in
-            let body = lock.withLock { claim(job, as: .claimedByWorker) }
-            if body != nil { job.waits?.workerStarted(handedOverAt: job.handedOverAt) }
-            body?()
-            if body != nil, let hook = job.afterWorkerJob { withExtendedLifetime(body) { hook() } }
-            // inline 済みでも Dispatch の枠はここで返す。pending 除去では running を変えない。
-            let next: Ticket? = lock.withLock {
-                if !pending.isEmpty {
-                    let next = pending.removeFirst()
-                    next.hasSlot = true
-                    return next
+            var job = first
+            while true {
+                // 一つの worker が長く続くので、葉ごとに autorelease された object を手放す。
+                autoreleasepool { run(job) }
+                // inline 済みでも worker の枠はここで返す。pending 除去では running を変えない。
+                let next: Ticket? = lock.withLock {
+                    if !pending.isEmpty {
+                        let next = pending.removeFirst()
+                        next.hasSlot = true
+                        return next
+                    }
+                    running -= 1
+                    return nil
                 }
-                running -= 1
-                return nil
+                guard let next else { return }
+                if next.waits != nil { next.handedOverAt = WaitDiagnostics.now }
+                job = next
             }
-            if let next { execute(next) }
         }
+    }
+
+    /// worker の thread で葉を一つ実行する。body とその capture は、次の葉を選ぶ前に手放す。
+    private func run(_ job: Ticket) {
+        let body = lock.withLock { claim(job, as: .claimedByWorker) }
+        guard let body else { return }
+        job.waits?.workerStarted(handedOverAt: job.handedOverAt)
+        body()
+        if let hook = job.afterWorkerJob { withExtendedLifetime(body) { hook() } }
     }
 }

@@ -30,9 +30,7 @@ final class PPMdDifferentialTests: XCTestCase {
         try compare(h, chunkSize: 37, label: "short 7z source", shortReads: true)
         for name in ["text-o8-default", "text-o2-mem1m", "text-o16-mem1m",
                      "binary-o6-mem4m", "random-o16-mem1m-restart", "random-o16-mem1m-cutoff"] {
-            let encoded = try Data(contentsOf: TestFixtures.url("zip-ppmd/" + name + ".zip.b64"))
-            let archive = try XCTUnwrap(Data(base64Encoded: encoded, options: .ignoreUnknownCharacters))
-            let stream = try zipStream(archive)
+            let stream = try zipStream(TestFixtures.base64("zip-ppmd/" + name + ".zip"))
             try compareMutations(stream, label: name)
             try compare(stream, chunkSize: 37, label: "short ZIP source " + name, shortReads: true)
         }
@@ -57,8 +55,7 @@ final class PPMdDifferentialTests: XCTestCase {
         let h = try Stream(bytes: Hex.data(
             "00620279778de882efeeaedc2f74e42e003a0d19919ed570d672bc71e6c3ce82ee"),
             size: UInt64("banana bandana banana bandana\n".utf8.count * 20))
-        let encoded = try Data(contentsOf: TestFixtures.url("zip-ppmd/binary-o6-mem4m.zip.b64"))
-        let archive = try XCTUnwrap(Data(base64Encoded: encoded, options: .ignoreUnknownCharacters))
+        let archive = try TestFixtures.base64("zip-ppmd/binary-o6-mem4m.zip")
         for (name, stream) in [("H", h), ("I", try zipStream(archive))] {
             var variants = [stream]
             for fraction in [1, 2, 3] {

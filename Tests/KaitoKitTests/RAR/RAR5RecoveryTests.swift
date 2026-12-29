@@ -8,16 +8,7 @@ final class RAR5RecoveryTests: XCTestCase {
     private let intactDigest = "6e52d167ea72ee81982ae496592b9bd63e87005c46a4752dad1c2c47dcd8a0a1"
 
     private func fixture() throws -> Data {
-        try decodeFixture(ZipTestSupport.repositoryRoot.appendingPathComponent(
-            "Tests/Fixtures/rar/rar5-recovery.rar.b64"
-        ))
-    }
-
-    private func decodeFixture(_ url: URL) throws -> Data {
-        try XCTUnwrap(Data(
-            base64Encoded: String(contentsOf: url, encoding: .utf8),
-            options: .ignoreUnknownCharacters
-        ))
+        try TestFixtures.base64("rar/rar5-recovery.rar")
     }
 
     private func digest(_ payloads: [Data]) -> String {
@@ -138,9 +129,7 @@ final class RAR5RecoveryTests: XCTestCase {
     }
 
     func testTruncatedEncryptedEndHeaderKeepsCompleteEntriesAndPasswordErrors() throws {
-        let archive = try decodeFixture(ZipTestSupport.repositoryRoot.appendingPathComponent(
-            "Tests/Fixtures/rar5/header_encrypted_method3.rar.b64"
-        ))
+        let archive = try TestFixtures.base64("rar5/header_encrypted_method3.rar")
         let strict = try ArchiveReader.open(data: archive, options: ReaderOptions(password: "secret"))
         let cut = Data(archive.dropLast())
         let recovered = try ArchiveReader.open(
@@ -242,7 +231,7 @@ final class RAR5RecoveryTests: XCTestCase {
         for case let url as URL in enumerator where url.lastPathComponent.hasSuffix(".rar.b64") {
             let name = url.lastPathComponent
             if name == "sfx-part1.rar.b64" || name == "sfx-part2.rar.b64" { continue }
-            let archive = try decodeFixture(url)
+            let archive = try TestFixtures.base64(contentsOf: url)
             guard archive.starts(with: RAR5Reader.signature) else { continue }
             var options = ReaderOptions()
             if name.contains("ascii127") { options.password = String(repeating: "A", count: 127) }

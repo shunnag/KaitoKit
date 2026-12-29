@@ -212,8 +212,7 @@ final class Deflate64DifferentialTests: XCTestCase {
         let root = TestFixtures.url("sevenzip-deflate64")
         let manifest = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: root.appendingPathComponent("manifest.json")))
         return try manifest.fixtures.flatMap { fixture in
-            let encoded = try Data(contentsOf: root.appendingPathComponent(fixture.file))
-            let archive = try XCTUnwrap(Data(base64Encoded: encoded, options: .ignoreUnknownCharacters))
+            let archive = try TestFixtures.base64(contentsOf: root.appendingPathComponent(fixture.file))
             return fixture.packedStreams.map {
                 Stream(bytes: Data(archive[$0.offset..<($0.offset + $0.size)]), size: $0.unpackedSize)
             }

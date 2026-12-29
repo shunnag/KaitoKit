@@ -27,12 +27,7 @@ final class RAR4ReaderTests: RAR4BuilderTestCase {
         // Produced by the RAR 3.00 command-line encoder with `-m5 -mct`.
         // The committed representation is base64 so the generated binary
         // fixture remains reviewable and deterministic in a text-only patch.
-        let fixtureURL = ZipTestSupport.repositoryRoot
-            .appendingPathComponent("Tests/Fixtures/rar4/ppmd_lorem_rar300.rar.b64")
-        let encoded = try String(contentsOf: fixtureURL, encoding: .utf8)
-        let archive = try XCTUnwrap(
-            Data(base64Encoded: encoded, options: .ignoreUnknownCharacters)
-        )
+        let archive = try TestFixtures.base64("rar4/ppmd_lorem_rar300.rar")
         XCTAssertEqual(
             archive.sha256Hex,
             "2c263bf552de74d0a4d36142ae83fe44563a6fc18d1910b0ffcce3958aa24574"
@@ -856,23 +851,14 @@ final class RAR4ReaderTests: RAR4BuilderTestCase {
     // MARK: - Helpers
 
     private func base64Fixture(_ name: String) throws -> Data {
-        let url = ZipTestSupport.repositoryRoot
-            .appendingPathComponent("Tests/Fixtures/rar4", isDirectory: true)
-            .appendingPathComponent(name)
-        let encoded = try String(contentsOf: url, encoding: .utf8)
-        return try XCTUnwrap(
-            Data(base64Encoded: encoded, options: .ignoreUnknownCharacters)
-        )
+        try TestFixtures.base64(contentsOf: TestFixtures.url("rar4/" + name))
     }
 
     // MARK: - RAR3 の audio filter（checked-in の fixture）
 
     // 旧名: RealToolRegressionTests
     func testRealRAR3AudioFilterMatchesDeterministicPCM() throws {
-        let url = ZipTestSupport.repositoryRoot.appendingPathComponent("Tests/Fixtures/rar4/kaito-audio.rar.b64")
-        let encoded = try String(contentsOf: url, encoding: .utf8)
-        let data = try XCTUnwrap(Data(base64Encoded: encoded, options: .ignoreUnknownCharacters))
-        let reader = try ArchiveReader.open(data: data)
+        let reader = try ArchiveReader.open(data: TestFixtures.base64("rar4/kaito-audio.rar"))
         let expected = Data((0..<65_536).map { UInt8(truncatingIfNeeded: $0 * 3 + $0 / 79) })
         XCTAssertEqual(try reader.read(reader.entries[0]), expected)
     }

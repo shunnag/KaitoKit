@@ -439,6 +439,7 @@ final class SevenZipFilterTests: XCTestCase {
         )
     }
 
+    /// 空白と改行だけを除いて解き、ほかの文字があれば throw する。TestFixtures.base64 は読み飛ばす。
     private func fixtureBytes(_ name: String) throws -> [UInt8] {
         let url = TestFixtures.url("sevenzip/\(name).b64")
         let text = try String(contentsOf: url, encoding: .utf8)

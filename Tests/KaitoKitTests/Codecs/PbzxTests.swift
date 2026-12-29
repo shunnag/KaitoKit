@@ -31,7 +31,7 @@ final class PbzxTests: XCTestCase {
     }
 
     private func fixture(_ file: String) throws -> Data {
-        try XCTUnwrap(Data(base64Encoded: Data(contentsOf: root.appendingPathComponent(file)), options: .ignoreUnknownCharacters))
+        try TestFixtures.base64(contentsOf: root.appendingPathComponent(file))
     }
 
 

@@ -28,9 +28,8 @@ final class CabLZXTests: XCTestCase {
         try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: directory.appendingPathComponent("manifest.json")))
     }
     private func archive(_ fixture: Fixture, at directory: URL) throws -> Data {
-        let bytes = try Data(contentsOf: directory.appendingPathComponent(fixture.archive))
-        let data = fixture.archive.hasSuffix(".b64")
-            ? try XCTUnwrap(Data(base64Encoded: bytes, options: .ignoreUnknownCharacters)) : bytes
+        let url = directory.appendingPathComponent(fixture.archive)
+        let data = fixture.archive.hasSuffix(".b64") ? try TestFixtures.base64(contentsOf: url) : try Data(contentsOf: url)
         XCTAssertEqual(data.sha256Hex, fixture.cab_sha256, fixture.name)
         return data
     }

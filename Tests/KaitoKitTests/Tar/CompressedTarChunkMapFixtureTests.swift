@@ -55,8 +55,7 @@ final class CompressedTarChunkMapFixtureTests: XCTestCase {
         let fixtureOS = try String(contentsOf: root.appendingPathComponent("macos-version.txt"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
         for name in ["gz.tgz", "strgz.tgz", "bz.tbz", "strbz.tbz", "xz.txz", "strxz.txz"] {
             if name.hasSuffix("txz"), os != fixtureOS { print("TAR-FRAMING skip xz byte identity: OS \(os) != \(fixtureOS)"); continue }
-            let text = try String(contentsOf: root.appendingPathComponent(name + ".b64"), encoding: .utf8)
-            let archive = try XCTUnwrap(Data(base64Encoded: text, options: .ignoreUnknownCharacters))
+            let archive = try TestFixtures.base64("tar-edit/" + name)
             let reader = try ArchiveReader.open(data: archive)
             let tar = try reader.read(XCTUnwrap(reader.entries.first))
             let actual: Data

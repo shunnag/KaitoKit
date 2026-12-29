@@ -701,25 +701,15 @@ final class LHAIntegrationTests: XCTestCase {
 
     func testCheckedInISCStaticHuffmanFixtures() throws {
         let fixtures = [
-            ("lh4-small.lzh.b64", "-lh4-"),
-            ("lh6-small.lzh.b64", "-lh6-"),
-            ("lh7-small.lzh.b64", "-lh7-"),
+            ("lh4-small.lzh", "-lh4-"),
+            ("lh6-small.lzh", "-lh6-"),
+            ("lh7-small.lzh", "-lh7-"),
         ]
         let expectedDigest =
             "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643"
-        let directory = ZipTestSupport.repositoryRoot
-            .appendingPathComponent("Tests/Fixtures/lha", isDirectory: true)
 
         for (fixture, method) in fixtures {
-            let encoded = try String(
-                contentsOf: directory.appendingPathComponent(fixture),
-                encoding: .utf8
-            )
-            let archive = try XCTUnwrap(
-                Data(base64Encoded: encoded, options: .ignoreUnknownCharacters),
-                fixture
-            )
-            let reader = try ArchiveReader.open(data: archive)
+            let reader = try ArchiveReader.open(data: TestFixtures.base64("lha/" + fixture))
             let entry = try XCTUnwrap(reader.entries.first, fixture)
             XCTAssertEqual(reader.entries.count, 1, fixture)
             XCTAssertEqual(entry.methodDescription, method, fixture)
@@ -735,12 +725,10 @@ final class LHAIntegrationTests: XCTestCase {
 
     func testCheckedInStaticHuffmanPayloadMutantsCompleteBoundedly() throws {
         let fixtureNames = [
-            "lh4-small.lzh.b64",
-            "lh6-small.lzh.b64",
-            "lh7-small.lzh.b64",
+            "lh4-small.lzh",
+            "lh6-small.lzh",
+            "lh7-small.lzh",
         ]
-        let fixtureDirectory = ZipTestSupport.repositoryRoot
-            .appendingPathComponent("Tests/Fixtures/lha", isDirectory: true)
         let limits = ReadLimits(
             maxEntrySize: 32 * 1_024,
             maxTotalUncompressedSize: 64 * 1_024,
@@ -759,14 +747,7 @@ final class LHAIntegrationTests: XCTestCase {
         var seeds: [(archive: Data, range: Range<Int>)] = []
 
         for fixtureName in fixtureNames {
-            let encoded = try String(
-                contentsOf: fixtureDirectory.appendingPathComponent(fixtureName),
-                encoding: .utf8
-            )
-            let archive = try XCTUnwrap(
-                Data(base64Encoded: encoded, options: .ignoreUnknownCharacters),
-                fixtureName
-            )
+            let archive = try TestFixtures.base64("lha/" + fixtureName)
             let reader = try ArchiveReader.open(data: archive, options: options)
             let entry = try XCTUnwrap(reader.entries.first, fixtureName)
             let dataOffset = try XCTUnwrap(

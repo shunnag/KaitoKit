@@ -28,7 +28,7 @@ final class LHAPublicValueGoldenTests: XCTestCase {
         for archive in archives {
             let name = archive.lastPathComponent.replacingOccurrences(of: ".lzh.b64", with: "")
             let fixture = try LHAFrozenFixtures.named(name)
-            let data = try XCTUnwrap(Data(base64Encoded: Data(contentsOf: archive), options: .ignoreUnknownCharacters))
+            let data = try TestFixtures.base64(contentsOf: archive)
             XCTAssertEqual(data, try LHAFrozenFixtures.bytes(fixture), name)
             let url = directory.appendingPathComponent(name + ".lzh")
             try data.write(to: url)

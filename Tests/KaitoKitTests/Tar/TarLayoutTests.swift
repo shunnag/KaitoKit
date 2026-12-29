@@ -39,8 +39,7 @@ final class TarLayoutTests: XCTestCase {
         var options = ReaderOptions(recoverDamagedArchives: true); options.recordsTarEditLayout = true
         let recovered = try XCTUnwrap(ArchiveReader.open(data: tar, options: options).tarEditingSnapshot())
         XCTAssertNil(recovered.layout); XCTAssertEqual(recovered.layoutUnavailableReason, .recoveryMode)
-        let path = TarGoldenCorpus.repository.appendingPathComponent("Tests/Fixtures/appledouble/mac.tar.b64")
-        let data = try XCTUnwrap(Data(base64Encoded: String(contentsOf: path, encoding: .utf8), options: .ignoreUnknownCharacters))
+        let data = try TestFixtures.base64("appledouble/mac.tar")
         for policy: AppleDoublePolicy in [.merge, .hide] {
             var opts = ReaderOptions(appleDoublePolicy: policy); opts.recordsTarEditLayout = true
             let wrapped = try XCTUnwrap(ArchiveReader.open(data: data, options: opts).tarEditingSnapshot())

@@ -12,11 +12,9 @@ final class TarEditDifferentialFuzzTests: XCTestCase {
             ("tar.gz", try CompressedTarFramingTestSupport.gzip(image, chunkSize: 2048).data),
             ("tar.bz2", try CompressedTarFramingTestSupport.bzip2(image, level: 1, chunkSize: 2048).data),
             ("tar.xz", try CompressedTarFramingTestSupport.xz(image, chunkSize: 2048).data)]
-        let root = TarGoldenCorpus.repository.appendingPathComponent("Tests/Fixtures/tar-edit")
         for (name, ext) in [("third-gzip.tar.gz", "tar.gz"), ("third-bzip2.tar.bz2", "tar.bz2"),
                             ("third-bsdtar.tar.xz", "tar.xz"), ("third-xz-crc32.tar.xz", "tar.xz"), ("third-xz-crc64.tar.xz", "tar.xz")] {
-            let text = try String(contentsOf: root.appendingPathComponent(name + ".b64"), encoding: .utf8)
-            seeds.append((ext, try XCTUnwrap(Data(base64Encoded: text, options: .ignoreUnknownCharacters))))
+            seeds.append((ext, try TestFixtures.base64("tar-edit/" + name)))
         }
         var state: UInt64 = 0x7351_2a9c_e82b_106d
         func next(_ limit: Int) -> Int {

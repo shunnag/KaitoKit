@@ -24,10 +24,14 @@ enum TestFixtures {
 
     /// `<relativePath>.b64` を読み、base64 を解いたバイト列を返す。改行など base64 以外の文字は無視する。
     static func base64(_ relativePath: String) throws -> Data {
-        let encoded = try Data(contentsOf: url(relativePath + ".b64"))
-        return try XCTUnwrap(
-            Data(base64Encoded: encoded, options: .ignoreUnknownCharacters),
-            "invalid base64 fixture: \(relativePath).b64"
+        try base64(contentsOf: url(relativePath + ".b64"))
+    }
+
+    /// manifest や directory の一覧から得た、拡張子まで含む場所の `.b64` を読む。解き方は `base64(_:)` と同じ。
+    static func base64(contentsOf url: URL) throws -> Data {
+        try XCTUnwrap(
+            Data(base64Encoded: Data(contentsOf: url), options: .ignoreUnknownCharacters),
+            "invalid base64 fixture: \(url.path)"
         )
     }
 

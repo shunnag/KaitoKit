@@ -304,6 +304,37 @@ final class WIMParallelResourceTests: XCTestCase {
         }
     }
 
+    /// 予算を等分した reader だけで worker が埋まる時は、中くらいの file を直列で読む。reader が少なければ、また全部の reader が
+    /// 並べる葉の数を file が越えれば、葉を使う。
+    func testReadersThatFillTheWorkersReadMediumFilesSerially() throws {
+        let threads = 2, budget = ParallelDecodeMemoryBudget(capacity: 64 << 20)
+        try XCTSkipIf(LeafDecodePool.shared.capacity < threads, "needs two workers")
+        func leaves(_ resource: Resource, readers: Int) throws -> Int {
+            try ParallelDecodeMemoryBudget.$active.withValue(budget) {
+                let primary = try ArchiveReader.open(data: resource.archive(), options: ReaderOptions(decodeThreads: threads))
+                let reader = try primary.reopen(parallelDecodeMemory: UInt64(budget.capacity / readers))
+                return try self.leaves { XCTAssertTrue(try reader.read(reader.entries[0]) == resource.plain, resource.name) }
+            }
+        }
+        // 256 KiB の葉で 3〜5 個と 6 個。三つの reader が二つずつ並べると 6 個になる。
+        for (medium, large) in [(try Self.lzx(count: 24), try Self.lzx(count: 48)), (try Self.xpress(count: 24), try Self.xpress(count: 48)),
+                                (try Self.xpress4K(count: 150), try Self.xpress4K(count: 384)), (try Self.xpress64K(count: 18), try Self.xpress64K(count: 24))] {
+            XCTAssertGreaterThan(try leaves(medium, readers: 1), 1, medium.name)
+            XCTAssertEqual(try leaves(medium, readers: 3), 0, medium.name)
+            XCTAssertGreaterThan(try leaves(large, readers: 3), 1, large.name)
+        }
+        XCTAssertEqual(try leaves(Self.lzx(count: 24), readers: 2), 0)
+        // open で読む metadata は一度だけなので、予算の分け方によらず葉を使う。
+        var builder = WIMImageBuilder(compression: .xpress)
+        builder.compressesMetadata = true
+        for file in 0..<9_000 { builder.file("file-\(file).txt", resource: nil) }
+        let options = ReaderOptions(limits: ReadLimits(parallelDecodeMemory: 8 << 20), decodeThreads: threads)
+        let opened = try ParallelDecodeMemoryBudget.$active.withValue(budget) {
+            try self.leaves { XCTAssertEqual(try ArchiveReader.open(data: builder.build(), options: options).entries.count, 9_000) }
+        }
+        XCTAssertGreaterThan(opened, 1)
+    }
+
     /// 一つの葉は 256 KiB 分の chunk を展開する。
     func testLeavesTakeSeveralChunks() throws {
         for resource in try Self.resources() {
@@ -517,9 +548,9 @@ final class WIMParallelResourceTests: XCTestCase {
         return ReadersRun(milliseconds: elapsed, cpu: used, waits: waits, digests: tally.digests.withLock { $0 })
     }
 
-    /// 0.5〜2 MiB の file が 128 個並ぶ WIM。
+    /// 0.5〜2 MiB の file が 128 個並ぶ WIM と、その最後に 64 MiB の file を足した WIM。
     private static func mediumWIMArchives() throws -> [(name: String, data: Data)] {
-        func archive(_ counts: ClosedRange<Int>, _ make: (Int) throws -> Resource) throws -> Data {
+        func archive(_ counts: ClosedRange<Int>, last: Int? = nil, _ make: (Int) throws -> Resource) throws -> Data {
             let first = try make(counts.lowerBound)
             var builder = WIMImageBuilder(compression: first.compression, chunkSize: first.chunkSize), known: [Int: Int] = [:]
             for file in 0..<128 {
@@ -530,10 +561,15 @@ final class WIMParallelResourceTests: XCTestCase {
                 }
                 builder.file("file\(file).bin", resource: known[count])
             }
+            if let last {
+                let resource = try make(last)
+                builder.file("last.bin", resource: builder.add(WIMImageBuilder.Resource(chunks: resource.chunks, plain: resource.plain)))
+            }
             return builder.build()
         }
         return [("wim-lzx", try archive(16...64) { try lzx(count: $0) }), ("wim-xpress", try archive(16...64) { try xpress(count: $0) }),
-                ("wim-xpress-4k", try archive(128...512) { try xpress4K(count: $0) })]
+                ("wim-xpress-4k", try archive(128...512) { try xpress4K(count: $0) }),
+                ("wim-lzx-large-last", try archive(16...64, last: 2_048) { try lzx(count: $0) })]
     }
 
     /// 前から pool を使っていた形式の、同じ大きさの file の書庫。道具が無い形式は省く。

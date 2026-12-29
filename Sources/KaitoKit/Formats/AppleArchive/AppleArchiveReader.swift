@@ -14,7 +14,8 @@ import System
 ///
 /// 参照: macOS SDK の公開 header（AppleArchive/AADefs.h・AAByteStream.h・AAFlagSet.h）と
 /// AppleArchive.framework（2026-12-01 の判断 7 で利用を認めた）。header の解釈は framework の
-/// `ArchiveHeader(withAAEncodedData:)` に任せ、ここでは field の意味づけと上限の照合だけを行う。
+/// `ArchiveHeader(withAAEncodedData:)` に任せ、ここでは field の意味づけと上限の照合、framework が trap する
+/// 値の検査だけを行う。
 ///
 /// - `DAT` を持たない通常 file は、同じ `HLC` / `CLC` / `SLC` cluster の `DAT` を持つ entry の中身を
 ///   共有する。共有先が無く `SIZ` が 0 より大きいとき（`aa manifest` の出力など）は一覧に出し、
@@ -61,6 +62,53 @@ final class AppleArchiveReader: FormatReader {
         let acl = ArchiveHeader.FieldKey("ACL")
         let sh2 = ArchiveHeader.FieldKey("SH2")
         let cks = ArchiveHeader.FieldKey("CKS")
+    }
+
+    /// 符号化された header を先頭から辿り、field の key を一つずつ確かめる。
+    ///
+    /// framework の parser は key の 3 byte を調べずに header を受け入れるが、Swift の `ArchiveHeader` は
+    /// 制御文字（0x00〜0x1F）か ASCII でない byte を含む key の field を取り出すと trap する。field を
+    /// 取り出す直前に同じ field をここで確かめ、それより前の field の誤りが先に出る順を保つ。
+    private struct FieldKeyCheck {
+        private let header: [UInt8]
+        private var position = 6
+
+        init(header: [UInt8]) { self.header = header }
+
+        mutating func checkNext() throws {
+            guard header.count - position >= 4 else { throw Self.undecodable }
+            guard header[position..<(position + 3)].allSatisfy({ (0x20...0x7F).contains($0) }) else {
+                throw KaitoError.malformed("Apple Archive entry header field key is invalid")
+            }
+            let valueSize: Int
+            switch header[position + 3] {
+            case UInt8(ascii: "*"): valueSize = 0  // flag
+            case UInt8(ascii: "1"): valueSize = 1  // uint
+            case UInt8(ascii: "2"): valueSize = 2
+            case UInt8(ascii: "4"): valueSize = 4
+            case UInt8(ascii: "8"): valueSize = 8
+            case UInt8(ascii: "A"): valueSize = 2  // blob の大きさ
+            case UInt8(ascii: "B"): valueSize = 4
+            case UInt8(ascii: "C"): valueSize = 8
+            case UInt8(ascii: "F"): valueSize = 4  // hash（CRC32・SHA-1・SHA-256・SHA-384・SHA-512）
+            case UInt8(ascii: "G"): valueSize = 20
+            case UInt8(ascii: "H"): valueSize = 32
+            case UInt8(ascii: "I"): valueSize = 48
+            case UInt8(ascii: "J"): valueSize = 64
+            case UInt8(ascii: "S"): valueSize = 8  // timespec（秒だけ・秒と nanosecond）
+            case UInt8(ascii: "T"): valueSize = 12
+            case UInt8(ascii: "P"):                // string（16 bit の長さが先に付く）
+                guard header.count - position >= 6 else { throw Self.undecodable }
+                valueSize = 2 + Int(LittleEndian.uint16(header, at: position + 4))
+            default:
+                throw Self.undecodable
+            }
+            position += 4 + valueSize
+        }
+
+        /// framework が header を受け入れないときの誤り。受け入れた header をここで辿れないとき（今の framework では
+        /// 起きない）も同じにする。
+        static let undecodable = KaitoError.malformed("Apple Archive entry header could not be decoded")
     }
 
     private struct BlobRecord: Sendable {
@@ -324,7 +372,7 @@ final class AppleArchiveReader: FormatReader {
             }
             let headerBytes = try readAt(offset, headerLength)
             guard let header = headerBytes.withUnsafeBufferPointer({ ArchiveHeader(withAAEncodedData: $0) }) else {
-                throw KaitoError.malformed("Apple Archive entry header could not be decoded")
+                throw FieldKeyCheck.undecodable
             }
 
             // blob 領域を header 内の定義順に走査し、DAT 位置と次 header 位置を確定する。
@@ -345,8 +393,10 @@ final class AppleArchiveReader: FormatReader {
             var expectedCksum: UInt32?
             var expectedSHA256: String?
 
-            for field in header {
-                switch field {
+            var keyCheck = FieldKeyCheck(header: headerBytes)
+            for index in header.indices {
+                try keyCheck.checkNext()
+                switch header[index] {
                 case let .blob(key, size, _):
                     let next = try Checked.add(cursor, size)
                     guard next <= decompressedLength else { throw KaitoError.truncated }

@@ -126,19 +126,7 @@ struct ZipFixtureLayout {
     let zip64LocatorOffset: Int?
 }
 
-struct ZipCommandResult {
-    let terminationStatus: Int32
-    let standardOutput: Data
-    let standardError: Data
-
-    var succeeded: Bool { terminationStatus == 0 }
-
-    var diagnostics: String {
-        let output = String(decoding: standardOutput, as: UTF8.self)
-        let error = String(decoding: standardError, as: UTF8.self)
-        return [output, error].filter { !$0.isEmpty }.joined(separator: "\n")
-    }
-}
+typealias ZipCommandResult = TestProcessResult
 
 enum ZipTestSupport {
     static func checkedInFixture(_ relativePath: String) throws -> Data { try TestFixtures.base64(relativePath) }
@@ -218,58 +206,11 @@ enum ZipTestSupport {
         currentDirectory: URL? = nil,
         standardInput: Data? = nil
     ) throws -> ZipCommandResult {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = arguments
-        process.currentDirectoryURL = currentDirectory
-        return try capture(process, standardInput: standardInput)
+        try TestProcess.run(executable, arguments: arguments, currentDirectory: currentDirectory, standardInput: standardInput)
     }
 
-    /// Capture to files so a child cannot block on a full output pipe while we
-    /// wait for it. Keep the Process available to callers that check exit reasons.
-    static func capture(
-        _ process: Process,
-        standardInput: Data? = nil
-    ) throws -> ZipCommandResult {
-        let capture = try temporaryDirectory(label: "command-output")
-        defer { try? FileManager.default.removeItem(at: capture) }
-        let outputURL = capture.appendingPathComponent("stdout")
-        let errorURL = capture.appendingPathComponent("stderr")
-        guard FileManager.default.createFile(atPath: outputURL.path, contents: nil),
-              FileManager.default.createFile(atPath: errorURL.path, contents: nil) else {
-            throw ZipTestSupportError.fixture("could not create command capture files")
-        }
-        let outputHandle = try FileHandle(forWritingTo: outputURL)
-        let errorHandle = try FileHandle(forWritingTo: errorURL)
-        defer {
-            try? outputHandle.close()
-            try? errorHandle.close()
-        }
-
-        var inputHandle: FileHandle?
-        defer { try? inputHandle?.close() }
-        if let standardInput {
-            let inputURL = capture.appendingPathComponent("stdin")
-            try standardInput.write(to: inputURL)
-            let handle = try FileHandle(forReadingFrom: inputURL)
-            inputHandle = handle
-            process.standardInput = handle
-        } else {
-            process.standardInput = FileHandle.nullDevice
-        }
-        process.standardOutput = outputHandle
-        process.standardError = errorHandle
-        try process.run()
-        process.waitUntilExit()
-        try inputHandle?.close()
-        try outputHandle.synchronize()
-        try errorHandle.synchronize()
-
-        return ZipCommandResult(
-            terminationStatus: process.terminationStatus,
-            standardOutput: try Data(contentsOf: outputURL),
-            standardError: try Data(contentsOf: errorURL)
-        )
+    static func capture(_ process: Process, standardInput: Data? = nil) throws -> ZipCommandResult {
+        try TestProcess.capture(process, standardInput: standardInput)
     }
 
     @discardableResult
@@ -279,18 +220,8 @@ enum ZipTestSupport {
         currentDirectory: URL? = nil,
         standardInput: Data? = nil
     ) throws -> ZipCommandResult {
-        let result = try run(
-            executable,
-            arguments: arguments,
-            currentDirectory: currentDirectory,
-            standardInput: standardInput
-        )
-        guard result.succeeded else {
-            throw ZipTestSupportError.commandFailed(
-                "\(executable) exited with \(result.terminationStatus): \(result.diagnostics)"
-            )
-        }
-        return result
+        try TestProcess.checkedRun(executable, arguments: arguments, currentDirectory: currentDirectory,
+                                   standardInput: standardInput)
     }
 
     static func makeInfoZip(

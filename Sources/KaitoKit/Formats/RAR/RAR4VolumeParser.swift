@@ -386,10 +386,7 @@ enum RAR4VolumeParser {
             throw KaitoError.malformed("short RAR4 common header")
         }
         let expected = LittleEndian.uint16(header, at: 0)
-        var checksum = CRC32()
-        // The count was checked above; the update reads the array in place.
-        header.withUnsafeBytes { checksum.update(UnsafeRawBufferPointer(rebasing: $0[2...])) }
-        let actual = UInt16(truncatingIfNeeded: checksum.value)
+        let actual = UInt16(truncatingIfNeeded: CRC32.checksum(Array(header.dropFirst(2))))
         guard actual == expected else {
             throw KaitoError.malformed(
                 "RAR4 header CRC mismatch at offset \(offset)"

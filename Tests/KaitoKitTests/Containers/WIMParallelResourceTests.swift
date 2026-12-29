@@ -304,31 +304,41 @@ final class WIMParallelResourceTests: XCTestCase {
         }
     }
 
-    /// 予算を等分した reader だけで worker が埋まる時は、中くらいの file を直列で読む。reader が少なければ、また全部の reader が
-    /// 並べる葉の数を file が越えれば、葉を使う。
+    /// 予算を等分した reader だけで worker が埋まる時は、worker に葉を一つずつ配れる大きさまでの file を直列で読む。その境は reader の
+    /// 数で動かない。reader が少なければ、また予算の取り分から reader の数が分からなければ、葉を使う。
     func testReadersThatFillTheWorkersReadMediumFilesSerially() throws {
-        let threads = 2, budget = ParallelDecodeMemoryBudget(capacity: 64 << 20)
-        try XCTSkipIf(LeafDecodePool.shared.capacity < threads, "needs two workers")
-        func leaves(_ resource: Resource, readers: Int) throws -> Int {
+        let budget = ParallelDecodeMemoryBudget(capacity: 64 << 20), workers = LeafDecodePool.shared.capacity
+        try XCTSkipIf(workers < 2, "needs two workers")
+        func leaves(_ resource: Resource, threads: Int, share: Int) throws -> Int {
             try ParallelDecodeMemoryBudget.$active.withValue(budget) {
                 let primary = try ArchiveReader.open(data: resource.archive(), options: ReaderOptions(decodeThreads: threads))
-                let reader = try primary.reopen(parallelDecodeMemory: UInt64(budget.capacity / readers))
+                let reader = try primary.reopen(parallelDecodeMemory: UInt64(share))
                 return try self.leaves { XCTAssertTrue(try reader.read(reader.entries[0]) == resource.plain, resource.name) }
             }
         }
-        // 256 KiB の葉で 3〜5 個と 6 個。三つの reader が二つずつ並べると 6 個になる。
-        for (medium, large) in [(try Self.lzx(count: 24), try Self.lzx(count: 48)), (try Self.xpress(count: 24), try Self.xpress(count: 48)),
-                                (try Self.xpress4K(count: 150), try Self.xpress4K(count: 384)), (try Self.xpress64K(count: 18), try Self.xpress64K(count: 24))] {
-            XCTAssertGreaterThan(try leaves(medium, readers: 1), 1, medium.name)
-            XCTAssertEqual(try leaves(medium, readers: 3), 0, medium.name)
-            XCTAssertGreaterThan(try leaves(large, readers: 3), 1, large.name)
+        // 一つの葉になる chunk の数。
+        let formats: [(chunksPerLeaf: Int, make: (Int) throws -> Resource)] = [
+            (8, { try Self.lzx(count: $0) }), (8, { try Self.xpress(count: $0) }), (64, { try Self.xpress4K(count: $0) }), (4, { try Self.xpress64K(count: $0) }),
+        ]
+        for threads in [2, 4] where threads <= workers {
+            // 16 chunk に満たない resource は、いつも直列で読む。
+            for (chunksPerLeaf, make) in formats where chunksPerLeaf * threads >= 16 {
+                let medium = try make(chunksPerLeaf * threads), large = try make(chunksPerLeaf * threads + 1), name = "\(medium.name) threads=\(threads)"
+                for readers in [1, threads - 1] {
+                    XCTAssertEqual(try leaves(medium, threads: threads, share: budget.capacity / readers), threads, "\(name) readers=\(readers)")
+                }
+                XCTAssertEqual(try leaves(medium, threads: threads, share: 2 * budget.capacity), threads, name)
+                for readers in [threads, threads + 1, 8 * threads] {
+                    XCTAssertEqual(try leaves(medium, threads: threads, share: budget.capacity / readers), 0, "\(name) readers=\(readers)")
+                    XCTAssertEqual(try leaves(large, threads: threads, share: budget.capacity / readers), threads + 1, "\(name) readers=\(readers)")
+                }
+            }
         }
-        XCTAssertEqual(try leaves(Self.lzx(count: 24), readers: 2), 0)
         // open で読む metadata は一度だけなので、予算の分け方によらず葉を使う。
         var builder = WIMImageBuilder(compression: .xpress)
         builder.compressesMetadata = true
         for file in 0..<9_000 { builder.file("file-\(file).txt", resource: nil) }
-        let options = ReaderOptions(limits: ReadLimits(parallelDecodeMemory: 8 << 20), decodeThreads: threads)
+        let options = ReaderOptions(limits: ReadLimits(parallelDecodeMemory: 8 << 20), decodeThreads: 2)
         let opened = try ParallelDecodeMemoryBudget.$active.withValue(budget) {
             try self.leaves { XCTAssertEqual(try ArchiveReader.open(data: builder.build(), options: options).entries.count, 9_000) }
         }

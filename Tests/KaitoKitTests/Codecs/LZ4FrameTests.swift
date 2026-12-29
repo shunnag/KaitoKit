@@ -642,9 +642,6 @@ final class LZ4FrameTests: XCTestCase {
         XCTAssertTrue(cancelled)
     }
 
-    private func word(_ value: UInt32) -> Data {
-        Data((0..<4).map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) })
-    }
     private func frame(flags: UInt8, blockDescriptor: UInt8, optional: Data = Data(), blocks: Data = Data()) -> Data {
         let descriptor = [flags, blockDescriptor] + Array(optional)
         let check = UInt8(truncatingIfNeeded: XXH32.digest(descriptor) >> 8)
@@ -661,10 +658,11 @@ private struct LZ4PartialSource: ByteSource {
     }
 }
 
+private func word(_ value: UInt32) -> Data {
+    Data(value.littleEndianBytes)
+}
+
 private func lz4IndependentTestFrame(blocks: [Data]) -> Data {
-    func word(_ value: UInt32) -> Data {
-        Data((0..<4).map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) })
-    }
     let descriptor: [UInt8] = [0x60, 0x40]
     let check = UInt8(truncatingIfNeeded: XXH32.digest(descriptor) >> 8)
     let encoded = blocks.reduce(into: Data()) { result, block in

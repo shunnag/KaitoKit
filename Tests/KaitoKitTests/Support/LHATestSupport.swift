@@ -284,7 +284,7 @@ enum LHATestSupport {
         guard bytes.count <= Int(UInt16.max), bytes.count & 0xff != 0 else {
             throw KaitoError.malformed("test level-2 LHA header size")
         }
-        writeUInt16LE(UInt16(bytes.count), in: &bytes, at: 0)
+        bytes.putLittleEndian(UInt16(bytes.count), at: 0)
 
         if entry.includeLevel2HeaderCRC {
             // The common extension is first: its two payload bytes are at 27...28.
@@ -294,7 +294,7 @@ enum LHATestSupport {
             bytes[27] = 0
             bytes[28] = 0
             let headerCRC = CRC16.checksum(bytes)
-            writeUInt16LE(headerCRC, in: &bytes, at: 27)
+            bytes.putLittleEndian(headerCRC, at: 27)
         }
         return Data(bytes)
     }
@@ -330,7 +330,7 @@ enum LHATestSupport {
         guard bytes.count <= Int(UInt32.max) else {
             throw KaitoError.limitExceeded("test level-3 LHA header size")
         }
-        writeUInt32LE(UInt32(bytes.count), in: &bytes, at: 24)
+        bytes.putLittleEndian(UInt32(bytes.count), at: 24)
 
         if entry.includeLevel2HeaderCRC {
             // The first common extension starts at byte 32. Its CRC payload is
@@ -341,7 +341,7 @@ enum LHATestSupport {
             bytes[33] = 0
             bytes[34] = 0
             let headerCRC = CRC16.checksum(bytes)
-            writeUInt16LE(headerCRC, in: &bytes, at: 33)
+            bytes.putLittleEndian(headerCRC, at: 33)
         }
         return Data(bytes)
     }
@@ -416,25 +416,5 @@ enum LHATestSupport {
 
     static func appendUInt64LE(_ value: UInt64, to bytes: inout [UInt8]) {
         bytes.appendLittleEndian(value)
-    }
-
-    private static func writeUInt16LE(
-        _ value: UInt16,
-        in bytes: inout [UInt8],
-        at offset: Int
-    ) {
-        bytes[offset] = UInt8(truncatingIfNeeded: value)
-        bytes[offset + 1] = UInt8(truncatingIfNeeded: value >> 8)
-    }
-
-    private static func writeUInt32LE(
-        _ value: UInt32,
-        in bytes: inout [UInt8],
-        at offset: Int
-    ) {
-        bytes[offset] = UInt8(truncatingIfNeeded: value)
-        bytes[offset + 1] = UInt8(truncatingIfNeeded: value >> 8)
-        bytes[offset + 2] = UInt8(truncatingIfNeeded: value >> 16)
-        bytes[offset + 3] = UInt8(truncatingIfNeeded: value >> 24)
     }
 }

@@ -807,7 +807,7 @@ struct UDFImageBuilder {
         // MARK: bytes
 
         static func put<T: FixedWidthInteger>(_ bytes: inout [UInt8], _ offset: Int, _ value: T) {
-            for index in 0..<MemoryLayout<T>.size { bytes[offset + index] = UInt8(truncatingIfNeeded: value >> (8 * index)) }
+            bytes.putLittleEndian(value, at: offset)
         }
 
         /// 3/7.2 の tag（先頭 16 byte）を付ける。

@@ -19,7 +19,7 @@ final class UDFDirectoryTableBoundTests: XCTestCase {
     }
 
     private static func put<T: FixedWidthInteger>(_ bytes: inout [UInt8], _ offset: Int, _ value: T) {
-        for index in 0..<MemoryLayout<T>.size { bytes[offset + index] = UInt8(truncatingIfNeeded: value >> (8 * index)) }
+        bytes.putLittleEndian(value, at: offset)
     }
 
     /// `image` の `icb` にある FE を、本文が `extents` で情報長が `length`（既定は extent の合計）のものに替える。`blocks` は

@@ -11,7 +11,7 @@ enum SevenZipEditTestBytes {
         }
     }
     static func little<T: FixedWidthInteger>(_ value: T) -> [UInt8] {
-        (0..<MemoryLayout<T>.size).map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) }
+        value.littleEndianBytes
     }
     static func archive(header: [UInt8], packed: [UInt8] = []) -> Data {
         let start = little(UInt64(packed.count)) + little(UInt64(header.count)) + little(CRC32.checksum(header))

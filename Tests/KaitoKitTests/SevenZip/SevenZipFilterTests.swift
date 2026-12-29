@@ -97,8 +97,8 @@ final class SevenZipFilterTests: XCTestCase {
             (0x2008, 0x9400_0000, 0x9400_0802),
         ]
         for (offset, decoded, filtered) in words {
-            putUInt32LE(decoded, into: &original, at: offset)
-            putUInt32LE(filtered, into: &encoded, at: offset)
+            original.putLittleEndian(decoded, at: offset)
+            encoded.putLittleEndian(filtered, at: offset)
         }
         try assertBranchDecode(encoded: encoded, expected: original, filter: .arm64)
     }
@@ -110,8 +110,8 @@ final class SevenZipFilterTests: XCTestCase {
                 let instruction = (prefix << 24) | 0x1234
                 var encoded = [UInt8](repeating: 0, count: 83)
                 var expected = encoded
-                putUInt32LE(instruction, into: &encoded, at: offset)
-                putUInt32LE(instruction - UInt32(offset / 4), into: &expected, at: offset)
+                encoded.putLittleEndian(instruction, at: offset)
+                expected.putLittleEndian(instruction - UInt32(offset / 4), at: offset)
                 try assertBranchDecode(encoded: encoded, expected: expected, filter: .arm64)
             }
         }
@@ -503,17 +503,6 @@ final class SevenZipFilterTests: XCTestCase {
             }
         }
         return result
-    }
-
-    private func putUInt32LE(
-        _ value: UInt32,
-        into bytes: inout [UInt8],
-        at offset: Int
-    ) {
-        bytes[offset] = UInt8(truncatingIfNeeded: value)
-        bytes[offset + 1] = UInt8(truncatingIfNeeded: value >> 8)
-        bytes[offset + 2] = UInt8(truncatingIfNeeded: value >> 16)
-        bytes[offset + 3] = UInt8(truncatingIfNeeded: value >> 24)
     }
 
     private func base64(_ string: String) throws -> [UInt8] {

@@ -212,16 +212,16 @@ final class PPMdDifferentialTests: XCTestCase {
     }
 
     private func zipStream(_ archive: Data) throws -> Stream {
-        XCTAssertEqual(u16(archive, 8), 98)
-        let start = 30 + Int(u16(archive, 26)) + Int(u16(archive, 28))
-        let end = start + Int(u32(archive, 18))
-        return Stream(bytes: Data(archive[(start + 2)..<end]), size: UInt64(u32(archive, 22)),
-                      parameter: u16(archive, start))
+        XCTAssertEqual(archive.littleEndian(at: 8, as: UInt16.self), 98)
+        let start = 30 + Int(archive.littleEndian(at: 26, as: UInt16.self)) + Int(archive.littleEndian(at: 28, as: UInt16.self))
+        let end = start + Int(archive.littleEndian(at: 18, as: UInt32.self))
+        return Stream(bytes: Data(archive[(start + 2)..<end]), size: UInt64(archive.littleEndian(at: 22, as: UInt32.self)),
+                      parameter: archive.littleEndian(at: start))
     }
 
     private func sevenZipStream(_ archive: Data) throws -> Stream {
-        let headerOffset = 32 + Int(u64(archive, 12))
-        let headerSize = Int(u64(archive, 20))
+        let headerOffset = 32 + Int(archive.littleEndian(at: 12, as: UInt64.self))
+        let headerSize = Int(archive.littleEndian(at: 20, as: UInt64.self))
         let limits = ReadLimits()
         let header = try SevenZipHeaderParser.parse(bytes: Array(archive[headerOffset..<(headerOffset + headerSize)]),
             limits: limits, budget: SevenZipMetadataBudget(limit: limits.maxMetadataSize)) { _, _ in
@@ -241,7 +241,4 @@ final class PPMdDifferentialTests: XCTestCase {
         seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17
         return UInt8(truncatingIfNeeded: seed)
     }
-    private func u16(_ data: Data, _ i: Int) -> UInt16 { UInt16(data[i]) | UInt16(data[i + 1]) << 8 }
-    private func u32(_ data: Data, _ i: Int) -> UInt32 { UInt32(u16(data, i)) | UInt32(u16(data, i + 2)) << 16 }
-    private func u64(_ data: Data, _ i: Int) -> UInt64 { UInt64(u32(data, i)) | UInt64(u32(data, i + 4)) << 32 }
 }

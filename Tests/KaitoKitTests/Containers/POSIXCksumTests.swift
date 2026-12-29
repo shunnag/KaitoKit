@@ -98,7 +98,7 @@ extension POSIXCksumTests {
         /// 誤りにならずに終われる位置（各 entry の終わり）。
         private(set) var boundaries: [Int] = []
 
-        static func integer(_ value: some FixedWidthInteger) -> [UInt8] { withUnsafeBytes(of: value.littleEndian) { Array($0) } }
+        static func integer(_ value: some FixedWidthInteger) -> [UInt8] { value.littleEndianBytes }
         static func string(_ key: String, _ value: String) -> [UInt8] {
             Array((key + "P").utf8) + integer(UInt16(value.utf8.count)) + Array(value.utf8)
         }

@@ -233,8 +233,8 @@ final class ZipPPMdTests: XCTestCase {
         var changed = original
         let signature = Data([0x50, 0x4B, 0x01, 0x02])
         let central = try XCTUnwrap(changed.range(of: signature)).lowerBound
-        let size = u32(changed, central + 24) + 1
-        for i in 0..<4 { changed[central + 24 + i] = UInt8(truncatingIfNeeded: size >> (i * 8)) }
+        let size = changed.littleEndian(at: central + 24, as: UInt32.self) + 1
+        changed.putLittleEndian(size, at: central + 24)
         let reader = try ArchiveReader.open(data: changed)
         XCTAssertThrowsError(try reader.read(reader.entries[0])) { self.assertDecodeError($0) }
         // ローカルヘッダの整合性検査とは別に、model の root escape も検証する。
@@ -301,10 +301,11 @@ final class ZipPPMdTests: XCTestCase {
 
     private func packedFixture(_ index: Int) throws -> Packed {
         let archive = try fixture(Self.fixtures[index].0)
-        let offset = 30 + Int(u16(archive, 26)) + Int(u16(archive, 28))
-        let compressedSize = Int(u32(archive, 18))
+        let offset = 30 + Int(archive.littleEndian(at: 26, as: UInt16.self)) + Int(archive.littleEndian(at: 28, as: UInt16.self))
+        let compressedSize = Int(archive.littleEndian(at: 18, as: UInt32.self))
         return Packed(bytes: Data(archive[(offset + 2)..<(offset + compressedSize)]),
-                      parameter: u16(archive, offset), size: UInt64(u32(archive, 22)), crc: u32(archive, 14))
+                      parameter: archive.littleEndian(at: offset), size: UInt64(archive.littleEndian(at: 22, as: UInt32.self)),
+                      crc: archive.littleEndian(at: 14))
     }
 
     private func makeDecoder(_ packed: Packed, limit: UInt64 = 1 << 30) throws -> PPMdVarIDecoder {
@@ -317,12 +318,5 @@ final class ZipPPMdTests: XCTestCase {
         let url = TestFixtures.url("zip-ppmd/" + name + ".zip.b64")
         XCTAssertLessThanOrEqual(try Data(contentsOf: url).count, 40 * 1024)
         return try TestFixtures.base64(contentsOf: url)
-    }
-
-    private func u16(_ data: Data, _ offset: Int) -> UInt16 {
-        UInt16(data[offset]) | (UInt16(data[offset + 1]) << 8)
-    }
-    private func u32(_ data: Data, _ offset: Int) -> UInt32 {
-        UInt32(u16(data, offset)) | (UInt32(u16(data, offset + 2)) << 16)
     }
 }

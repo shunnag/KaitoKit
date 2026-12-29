@@ -124,8 +124,8 @@ final class Deflate64DifferentialTests: XCTestCase {
         try ZipTestSupport.makeSevenZip(sourceDirectory: temporary, paths: ["text.txt"],
                                        archiveURL: archive, method: "Deflate64")
         let zip = try Data(contentsOf: archive)
-        func u16(_ offset: Int) -> Int { Int(zip[offset]) | Int(zip[offset + 1]) << 8 }
-        func u32(_ offset: Int) -> Int { u16(offset) | u16(offset + 2) << 16 }
+        func u16(_ offset: Int) -> Int { Int(zip.littleEndian(at: offset, as: UInt16.self)) }
+        func u32(_ offset: Int) -> Int { Int(zip.littleEndian(at: offset, as: UInt32.self)) }
         XCTAssertEqual(u16(8), 9)
         let start = 30 + u16(26) + u16(28)
         let compressed = Data(zip[start..<(start + u32(18))])

@@ -181,7 +181,7 @@ final class LZ4DifferentialTests: XCTestCase {
     }
 
     private func word(_ value: UInt32) -> Data {
-        Data((0..<4).map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) })
+        Data(value.littleEndianBytes)
     }
 
     private func frame(_ block: [UInt8], flags: UInt8, blockDescriptor: UInt8 = 0x40) -> Data {

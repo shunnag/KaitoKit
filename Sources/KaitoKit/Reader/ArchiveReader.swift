@@ -409,11 +409,22 @@ public final class ArchiveReader {
         )
     }
 
+    /// 編集用の生値を公開できる 7z の reader。
+    private var sevenZipEditingReader: SevenZipReader? {
+        guard options.recordsSevenZipEditLayout, format == .sevenZip, isUnjoinedSingleSource else { return nil }
+        return reader as? SevenZipReader
+    }
+
     /// 保持済みの生値だけを返す。source の読取りや password の要求は行わない。
     @_spi(SevenZipEditLayout)
     public func sevenZipEditingSnapshot() -> SevenZipEditingSnapshot? {
-        guard options.recordsSevenZipEditLayout, format == .sevenZip, isUnjoinedSingleSource else { return nil }
-        return (reader as? SevenZipReader)?.editingSnapshot()
+        sevenZipEditingReader?.editingSnapshot()
+    }
+
+    /// `sevenZipEditingSnapshot()?.header.isEncrypted` と同じ値。main streams と file の値を作らずに求める。
+    @_spi(SevenZipEditLayout)
+    public func sevenZipHeaderIsEncrypted() -> Bool? {
+        sevenZipEditingReader?.editingHeader?.isEncrypted
     }
 
     /// AES の出力長までの圧縮済み平文。展開と出力 CRC の照合は行わない。

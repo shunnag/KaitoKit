@@ -195,6 +195,51 @@ final class UDFDirectoryTableBoundTests: XCTestCase {
         assertOpen(moved, limits: ReadLimits(), throws: .malformed("udf file identifier tag location"), "moved")
     }
 
+    // MARK: - 表の大きさ
+
+    /// root directory の FID の位置を調べる表。
+    private static func table(_ source: SparseSectorSource, limits: ReadLimits = ReadLimits()) throws -> [UInt32] {
+        let volume = try UDFVolume(source: source, limits: limits)
+        let icb = UDFAllocation(length: blockSize, type: 0, block: rootICB, partition: 0)
+        let (entry, block) = try UDFFileSystem.directEntry(icb: icb, volume: volume)
+        return try UDFFileSystem.extents(of: entry, partition: 0, icbBlock: block, volume: volume, blockTable: true).blocks
+    }
+
+    /// 30 bit の長さに収まる最大の extent（524,287 block）を並べても、表は既定の上限の 16 MiB の directory が使う 8,192 block を越えない。
+    func testTableDoesNotGrowWithTheDeclaredExtents() throws {
+        let largest = 524_287 * Self.blockSize
+        for type in [0, 1, 2] as [UInt8] {
+            for count in [1, 2, 4] {
+                let extents = [Extent](repeating: Extent(block: 100, length: largest, type: type), count: count)
+                let source = try Self.declaring(extents, in: Self.image(length: 600_000))
+                XCTAssertLessThanOrEqual(try Self.table(source).count, 8_192, "type \(type), \(count) extents")
+                assertOpen(source, limits: ReadLimits(), throws: .limitExceeded("size \(UInt64(count) * UInt64(largest)) exceeds limit 16777216"),
+                           "type \(type), \(count) extents")
+            }
+        }
+    }
+
+    func testTableHoldsTheBlocksOfTheLength() throws {
+        let hundred = [Extent(block: 10, length: 100 * Self.blockSize)]
+        let mixed = [Extent(block: 10, length: 2_048), Extent(length: 4_096, type: 1), Extent(block: 20, length: 1)]
+        let bytes = (0..<200).map { Extent(block: 10 + $0, length: 1) }
+        let unlimited = ReadLimits(maxMetadataSize: .max, maxTotalMetadataSize: .max)
+        let total = ReadLimits(maxMetadataSize: .max, maxTotalMetadataSize: 100_000)
+        let cases: [(name: String, extents: [Extent], length: UInt64?, limits: ReadLimits, table: [UInt32])] = [
+            ("empty", [], nil, Self.fourBlocks, []),
+            ("recorded and unrecorded", mixed, nil, Self.fourBlocks, [10, .max, .max, 20]),
+            ("part of an extent", hundred, 2_049, Self.fourBlocks, [10, 11]),
+            ("extents of one byte", bytes, nil, Self.fourBlocks, [10]),
+            ("at the limit", hundred, 8_192, Self.fourBlocks, [10, 11, 12, 13]),
+            ("over the limit", hundred, 8_193, Self.fourBlocks, []),
+            ("no limit", hundred, nil, unlimited, [UInt32](10..<110)),
+            ("over the total limit", hundred, nil, total, []),
+        ]
+        for (name, extents, length, limits, table) in cases {
+            XCTAssertEqual(try Self.table(Self.declaring(extents, length: length, in: Self.image()), limits: limits), table, name)
+        }
+    }
+
     // MARK: - extent の数
 
     /// 100 から 119 までの block が一つずつ離れ、120 が未使用の VAT。

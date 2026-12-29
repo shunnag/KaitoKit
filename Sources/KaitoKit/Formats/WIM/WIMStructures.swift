@@ -224,7 +224,7 @@ final class WIMResourceDecompressor: Decompressor {
         guard workers > 1, compression != .none, table.count >= Self.minimumParallelChunks else { return nil }
         let chunksPerUnit = max(1, Self.parallelUnitSize / chunkSize)
         let starts = stride(from: 0, to: table.count, by: chunksPerUnit)
-        guard !yieldsToOtherReaders || paysAmongReaders(units: starts.underestimatedCount) else { return nil }
+        guard !yieldsToOtherReaders || paysAmongReaders(units: (table.count - 1) / chunksPerUnit + 1) else { return nil }
         let reservation = limits.reserveParallelDecodeMemory()
         // 単位の列そのものも予算に数える。
         let overhead = (table.count / chunksPerUnit + 1).multipliedReportingOverflow(by: Self.unitOverhead)

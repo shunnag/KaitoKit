@@ -42,6 +42,50 @@ final class HeaderWindowByteSourceTests: XCTestCase {
         XCTAssertThrowsError(try readByteRange(source: window, offset: 0, count: 1)) { XCTAssertEqual($0 as? KaitoError, .io(5)) }
     }
 
+    /// 窓より大きくない先読みの無い要求は一度だけ読み、その誤りをそのまま返す。
+    func testRequestWithoutSpeculationKeepsOneReadAndItsError() {
+        for request in [16 << 10, 20_000] {
+            let base = ReadFaultByteSource(count: 64 << 10, fault: 10_000)
+            let window = HeaderWindowByteSource(base: base, planner: HeaderReadPlanner(.fixed(16 << 10)))
+            XCTAssertThrowsError(try readByteRange(source: window, offset: 0, count: request)) {
+                XCTAssertEqual($0 as? ReadFaultByteSource.Fault, ReadFaultByteSource.Fault(offset: 0, count: request))
+            }
+            XCTAssertEqual(base.takeAttempts(), [0..<request])
+        }
+    }
+
+    /// 取消しは読み直さずに伝える。次の読み出しはまた窓で読む。
+    func testCancellationIsReportedAfterOneRead() throws {
+        let base = ReadFaultByteSource(count: 64 << 10, fault: 10_000, error: CancellationError())
+        let window = HeaderWindowByteSource(base: base, planner: HeaderReadPlanner(.fixed(16 << 10)))
+        XCTAssertThrowsError(try readByteRange(source: window, offset: 0, count: 100)) { XCTAssertTrue($0 is CancellationError) }
+        XCTAssertEqual(base.takeAttempts(), [0..<(16 << 10)])
+        base.fail(at: nil)
+        XCTAssertEqual(try readByteRange(source: window, offset: 0, count: 100), base.bytes(0..<100))
+        XCTAssertEqual(base.takeAttempts(), [0..<(16 << 10)])
+    }
+
+    /// 読める入力への要求の位置と大きさ。
+    func testHealthyReadsFollowThePlanner() throws {
+        let base = ReadFaultByteSource(count: 4 << 20)
+        let fixed = HeaderWindowByteSource(base: base, planner: HeaderReadPlanner(.fixed(16 << 10)))
+        for offset in [0, 9_000, 16_380, 40_000, 41_000] {
+            XCTAssertEqual(try readByteRange(source: fixed, offset: UInt64(offset), count: 100), base.bytes(offset..<offset + 100))
+        }
+        XCTAssertEqual(base.takeAttempts(), [0..<16_384, 16_384..<32_768, 40_000..<56_384])
+
+        let bounded = HeaderWindowByteSource(base: base, planner: HeaderReadPlanner(.fixed(16 << 10)), maximumReadSize: 1_000)
+        XCTAssertEqual(try readByteRange(source: bounded, offset: 10, count: 100), base.bytes(10..<110))
+        XCTAssertEqual(try readByteRange(source: bounded, offset: 5_000, count: 2_500), base.bytes(5_000..<7_500))
+        XCTAssertEqual(base.takeAttempts(), [10..<1_010, 5_000..<6_000, 6_000..<7_000, 7_000..<7_500])
+
+        let adaptive = HeaderWindowByteSource(base: base, planner: HeaderReadPlanner(.adaptive))
+        XCTAssertEqual(try readByteRange(source: adaptive, offset: 0, count: 100), base.bytes(0..<100))
+        adaptive.noteBlock(offset: 0, nextOffset: 4_096)
+        XCTAssertEqual(try readByteRange(source: adaptive, offset: 1 << 20, count: 100), base.bytes((1 << 20)..<(1 << 20) + 100))
+        XCTAssertEqual(base.takeAttempts(), [0..<16_384, (1 << 20)..<(1 << 20) + (256 << 10)])
+    }
+
     func testSeededRegionsServeWithoutBaseReads() throws {
         let base = CallCountingByteSource(DataByteSource(data: Data(0..<100)))
         let window = HeaderWindowByteSource(base: base, planner: HeaderReadPlanner(.fixed(16 << 10)))
@@ -73,5 +117,59 @@ private struct ShortSource: ByteSource {
         let count = min(3, buffer.count, Int(min(length, 27) - offset))
         for index in 0..<count { buffer[index] = UInt8(offset) + UInt8(index) }
         return count
+    }
+}
+
+/// 読めない byte を一つ持ち、失敗した分も含めて受けた要求を記録する source。
+final class ReadFaultByteSource: ByteSource, @unchecked Sendable {
+    /// 失敗した要求そのもの。どの大きさの読み出しの誤りが表に出たかを見分ける。
+    struct Fault: Error, Equatable {
+        let offset, count: Int
+    }
+
+    private let data: [UInt8]
+    private let error: (any Error)?
+    /// 読めない byte に触れる要求には手前までを短く返し、そこから始まる要求で失敗する。
+    private let returnsReadablePrefix: Bool
+    private let lock = NSLock()
+    private var fault: Int?
+    private var attempts: [Range<Int>] = []
+    var length: UInt64 { UInt64(data.count) }
+
+    init(_ data: [UInt8], fault: Int? = nil, returnsReadablePrefix: Bool = false, error: (any Error)? = nil) {
+        self.data = data
+        self.fault = fault
+        self.returnsReadablePrefix = returnsReadablePrefix
+        self.error = error
+    }
+
+    convenience init(count: Int, fault: Int? = nil, returnsReadablePrefix: Bool = false, error: (any Error)? = nil) {
+        self.init((0..<count).map { UInt8(truncatingIfNeeded: $0 &* 71 &+ $0 >> 8) }, fault: fault,
+                  returnsReadablePrefix: returnsReadablePrefix, error: error)
+    }
+
+    func bytes(_ range: Range<Int>) -> [UInt8] { Array(data[range]) }
+    func fail(at offset: Int?) { lock.withLock { fault = offset } }
+    func takeAttempts() -> [Range<Int>] {
+        lock.withLock {
+            defer { attempts = [] }
+            return attempts
+        }
+    }
+
+    func read(into buffer: UnsafeMutableRawBufferPointer, at offset: UInt64) throws -> Int {
+        guard !buffer.isEmpty, offset < length else { return 0 }
+        let start = Int(offset)
+        var end = min(data.count, start + buffer.count)
+        let fault = lock.withLock {
+            attempts.append(start..<end)
+            return self.fault
+        }
+        if let fault, (start..<end).contains(fault) {
+            guard returnsReadablePrefix, fault > start else { throw error ?? Fault(offset: start, count: end - start) }
+            end = fault
+        }
+        buffer.copyBytes(from: data[start..<end])
+        return end - start
     }
 }

@@ -10,6 +10,48 @@ final class LeafDecodePool: @unchecked Sendable {
     /// Test hook: Dispatch の worker が葉の body を終えた後、body（とその capture）を手放す前に呼ぶ。
     /// worker がそこで止まる順序（消費側が先に進む）を再現する。
     @TaskLocal static var testingAfterWorkerJob: (@Sendable () -> Void)?
+    /// Test hook: consumer の待ち方と、worker が動き出すまでの時間を数える。
+    @TaskLocal static var testingWaits: WaitDiagnostics?
+
+    /// consumer の待ちを、待ち始めた時の葉の状態ごとに数える。
+    final class WaitDiagnostics: @unchecked Sendable {
+        /// 実行枠の空きを待つ葉、Dispatch に渡したがまだ始まっていない葉、実行先の決まった葉。
+        enum LeafState: Int, CaseIterable, Sendable { case queued, dispatched, claimed }
+        struct Waits: Sendable {
+            var count = 0, timeouts = 0
+            var nanoseconds: UInt64 = 0
+        }
+        /// Dispatch に渡してから worker が葉を始めるまで。
+        struct Starts: Sendable {
+            var count = 0
+            var nanoseconds: UInt64 = 0, longest: UInt64 = 0
+        }
+        private let lock = NSLock()
+        private var waited = [Waits](repeating: Waits(), count: LeafState.allCases.count)
+        private var started = Starts(), inline = 0
+
+        func waits(_ state: LeafState) -> Waits { lock.withLock { waited[state.rawValue] } }
+        var workerStarts: Starts { lock.withLock { started } }
+        /// 待つ側の thread が実行した葉の数。
+        var inlineLeaves: Int { lock.withLock { inline } }
+
+        fileprivate static var now: UInt64 { DispatchTime.now().uptimeNanoseconds }
+        fileprivate func wait(_ state: LeafState, since start: UInt64, timedOut: Bool) {
+            let elapsed = Self.now - start
+            lock.withLock {
+                waited[state.rawValue].count += 1
+                waited[state.rawValue].timeouts += timedOut ? 1 : 0
+                waited[state.rawValue].nanoseconds += elapsed
+            }
+        }
+        fileprivate func workerStarted(handedOverAt start: UInt64) {
+            let elapsed = Self.now - start
+            lock.withLock {
+                started.count += 1; started.nanoseconds += elapsed; started.longest = max(started.longest, elapsed)
+            }
+        }
+        fileprivate func ranInline() { lock.withLock { inline += 1 } }
+    }
 
     final class Group: Sendable {}
     /// claim と body の所有権は pool の lock が守る。実行先を一度だけ選び、保持領域を渡す。
@@ -18,9 +60,15 @@ final class LeafDecodePool: @unchecked Sendable {
         fileprivate let group: Group
         fileprivate var state = State.unclaimed
         fileprivate var body: (@Sendable () -> Void)?
+        /// 実行枠を得て Dispatch に渡した葉。false の間は枠の空きを待っている。
+        fileprivate var hasSlot = false
         fileprivate let afterWorkerJob: (@Sendable () -> Void)?
-        fileprivate init(group: Group, afterWorkerJob: (@Sendable () -> Void)?, body: @escaping @Sendable () -> Void) {
-            self.group = group; self.afterWorkerJob = afterWorkerJob; self.body = body
+        fileprivate let waits: WaitDiagnostics?
+        /// `waits` がある時だけ、Dispatch に渡す直前に入れる。
+        fileprivate var handedOverAt: UInt64 = 0
+        fileprivate init(group: Group, afterWorkerJob: (@Sendable () -> Void)?, waits: WaitDiagnostics?,
+                         body: @escaping @Sendable () -> Void) {
+            self.group = group; self.afterWorkerJob = afterWorkerJob; self.waits = waits; self.body = body
         }
     }
 
@@ -49,13 +97,14 @@ final class LeafDecodePool: @unchecked Sendable {
     func submit(group: Group, _ body: @escaping @Sendable () -> Void) -> Ticket {
         Self.testingSubmission?()
         let budget = ParallelDecodeMemoryBudget.active
-        let job = Ticket(group: group, afterWorkerJob: Self.testingAfterWorkerJob) {
+        let job = Ticket(group: group, afterWorkerJob: Self.testingAfterWorkerJob, waits: Self.testingWaits) {
             // Inline execution may be claimed from a different task's budget scope.
             ParallelDecodeMemoryBudget.$active.withValue(budget, operation: body)
         }
         let start = lock.withLock {
             if running < capacity {
                 running += 1; peak = max(peak, running)
+                job.hasSlot = true
                 return true
             }
             pending.append(job)
@@ -73,6 +122,7 @@ final class LeafDecodePool: @unchecked Sendable {
             return body
         }
         guard let body else { return false }
+        Self.testingWaits?.ranInline()
         body()
         return true
     }
@@ -91,8 +141,18 @@ final class LeafDecodePool: @unchecked Sendable {
         condition.lock()
         defer { condition.unlock() }
         guard !isReady() else { return }
-        _ = condition.wait(until: Date(timeIntervalSinceNow: pollInterval))
+        let observed = Self.testingWaits.map { (waits: $0, leaf: leafState(ticket), start: WaitDiagnostics.now) }
+        let signalled = condition.wait(until: Date(timeIntervalSinceNow: pollInterval))
+        if let observed { observed.waits.wait(observed.leaf, since: observed.start, timedOut: !signalled) }
         hasWaited = true
+    }
+
+    private func leafState(_ ticket: Ticket?) -> WaitDiagnostics.LeafState {
+        guard let ticket else { return .claimed }
+        return lock.withLock {
+            guard ticket.state == .unclaimed else { return .claimed }
+            return ticket.hasSlot ? .dispatched : .queued
+        }
     }
 
     /// 未開始の葉を実行せずに捨てる。既に実行先が決まっていれば false。
@@ -130,13 +190,19 @@ final class LeafDecodePool: @unchecked Sendable {
     }
 
     private func execute(_ job: Ticket) {
+        if job.waits != nil { job.handedOverAt = WaitDiagnostics.now }
         executor { [self] in
             let body = lock.withLock { claim(job, as: .claimedByWorker) }
+            if body != nil { job.waits?.workerStarted(handedOverAt: job.handedOverAt) }
             body?()
             if body != nil, let hook = job.afterWorkerJob { withExtendedLifetime(body) { hook() } }
             // inline 済みでも Dispatch の枠はここで返す。pending 除去では running を変えない。
             let next: Ticket? = lock.withLock {
-                if !pending.isEmpty { return pending.removeFirst() }
+                if !pending.isEmpty {
+                    let next = pending.removeFirst()
+                    next.hasSlot = true
+                    return next
+                }
                 running -= 1
                 return nil
             }

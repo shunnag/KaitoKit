@@ -123,9 +123,10 @@ final class UDFFileSystem: Sendable {
     }
 
     /// FE の allocation descriptor から本文区間と partition 空間の block 列を作る。
-    /// `blocks` は directory の FID 位置検証用（partition 内 block 番号、inline は ICB の block）。
-    private static func extents(of entry: UDFFileEntry, partition reference: Int, icbBlock: UInt32,
-                                volume: UDFVolume, blockTable: Bool = false) throws -> (extents: [Extent], blocks: [UInt32], unsupported: String?) {
+    /// `blocks` は directory の FID 位置検証用（partition 内 block 番号、inline は ICB の block）。extent は重なってよいので、宣言した
+    /// 長さには image の大きさの歯止めが無い。表は情報長の block 数までに抑え、上限を越えて読まれない directory では作らない。
+    static func extents(of entry: UDFFileEntry, partition reference: Int, icbBlock: UInt32,
+                        volume: UDFVolume, blockTable: Bool = false) throws -> (extents: [Extent], blocks: [UInt32], unsupported: String?) {
         let length = entry.informationLength
         switch entry.allocationType {
         case 3:
@@ -146,6 +147,11 @@ final class UDFFileSystem: Sendable {
         let allocations = try volume.allocations(of: entry, partition: partition) { block in
             try volume.readBlock(partition: reference, block: block)
         }
+        let blockSize = UInt64(volume.blockSize)
+        let limits = volume.budget.limits
+        let isWithinLimits = length <= min(limits.maxMetadataSize, limits.maxTotalMetadataSize)
+        // 上限が無ければ情報長は 64 bit の端まであり得るので、block 数は切り上げの加算をせずに求める。
+        let tableCount = blockTable && isWithinLimits ? length / blockSize + (length % blockSize == 0 ? 0 : 1) : 0
         var result: [Extent] = []
         var blocks: [UInt32] = []
         var remaining = length
@@ -156,22 +162,25 @@ final class UDFFileSystem: Sendable {
             let target = Int(allocation.partition ?? UInt16(reference))
             switch allocation.type {
             case 0:
-                let sections = try volume.physicalRanges(partition: target, block: allocation.block, length: bytes)
+                let sections = try volume.physicalRanges(partition: target, block: allocation.block, length: bytes,
+                                                         limit: limits.maxMetadataRecordCount - result.count)
                 result.append(contentsOf: sections.map { .range($0) })
                 if blockTable {
-                    let count = (bytes + UInt64(volume.blockSize) - 1) / UInt64(volume.blockSize)
-                    for index in 0..<count { blocks.append(try UDFVolume.block(allocation.block, advancedBy: index, label: "directory")) }
+                    // 番号は一つずつ増えるので、最後の block の番号が収まれば全て収まる。表に入れない extent でも調べる。
+                    // 長さ 0 の descriptor は `allocations` が列の終わりとして扱うので、`bytes` は 1 以上。
+                    let last = try UDFVolume.block(allocation.block, advancedBy: (bytes - 1) / blockSize, label: "directory")
+                    blocks.append(contentsOf: (allocation.block...last).prefix(Int(tableCount) - blocks.count))
                 }
             case 1, 2:
                 result.append(.zero(bytes))
                 if blockTable {
-                    let count = (bytes + UInt64(volume.blockSize) - 1) / UInt64(volume.blockSize)
-                    for _ in 0..<count { blocks.append(UInt32.max) }
+                    let count = min((bytes - 1) / blockSize + 1, tableCount - UInt64(blocks.count))
+                    blocks.append(contentsOf: repeatElement(UInt32.max, count: Int(count)))
                 }
             default:
                 throw KaitoError.malformed("udf allocation descriptor type \(allocation.type)")
             }
-            guard result.count <= volume.budget.limits.maxMetadataRecordCount else {
+            guard result.count <= limits.maxMetadataRecordCount else {
                 throw KaitoError.limitExceeded("udf extent count")
             }
         }

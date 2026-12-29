@@ -140,6 +140,7 @@ final class WIMResourceDecompressor: Decompressor {
     private let compression: WIMCompression
     private let limits: ReadLimits
     private let workers: Int
+    private let yieldsToOtherReaders: Bool
     private let diagnostics: LeafDecodeDiagnostics?
     private let chunkCount: Int
     private let tableEntrySize: Int
@@ -147,14 +148,16 @@ final class WIMResourceDecompressor: Decompressor {
     /// 次に返す byte の、chunk の中の位置。
     private var chunkPosition = 0
 
+    /// - Parameter yieldsToOtherReaders: 予算を分け合う reader だけで worker が埋まる時は、葉が worker の数までの resource を直列で展開する。
     init(source: any ByteSource, resource: WIMResourceHeader, chunkSize: UInt32, compression: WIMCompression, limits: ReadLimits,
-         workers: Int = 1, diagnostics: LeafDecodeDiagnostics? = nil) throws {
+         workers: Int = 1, yieldsToOtherReaders: Bool = false, diagnostics: LeafDecodeDiagnostics? = nil) throws {
         self.source = source
         self.resource = resource
         self.chunkSize = Int(chunkSize)
         self.compression = compression
         self.limits = limits
-        self.workers = workers
+        self.workers = min(workers, LeafDecodePool.shared.capacity)
+        self.yieldsToOtherReaders = yieldsToOtherReaders
         self.diagnostics = diagnostics
         // XPRESS は 4〜64 KiB の 2 冪、LZX の窓は 32 KiB のまま。
         let supported = compression == .none || (compression == .xpress
@@ -208,13 +211,22 @@ final class WIMResourceDecompressor: Decompressor {
         return count
     }
 
+    /// 共有の予算を等分した reader が worker の数だけあれば、直列でも core は埋まり、葉に分けても受渡しの分だけ遅くなる。
+    /// 予算の取り分からは、他の reader がまだ読んでいるかどうかは分からない。他の reader が列を読み終えると、直列で読む resource の残りは
+    /// 一つの core だけで進むので、直列にするのは worker に葉を一つずつ配れる大きさまでにする。
+    private func paysAmongReaders(units: Int) -> Bool {
+        guard units <= workers, let shared = ParallelDecodeMemoryBudget.active else { return true }
+        return shared.capacity / max(1, limits.resolvedParallelDecodeMemory()) < workers
+    }
+
     /// 続いた chunk を一つの単位にして並列に展開する。並列にできなければ nil。
     private func parallelDecoder(_ table: WIMChunkTable) -> (any Decompressor)? {
         guard workers > 1, compression != .none, table.count >= Self.minimumParallelChunks else { return nil }
-        let reservation = limits.reserveParallelDecodeMemory()
-        // 単位の列そのものも予算に数える。
         let chunksPerUnit = max(1, Self.parallelUnitSize / chunkSize)
         let starts = stride(from: 0, to: table.count, by: chunksPerUnit)
+        guard !yieldsToOtherReaders || paysAmongReaders(units: (table.count - 1) / chunksPerUnit + 1) else { return nil }
+        let reservation = limits.reserveParallelDecodeMemory()
+        // 単位の列そのものも予算に数える。
         let overhead = (table.count / chunksPerUnit + 1).multipliedReportingOverflow(by: Self.unitOverhead)
         guard !overhead.overflow, overhead.partialValue < reservation.amount else { return nil }
         // 大きすぎる chunk があれば直列に任せ、手前までの byte と誤りの順を保つ。

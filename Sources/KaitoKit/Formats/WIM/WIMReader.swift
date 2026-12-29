@@ -392,7 +392,8 @@ final class WIMReader: FormatReader {
         let inner: any Decompressor
         if resource.header.isCompressed {
             inner = try WIMResourceDecompressor(source: source, resource: resource.header, chunkSize: header.chunkSize,
-                                                compression: compression, limits: limits, workers: decodeThreads)
+                                                compression: compression, limits: limits, workers: decodeThreads,
+                                                yieldsToOtherReaders: true)
         } else {
             guard resource.header.packedSize == resource.header.originalSize else { throw KaitoError.malformed("wim stored resource size") }
             inner = try CopyDecompressor(source: source, offset: resource.header.offset, compressedSize: resource.header.originalSize)

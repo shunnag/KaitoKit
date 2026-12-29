@@ -184,7 +184,7 @@ final class SevenZipFolderPrefetcher: @unchecked Sendable {
     }
 
     /// folder の先行復号の結果。投入されていなければ nil、検査に失敗していれば nil、
-    /// 復号中なら完了を待つ（1 poll の後、未開始なら自分で実行する）。
+    /// 復号中なら完了を待つ（未開始なら自分で実行する。待ち方は `LeafDecodePool.waitOrRunInline`）。
     func take(folder: Int) throws -> FolderDecompressor? {
         condition.lock()
         guard let id = folderToBatch[folder] else { condition.unlock(); return nil }

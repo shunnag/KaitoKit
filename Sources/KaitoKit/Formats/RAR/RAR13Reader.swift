@@ -257,6 +257,16 @@ final class RAR13Reader: FormatReader {
             fromWindows: true, maximumBatchByteCount: batchLimit
         )
         nameCodec = archiveEncoding
+        // The same comment is published with every entry.
+        let archiveComment: String?
+        if let archiveCommentBytes {
+            archiveComment = EncodingDetector.resolveUndeclaredName(
+                bytes: archiveCommentBytes, policy: options.encodingPolicy,
+                archiveEncoding: archiveEncoding, fromWindows: true
+            ).string
+        } else {
+            archiveComment = nil
+        }
         var entries: [ArchiveEntry] = []
         entries.reserveCapacity(records.count)
         for (index, record) in records.enumerated() {
@@ -281,12 +291,7 @@ final class RAR13Reader: FormatReader {
                 "unpackVersion": String(record.unpackVersion),
                 "crc16": String(format: "%04x", record.checksum),
             ]
-            if let archiveCommentBytes {
-                specific["archiveComment"] = EncodingDetector.resolveUndeclaredName(
-                    bytes: archiveCommentBytes, policy: options.encodingPolicy,
-                    archiveEncoding: archiveEncoding, fromWindows: true
-                ).string
-            }
+            if let archiveComment { specific["archiveComment"] = archiveComment }
             if record.hasComment {
                 specific["comment"] = EncodingDetector.resolveUndeclaredName(
                     bytes: record.comment, policy: options.encodingPolicy,

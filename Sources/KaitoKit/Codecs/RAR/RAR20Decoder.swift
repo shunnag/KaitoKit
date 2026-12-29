@@ -43,7 +43,9 @@ final class RAR20Decoder: Decompressor {
     private static let shortBits = [2, 2, 3, 4, 5, 6, 6, 6]
 
     final class SolidState {
-        var window = [UInt8](repeating: 0, count: RAR20Decoder.windowSize)
+        /// The position wraps at windowSize, also where a member's own window is shorter. Matches are
+        /// checked against historySize, so a byte is read only after it was written.
+        fileprivate let window: UnsafeMutableBufferPointer<UInt8>
         var windowPosition = 0
         var historySize = 0
         var oldDistances = SIMD4<Int>.zero
@@ -51,6 +53,8 @@ final class RAR20Decoder: Decompressor {
         var lastDistance = 0
         var lastLength = 0
         var previousLengths = [UInt8](repeating: 0, count: RAR20Decoder.maximumTableLength)
+        var levelLengths = [UInt8](repeating: 0, count: RAR20Decoder.levelSymbolCount)
+        let levelTable = RAR20HuffmanTable()
         let mainTable = RAR20HuffmanTable()
         let distanceTable = RAR20HuffmanTable()
         let lengthTable = RAR20HuffmanTable()
@@ -61,7 +65,17 @@ final class RAR20Decoder: Decompressor {
         var tablesWereRead = false
         var mode: RAR20Decoder.BlockMode = .lz
 
-        init(dictionarySize: UInt64) throws {}
+        init(dictionarySize: UInt64) throws {
+            window = .allocate(capacity: RAR20Decoder.windowSize)
+            window.initialize(repeating: 0)
+        }
+
+        /// The state of one member that no other member continues. Its window holds what the member writes.
+        fileprivate init(memberSize: UInt64) {
+            window = .allocate(capacity: Int(min(memberSize, UInt64(RAR20Decoder.windowSize))))
+        }
+
+        deinit { window.deallocate() }
     }
 
     private let state: SolidState
@@ -105,7 +119,7 @@ final class RAR20Decoder: Decompressor {
         let count = try Checked.toInt(compressedSize)
         let input = try readByteRange(source: source, offset: offset, count: count)
         bits = MSBFirstBitReader(bytes: input)
-        state = try suppliedSolidState ?? SolidState(dictionarySize: dictionarySize)
+        state = suppliedSolidState ?? SolidState(memberSize: expectedSize)
         self.expectedSize = expectedSize
         if expectedSize > 0, !isSolid || !state.tablesWereRead { try readTables(&bits) }
         finished = expectedSize == 0
@@ -117,12 +131,10 @@ final class RAR20Decoder: Decompressor {
         do {
             let limit = Int(min(UInt64(buffer.count), expectedSize - produced))
             let output = buffer.baseAddress!.assumingMemoryBound(to: UInt8.self)
-            try state.window.withUnsafeMutableBufferPointer { storage in
-                let window = storage.baseAddress!
-                try decode(&bits, into: output, limit: limit, window: window)
-                appendLZHistory(window: window, windowMask: Self.windowMask, windowPosition: &state.windowPosition,
-                                output: output, count: limit)
-            }
+            let window = state.window.baseAddress!
+            try decode(&bits, into: output, limit: limit, window: window)
+            appendLZHistory(window: window, windowMask: Self.windowMask, windowPosition: &state.windowPosition,
+                            output: output, count: limit)
             state.historySize = min(state.historySize + min(limit, Self.windowSize), Self.windowSize)
             produced += UInt64(limit)
             finished = produced == expectedSize
@@ -224,14 +236,13 @@ final class RAR20Decoder: Decompressor {
         }
         state.mode = isAudio ? .audio(channels: channels) : .lz
         if !keepPrevious {
-            state.previousLengths = [UInt8](repeating: 0, count: Self.maximumTableLength)
+            state.previousLengths.withUnsafeMutableBufferPointer { $0.update(repeating: 0) }
         }
-        var levelLengths = [UInt8](repeating: 0, count: Self.levelSymbolCount)
-        for index in levelLengths.indices {
-            levelLengths[index] = UInt8(try bits.readRequired(4))
+        for index in 0..<Self.levelSymbolCount {
+            state.levelLengths[index] = UInt8(try bits.readRequired(4))
         }
-        let levelTable = RAR20HuffmanTable()
-        try levelTable.build(levelLengths)
+        let levelTable = state.levelTable
+        try levelTable.build(state.levelLengths)
         var index = 0
         while index < tableSize {
             let symbol = try levelTable.decode(&bits)
@@ -343,9 +354,9 @@ final class RAR20HuffmanTable {
     private static let primaryBits = 10
     private static let primaryCount = 1 << primaryBits
     private let primary: UnsafeMutablePointer<UInt32>
-    private var counts = [Int]()
-    private var firstCodes = [Int]()
-    private var firstSymbols = [Int]()
+    private var counts = [Int](repeating: 0, count: 16)
+    private var firstCodes = [Int](repeating: 0, count: 16)
+    private var firstSymbols = [Int](repeating: 0, count: 16)
     private var symbols = [Int]()
 
     init() {
@@ -358,48 +369,66 @@ final class RAR20HuffmanTable {
         primary.deallocate()
     }
 
-    func build(_ lengths: some Sequence<UInt8>, requireSymbol: Bool = true) throws {
-        let lengths = Array(lengths)
-        var counts = [Int](repeating: 0, count: 16)
+    /// Reuses the table's storage: a member may start a new block every few hundred bytes. The lengths are
+    /// checked before the table changes.
+    func build(_ lengths: some Collection<UInt8>, requireSymbol: Bool = true) throws {
+        try withUnsafeTemporaryAllocation(of: Int.self, capacity: 48) { scratch in
+            scratch.initialize(repeating: 0)
+            let base = scratch.baseAddress!
+            try build(
+                lengths, requireSymbol: requireSymbol, newCounts: base,
+                nextCodes: base.advanced(by: 16), nextSymbols: base.advanced(by: 32)
+            )
+        }
+    }
+
+    /// newCounts holds zeros. The three buffers have an element for each length 0...15.
+    private func build(
+        _ lengths: some Collection<UInt8>, requireSymbol: Bool, newCounts: UnsafeMutablePointer<Int>,
+        nextCodes: UnsafeMutablePointer<Int>, nextSymbols: UnsafeMutablePointer<Int>
+    ) throws {
         var populated = 0
         for length in lengths {
             guard length <= 15 else { throw KaitoError.malformed("RAR4 Huffman length exceeds 15") }
             if length > 0 {
-                counts[Int(length)] += 1
+                newCounts[Int(length)] += 1
                 populated += 1
             }
         }
         guard populated > 0 || !requireSymbol else { throw KaitoError.malformed("RAR4 Huffman table is empty") }
         var available = 1
         for length in 1...15 {
-            available = (available << 1) - counts[length]
+            available = (available << 1) - newCounts[length]
             guard available >= 0 else { throw KaitoError.malformed("RAR4 oversubscribed Huffman table") }
         }
-        var firstCodes = [Int](repeating: 0, count: 16)
-        var firstSymbols = [Int](repeating: 0, count: 16)
         var code = 0, index = 0
         for length in 1...15 {
-            code = (code + counts[length - 1]) << 1
+            code = (code + newCounts[length - 1]) << 1
+            counts[length] = newCounts[length]
             firstCodes[length] = code
             firstSymbols[length] = index
-            index += counts[length]
+            nextCodes[length] = code
+            nextSymbols[length] = index
+            index += newCounts[length]
         }
-        var nextCodes = firstCodes, nextSymbols = firstSymbols
-        var symbols = [Int](repeating: 0, count: populated)
+        symbols.removeAll(keepingCapacity: true)
+        symbols.append(contentsOf: repeatElement(0, count: populated))
         var primaryFilled = 0
-        for (symbol, length) in lengths.enumerated() where length > 0 {
-            let count = Int(length)
-            let canonicalCode = nextCodes[count]
-            guard canonicalCode < 1 << count else { throw KaitoError.malformed("RAR4 canonical Huffman code") }
-            symbols[nextSymbols[count]] = symbol
-            nextSymbols[count] += 1
-            nextCodes[count] += 1
-            if count <= Self.primaryBits {
-                let first = canonicalCode << (Self.primaryBits - count)
-                let repetitions = 1 << (Self.primaryBits - count)
-                let record = UInt32(count) << 16 | UInt32(symbol + 1)
-                primary.advanced(by: first).update(repeating: record, count: repetitions)
-                primaryFilled = max(primaryFilled, first + repetitions)
+        try symbols.withUnsafeMutableBufferPointer { symbols in
+            for (symbol, length) in lengths.enumerated() where length > 0 {
+                let count = Int(length)
+                let canonicalCode = nextCodes[count]
+                guard canonicalCode < 1 << count else { throw KaitoError.malformed("RAR4 canonical Huffman code") }
+                symbols[nextSymbols[count]] = symbol
+                nextSymbols[count] += 1
+                nextCodes[count] += 1
+                if count <= Self.primaryBits {
+                    let first = canonicalCode << (Self.primaryBits - count)
+                    let repetitions = 1 << (Self.primaryBits - count)
+                    let record = UInt32(count) << 16 | UInt32(symbol + 1)
+                    primary.advanced(by: first).update(repeating: record, count: repetitions)
+                    primaryFilled = max(primaryFilled, first + repetitions)
+                }
             }
         }
         if primaryFilled < Self.primaryCount {
@@ -407,10 +436,6 @@ final class RAR20HuffmanTable {
                 repeating: 0, count: Self.primaryCount - primaryFilled
             )
         }
-        self.counts = counts
-        self.firstCodes = firstCodes
-        self.firstSymbols = firstSymbols
-        self.symbols = symbols
     }
 
     @inline(__always)

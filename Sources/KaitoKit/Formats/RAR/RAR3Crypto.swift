@@ -50,28 +50,37 @@ enum RAR3KeyDerivation {
 
         var sha1 = Insecure.SHA1()
         var initializationVector = [UInt8](repeating: 0, count: 16)
+        // One buffer for every update of the key. update() writes a record before it is hashed.
+        let recordsPerChunk = max(1, min(snapshotInterval - 1, maximumChunkBytes / recordSize))
+        let chunk = UnsafeMutableRawBufferPointer.allocate(
+            byteCount: try Checked.toInt(try Checked.mul(UInt64(recordSize), UInt64(recordsPerChunk))),
+            alignment: MemoryLayout<UInt64>.alignment
+        )
+        defer { chunk.deallocate() }
 
         // A snapshot is required immediately after rounds 0, 0x4000, ... .
         // Work between snapshots is submitted in bounded batches so CryptoKit
         // sees 17 updates rather than 262,144 tiny Data values in the common case.
         for group in 0..<16 {
             let firstRound = group * snapshotInterval
-            try update(
+            update(
                 sha1: &sha1,
                 base: base,
                 recordSize: recordSize,
-                rounds: firstRound..<(firstRound + 1)
+                rounds: firstRound..<(firstRound + 1),
+                chunk: chunk
             )
             let snapshot = sha1
             let digest = Array(snapshot.finalize())
             initializationVector[group] = digest[19]
 
             let endRound = (group + 1) * snapshotInterval
-            try update(
+            update(
                 sha1: &sha1,
                 base: base,
                 recordSize: recordSize,
-                rounds: (firstRound + 1)..<endRound
+                rounds: (firstRound + 1)..<endRound,
+                chunk: chunk
             )
         }
 
@@ -167,51 +176,40 @@ enum RAR3KeyDerivation {
         sha1: inout Insecure.SHA1,
         base: [UInt8],
         recordSize: Int,
-        rounds: Range<Int>
-    ) throws {
-        guard !rounds.isEmpty else { return }
-        let recordsPerChunk = max(1, min(
-            rounds.count,
-            maximumChunkBytes / recordSize
-        ))
-        let capacity = try Checked.toInt(
-            try Checked.mul(UInt64(recordSize), UInt64(recordsPerChunk))
-        )
-        var chunk = [UInt8](repeating: 0, count: capacity)
+        rounds: Range<Int>,
+        chunk: UnsafeMutableRawBufferPointer
+    ) {
+        let recordsPerChunk = chunk.count / recordSize
         var round = rounds.lowerBound
 
         while round < rounds.upperBound {
             let count = min(recordsPerChunk, rounds.upperBound - round)
             base.withUnsafeBytes { baseBytes in
-                chunk.withUnsafeMutableBytes { chunkBytes in
-                    for record in 0..<count {
-                        let destination = chunkBytes.baseAddress!.advanced(
-                            by: record * recordSize
-                        )
-                        destination.copyMemory(
-                            from: baseBytes.baseAddress!,
-                            byteCount: base.count
-                        )
-                        let value = round + record
-                        destination.storeBytes(
-                            of: UInt8(truncatingIfNeeded: value),
-                            toByteOffset: base.count,
-                            as: UInt8.self
-                        )
-                        destination.storeBytes(
-                            of: UInt8(truncatingIfNeeded: value >> 8),
-                            toByteOffset: base.count + 1,
-                            as: UInt8.self
-                        )
-                        destination.storeBytes(
-                            of: UInt8(truncatingIfNeeded: value >> 16),
-                            toByteOffset: base.count + 2,
-                            as: UInt8.self
-                        )
-                    }
+                for record in 0..<count {
+                    let destination = chunk.baseAddress!.advanced(by: record * recordSize)
+                    destination.copyMemory(
+                        from: baseBytes.baseAddress!,
+                        byteCount: base.count
+                    )
+                    let value = round + record
+                    destination.storeBytes(
+                        of: UInt8(truncatingIfNeeded: value),
+                        toByteOffset: base.count,
+                        as: UInt8.self
+                    )
+                    destination.storeBytes(
+                        of: UInt8(truncatingIfNeeded: value >> 8),
+                        toByteOffset: base.count + 1,
+                        as: UInt8.self
+                    )
+                    destination.storeBytes(
+                        of: UInt8(truncatingIfNeeded: value >> 16),
+                        toByteOffset: base.count + 2,
+                        as: UInt8.self
+                    )
                 }
             }
-            sha1.update(data: Data(chunk.prefix(count * recordSize)))
+            sha1.update(bufferPointer: UnsafeRawBufferPointer(rebasing: chunk.prefix(count * recordSize)))
             round += count
         }
     }

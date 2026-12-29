@@ -12,7 +12,7 @@ final class CpioArArjReopenSharingTests: XCTestCase {
         /// 圧縮 cpio は名前で中の形式を選ぶ。
         var hint: String?
         var options = ReaderOptions()
-        /// reopen が header を読み直さない形式。
+        /// reopen が入力を読まないことも確かめる書庫。
         var sharesIndex = true
     }
 
@@ -66,7 +66,7 @@ final class CpioArArjReopenSharingTests: XCTestCase {
             Fixture(name: "arj-nodata", bytes: try TestFixtures.base64("arj/nodata.arj")),
             Fixture(name: "arj-garbled", bytes: try TestFixtures.base64("arj/garbled.arj")),
             Fixture(name: "arj-sfx", bytes: try TestFixtures.base64("arj/sfx.exe"), options: ReaderOptions(scanForSFXInData: true)),
-            // RPM は自身の一覧を作り直すが、結果は同じでなければならない。
+            // RPM も解析済みの一覧を共有する。入力を読まないことは RpmCFBMacWrapperReopenSharingTests が確かめ、ここでは結果だけを比べる。
             Fixture(name: "rpm-gzip", bytes: try TestFixtures.base64("container/rpm-gzip.rpm"), sharesIndex: false),
             Fixture(name: "rpm-zstd", bytes: try TestFixtures.base64("container/rpm-zstd.rpm"), sharesIndex: false),
         ]

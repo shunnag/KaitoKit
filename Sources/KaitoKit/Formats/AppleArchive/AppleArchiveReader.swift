@@ -48,6 +48,7 @@ final class AppleArchiveReader: FormatReader {
 
     /// 一覧に使う field の key。比較のたびに文字列から作り直さないよう、header の走査の前に一度だけ作る。
     private struct FieldKeys {
+        let typ = ArchiveHeader.FieldKey("TYP")
         let dat = ArchiveHeader.FieldKey("DAT")
         let lnk = ArchiveHeader.FieldKey("LNK")
         let mod = ArchiveHeader.FieldKey("MOD")
@@ -439,7 +440,7 @@ final class AppleArchiveReader: FormatReader {
             }
             offset = cursor
 
-            let entryType = header.entryType
+            let entryType = try Self.entryType(of: header, key: keys.typ)
             let rawPath = header.entryPath?.string ?? ""
             // `/usr/bin/aa archive -d dir` が先頭に出力する空 path の root directory と metadata entry は一覧から省く。
             if entryType == .metadata || (entryType == .directory && rawPath.isEmpty) {
@@ -594,6 +595,18 @@ final class AppleArchiveReader: FormatReader {
             decompressedLength: decompressedLength
         )
         self.streamBox = box
+    }
+
+    /// `ArchiveHeader.entryType` と同じ値。あちらは TYP の値を UInt32 に変えるときに trap するので、
+    /// 収まらない値は malformed にする。
+    private static func entryType(
+        of header: ArchiveHeader, key: ArchiveHeader.FieldKey
+    ) throws -> ArchiveHeader.EntryType? {
+        guard case let .uint(_, value)? = header.field(forKey: key) else { return nil }
+        guard let rawValue = UInt32(exactly: value) else {
+            throw KaitoError.malformed("Apple Archive entry type is invalid")
+        }
+        return ArchiveHeader.EntryType(rawValue: rawValue)
     }
 
     private init(source: any ByteSource, index: SharedIndex, streamBox: CompressedStreamBox?) {

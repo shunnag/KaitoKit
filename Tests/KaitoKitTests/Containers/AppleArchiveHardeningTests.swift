@@ -528,6 +528,26 @@ final class AppleArchiveHardeningTests: XCTestCase {
         }
     }
 
+    /// `ArchiveHeader.entryType` は 32 bit に収まらない TYP で trap し、process ごと落ちていた。
+    func testEntryTypeBeyond32BitsIsMalformed() throws {
+        func archive(type: UInt64, dataSize: UInt64 = 4) -> Data {
+            rawEntry([
+                .uint(key: Self.key("TYP"), value: type), .string(key: Self.key("PAT"), value: "a.txt"),
+                .blob(key: Self.key("DAT"), size: dataSize),
+            ], Data("one\n".utf8))
+        }
+        for type in [UInt64(1) << 32, 1 << 32 | 0x46, .max] {
+            XCTAssertThrowsError(try ArchiveReader.open(data: archive(type: type)), "\(type)") {
+                XCTAssertEqual($0 as? KaitoError, .malformed("Apple Archive entry type is invalid"), "\(type)")
+            }
+        }
+        // 32 bit に収まる知らない種類はこれまでどおり一覧に出す。blob の誤りは種類の誤りより先に出る。
+        XCTAssertEqual(try ArchiveReader.open(data: archive(type: UInt64(UInt32.max))).entries.map(\.kind), [.other])
+        XCTAssertThrowsError(try ArchiveReader.open(data: archive(type: 1 << 32, dataSize: 1_000))) {
+            XCTAssertEqual($0 as? KaitoError, .truncated)
+        }
+    }
+
     // MARK: - Helpers
 
     private static func key(_ name: String) -> ArchiveHeader.FieldKey { ArchiveHeader.FieldKey(name) }

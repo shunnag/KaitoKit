@@ -354,9 +354,9 @@ final class RAR20HuffmanTable {
     private static let primaryBits = 10
     private static let primaryCount = 1 << primaryBits
     private let primary: UnsafeMutablePointer<UInt32>
-    private var counts = [Int](repeating: 0, count: 16)
-    private var firstCodes = [Int](repeating: 0, count: 16)
-    private var firstSymbols = [Int](repeating: 0, count: 16)
+    private var counts = [Int]()
+    private var firstCodes = [Int]()
+    private var firstSymbols = [Int]()
     private var symbols = [Int]()
 
     init() {
@@ -369,66 +369,48 @@ final class RAR20HuffmanTable {
         primary.deallocate()
     }
 
-    /// Reuses the table's storage: a member may start a new block every few hundred bytes. The lengths are
-    /// checked before the table changes.
-    func build(_ lengths: some Collection<UInt8>, requireSymbol: Bool = true) throws {
-        try withUnsafeTemporaryAllocation(of: Int.self, capacity: 48) { scratch in
-            scratch.initialize(repeating: 0)
-            let base = scratch.baseAddress!
-            try build(
-                lengths, requireSymbol: requireSymbol, newCounts: base,
-                nextCodes: base.advanced(by: 16), nextSymbols: base.advanced(by: 32)
-            )
-        }
-    }
-
-    /// newCounts holds zeros. The three buffers have an element for each length 0...15.
-    private func build(
-        _ lengths: some Collection<UInt8>, requireSymbol: Bool, newCounts: UnsafeMutablePointer<Int>,
-        nextCodes: UnsafeMutablePointer<Int>, nextSymbols: UnsafeMutablePointer<Int>
-    ) throws {
+    func build(_ lengths: some Sequence<UInt8>, requireSymbol: Bool = true) throws {
+        let lengths = Array(lengths)
+        var counts = [Int](repeating: 0, count: 16)
         var populated = 0
         for length in lengths {
             guard length <= 15 else { throw KaitoError.malformed("RAR4 Huffman length exceeds 15") }
             if length > 0 {
-                newCounts[Int(length)] += 1
+                counts[Int(length)] += 1
                 populated += 1
             }
         }
         guard populated > 0 || !requireSymbol else { throw KaitoError.malformed("RAR4 Huffman table is empty") }
         var available = 1
         for length in 1...15 {
-            available = (available << 1) - newCounts[length]
+            available = (available << 1) - counts[length]
             guard available >= 0 else { throw KaitoError.malformed("RAR4 oversubscribed Huffman table") }
         }
+        var firstCodes = [Int](repeating: 0, count: 16)
+        var firstSymbols = [Int](repeating: 0, count: 16)
         var code = 0, index = 0
         for length in 1...15 {
-            code = (code + newCounts[length - 1]) << 1
-            counts[length] = newCounts[length]
+            code = (code + counts[length - 1]) << 1
             firstCodes[length] = code
             firstSymbols[length] = index
-            nextCodes[length] = code
-            nextSymbols[length] = index
-            index += newCounts[length]
+            index += counts[length]
         }
-        symbols.removeAll(keepingCapacity: true)
-        symbols.append(contentsOf: repeatElement(0, count: populated))
+        var nextCodes = firstCodes, nextSymbols = firstSymbols
+        var symbols = [Int](repeating: 0, count: populated)
         var primaryFilled = 0
-        try symbols.withUnsafeMutableBufferPointer { symbols in
-            for (symbol, length) in lengths.enumerated() where length > 0 {
-                let count = Int(length)
-                let canonicalCode = nextCodes[count]
-                guard canonicalCode < 1 << count else { throw KaitoError.malformed("RAR4 canonical Huffman code") }
-                symbols[nextSymbols[count]] = symbol
-                nextSymbols[count] += 1
-                nextCodes[count] += 1
-                if count <= Self.primaryBits {
-                    let first = canonicalCode << (Self.primaryBits - count)
-                    let repetitions = 1 << (Self.primaryBits - count)
-                    let record = UInt32(count) << 16 | UInt32(symbol + 1)
-                    primary.advanced(by: first).update(repeating: record, count: repetitions)
-                    primaryFilled = max(primaryFilled, first + repetitions)
-                }
+        for (symbol, length) in lengths.enumerated() where length > 0 {
+            let count = Int(length)
+            let canonicalCode = nextCodes[count]
+            guard canonicalCode < 1 << count else { throw KaitoError.malformed("RAR4 canonical Huffman code") }
+            symbols[nextSymbols[count]] = symbol
+            nextSymbols[count] += 1
+            nextCodes[count] += 1
+            if count <= Self.primaryBits {
+                let first = canonicalCode << (Self.primaryBits - count)
+                let repetitions = 1 << (Self.primaryBits - count)
+                let record = UInt32(count) << 16 | UInt32(symbol + 1)
+                primary.advanced(by: first).update(repeating: record, count: repetitions)
+                primaryFilled = max(primaryFilled, first + repetitions)
             }
         }
         if primaryFilled < Self.primaryCount {
@@ -436,6 +418,10 @@ final class RAR20HuffmanTable {
                 repeating: 0, count: Self.primaryCount - primaryFilled
             )
         }
+        self.counts = counts
+        self.firstCodes = firstCodes
+        self.firstSymbols = firstSymbols
+        self.symbols = symbols
     }
 
     @inline(__always)

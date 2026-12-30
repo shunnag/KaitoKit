@@ -11,7 +11,7 @@ CPU、open、entry 読み出し、展開、並列復号、関連アプリの利�
 | 提案 | 状態 |
 |---|---|
 | E-01 CFB の日時変換 | 実装済み（第 8 節） |
-| E-02 16 進表記 | WIM は実装済み（第 8 節）。7z、RAR4、RAR5、ZIP、CAB、cpio、StuffIt、Apple Archive と CLI は、共有の `HexEncoding` に移した。LHA、CFB の CLSID、StuffIt X の Finder 情報は `String(format:)` のまま |
+| E-02 16 進表記 | WIM は実装済み（第 8 節）。7z、RAR4、RAR5、ZIP、CAB、cpio、StuffIt、Apple Archive と CLI は、共有の `HexEncoding` に移した。LHA、RAR 1.3 の CRC16、CFB の CLSID、StuffIt X の Finder 情報、UDF の revision、7z の未知の method ID などは `String(format:)` のまま |
 | E-03 親 directory の再利用 | 実装済み（第 8 節）。展開先 root を開く処理は、今も一件ごとに行う |
 | E-04 PPMd | `appendState` の変更だけを採用（「残る候補の個別検証」） |
 | E-05 bzip2 の並列数 | 固定の上限は設けない（同上）。並列 decoder に共通の実行枠と予算の扱いを見直した |

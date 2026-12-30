@@ -16,8 +16,10 @@
 serial queue で直列化し、並列展開には `reopen()` で作った独立 reader を使ってください。同じ
 `solidGroup >= 0` の entry は同じ worker へ割り当て、`solidGroup == -1` は entry 単位で並列化できます。
 `reopen()` は多くの形式で解析済みの一覧を共有し、一覧を読み直しません。StuffIt、StuffIt X、RAR 1.3、単一 file の圧縮、
-中身が ISO 9660 / UDF の DMG は source から開き直します。一覧を共有する形式では、最初の open の後に元の file が変わったことは
-`reopen()` ではなく最初の読み取りで分かります。展開済みの内容を共有する RPM と BinHex は、変わった file を読み直しません。
+中身が ISO 9660 / UDF の DMG は source から開き直します。一覧を共有する形式の `reopen()` は、圧縮した Apple Archive を除き、
+source を読みません。最初の open の後に file が切り詰められたり読めなくなったりした場合、エラーは `reopen()` ではなく、その範囲を
+読んだときに出ます。内容だけの書き換えは検出されないことがあります。展開済みの内容を共有する RPM と BinHex は、変わった file を
+読み直しません。
 
 CHM のページと画像や CSS を順に読む場合は、同じ reader を使うと最近展開した LZX 区間を再利用できます。
 `reopen()` は一覧とリセットテーブルを共有し、展開結果のキャッシュは空の状態から始まります。
@@ -94,9 +96,11 @@ RAR multi-volume は sibling file を解決できる `ArchiveReader.open(url:)` 
 > extraction. Assign entries sharing the same `solidGroup >= 0` to the same worker; entries with
 > `solidGroup == -1` can be parallelized one entry at a time. For most formats `reopen()` shares the
 > parsed entry list and does not read it again; StuffIt, StuffIt X, RAR 1.3, single-file compression
-> and DMG images holding ISO 9660 / UDF are parsed again from the source. When the list is shared, a
-> source that changed after the first open is reported by the first read, not by `reopen()`. RPM and
-> BinHex share their expanded contents and never re-read a changed file.
+> and DMG images holding ISO 9660 / UDF are parsed again from the source. When the list is shared,
+> `reopen()` does not read the source, except for compressed Apple Archives. Truncation or an I/O error
+> that appears after the first open surfaces at the read that touches it, not in `reopen()`; a file whose
+> bytes were only rewritten may not be detected. RPM and BinHex share their expanded contents and never
+> re-read a changed file.
 >
 > `ReadLimits` collects `maxEntrySize`, `maxTotalUncompressedSize`, `maxInMemorySize`,
 > `inMemorySingleFileLimit`, `stagingFreeSpaceReserve`, `maxSevenZipHeaderKDFWork`,

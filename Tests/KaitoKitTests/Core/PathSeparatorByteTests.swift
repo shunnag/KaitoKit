@@ -394,6 +394,36 @@ final class PathSeparatorByteTests: XCTestCase {
         }
     }
 
+    /// `target` を行き先とする symbolic link 一つの WIM。
+    private static func wim(target: String) throws -> Data {
+        let tag: UInt32 = 0xA000_000C
+        let name = target.utf16.flatMap(\.littleEndianBytes)
+        // REPARSE_DATA_BUFFER。print name を空にし、substitute name だけを書く。
+        var reparse = tag.littleEndianBytes
+        for value in [12 + name.count, 0, 0, name.count, 0, 0, 0, 0] { reparse.appendLittleEndian(UInt16(value)) }
+        var builder = WIMImageBuilder()
+        let resource = builder.add(WIMImageBuilder.Resource(stored: Data(reparse + name)))
+        builder.file("link", resource: resource)
+        // builder は通常の file だけを書くので、DIRENTRY の属性と reparse tag を書き換える。
+        var bytes = [UInt8](builder.build())
+        let entry = try XCTUnwrap(bytes.firstRange(of: "link".utf16.flatMap(\.littleEndianBytes))).lowerBound - 102
+        bytes.putLittleEndian(UInt32(0x420), at: entry + 8)
+        bytes.putLittleEndian(tag, at: entry + 84)
+        return Data(bytes)
+    }
+
+    /// 先頭の `\??\` を外し、`\` を `/` にする。
+    func testWIMSymbolicLinkTargets() throws {
+        for joint in Self.joints {
+            func path(_ separator: String) -> String { "a" + joint.before + separator + joint.after + "b" }
+            for (stored, target) in [(path("\\"), path("/")), ("\\??\\" + joint.after + "C:\\x", joint.after + "C:/x")] {
+                let entries = try ArchiveReader.open(data: Self.wim(target: stored)).entries
+                XCTAssertEqual(entries.map(\.kind), [.symlink], Self.label(stored, joint))
+                XCTAssertEqual(entries.map { $0.formatSpecific["linkPath"].map { Array($0.utf8) } }, [Array(target.utf8)], Self.label(stored, joint))
+            }
+        }
+    }
+
     func testUDFSymbolicLinkTargets() throws {
         try assertCountsLinkComponents(refusal: .limitExceeded("udf link component count")) { parts, limits in
             let image = UDFImageBuilder(length: 300, items: [.symlink("link", parts.joined(separator: "/"))])

@@ -334,8 +334,8 @@ final class WIMReader: FormatReader {
         }
         guard var target = (printLength > 0 ? name(printOffset, printLength) : nil) ?? name(substituteOffset, substituteLength),
               !target.isEmpty, !target.utf8.contains(0) else { return nil }
-        if target.hasPrefix("\\??\\") { target.removeFirst(4) }
-        target = target.replacingOccurrences(of: "\\", with: "/")
+        if target.utf8.starts(with: "\\??\\".utf8) { target.unicodeScalars.removeFirst(4) }
+        target = ArchivePath.replacingBackslashes(in: target)
         let absolute = tag == reparseTagMountPoint || flags & 1 == 0
         return (target, absolute)
     }

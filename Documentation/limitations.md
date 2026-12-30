@@ -62,8 +62,11 @@
   単一 file stream として開きます。
 - 組込み cancellation token は未提供です。incremental 処理は caller が `EntryStream` の read loop を
   終了して制御します。
+- 媒体の一部が読めない書庫は、parser が一覧のために求めた範囲が読めなければ開けません。RAR5 は header ごとに 16 KiB、tar は 4 KiB、
+  ARJ は先頭の約 1 MiB をまとめて読むため、その範囲にある本文の読めない byte でも失敗します。先読みだけが触れた byte の失敗は、
+  その entry を読むときに報告します。
 - 破損書庫の救済は既定で無効です。`ReaderOptions.recoverDamagedArchives = true` にすると、
-  ZIP（中央ディレクトリを失ったもの）・tar・LHA・RAR5 から読める entry を取り出せます。救済対象は
+  ZIP（中央ディレクトリを失ったもの）・tar・cpio・ar・LHA・RAR5 から読める entry を取り出せます。救済対象は
   「EOCD が見つからない ZIP」であり、EOCD はあるが中央ディレクトリが壊れている ZIP は
   従来どおり `malformed` です。7z はヘッダが末尾にあるため切り詰められた書庫を救済できません。
   切れた entry は `ArchiveEntry.isIncomplete` が `true` になり、**CRC-32 / WinZip AES の HMAC /
@@ -174,9 +177,13 @@
 >   with no filename is opened as a single-file stream.
 > - No built-in cancellation token is provided. Incremental work is controlled by the caller ending
 >   the `EntryStream` read loop.
+> - An archive on partly unreadable media opens only if every range that the parser itself requests can be
+>   read. RAR5 requests 16 KiB per header, tar 4 KiB, and ARJ about the first 1 MiB, so an unreadable body
+>   byte inside such a range also fails the open. A failure in bytes that only read-ahead touched is
+>   reported when that entry is read.
 > - Recovery of damaged archives is disabled by default. Setting
 >   `ReaderOptions.recoverDamagedArchives = true` recovers the readable entries of ZIP (with a lost
->   central directory), tar, LHA and RAR5. Recovery applies to a ZIP whose EOCD cannot be found; a
+>   central directory), tar, cpio, ar, LHA and RAR5. Recovery applies to a ZIP whose EOCD cannot be found; a
 >   ZIP that has an EOCD but a corrupt central directory is still `malformed`. 7z keeps its header at
 >   the end, so a truncated 7z archive cannot be recovered. A truncated entry sets
 >   `ArchiveEntry.isIncomplete` to `true` and **verifies none of CRC-32, the WinZip AES HMAC, or the

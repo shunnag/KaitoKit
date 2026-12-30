@@ -38,7 +38,9 @@ final class PathSeparatorByteTests: XCTestCase {
     // MARK: - entry の名前
 
     /// component の分け方、`.` / `..` と component 数の上限を確かめる。`refusal` は区切りを `/` にした名前から誤りを作る。
-    private func assertSplits(separators: [String], refusal: (String) -> KaitoError, file: StaticString = #filePath, line: UInt = #line,
+    /// `refusesDots` が false の形式は `.` と `..` も component としてそのまま公開する（拒むのは Extractor）。
+    private func assertSplits(separators: [String], refusesDots: Bool = true, refusal: (String) -> KaitoError,
+                              file: StaticString = #filePath, line: UInt = #line,
                               open: (String, ReadLimits) throws -> ArchiveReader) throws {
         for joint in Self.joints {
             for separator in separators {
@@ -54,6 +56,12 @@ final class PathSeparatorByteTests: XCTestCase {
                 }
                 for dots in [".", ".."] {
                     func unsafe(_ separator: String) -> String { "a" + joint.before + separator + dots + separator + joint.after + "b" }
+                    guard refusesDots else {
+                        let entry = try open(unsafe(separator), ReadLimits()).entries.first
+                        XCTAssertEqual(entry.map { Self.bytes($0.pathComponents) }, Self.bytes(["a" + joint.before, dots, joint.after + "b"]),
+                                       "\(label) \(dots)", file: file, line: line)
+                        continue
+                    }
                     XCTAssertThrowsError(try open(unsafe(separator), ReadLimits()), "\(label) \(dots)", file: file, line: line) {
                         XCTAssertEqual($0 as? KaitoError, refusal(unsafe("/")), "\(label) \(dots)", file: file, line: line)
                     }
@@ -118,6 +126,32 @@ final class PathSeparatorByteTests: XCTestCase {
         }
     }
 
+    /// 空の file 一つの RAR 4。`unicode` は FHD_UNICODE（NUL の無い欄は UTF-8、あれば UTF-16 の詰めた形が続く）。
+    private static func rar4(_ field: [UInt8], unicode: Bool) -> Data {
+        RAR4BuilderTestCase().makeArchive(files: [.init(name: field, contents: Data(), flags: unicode ? RAR4FileFlag.unicode : 0)])
+    }
+
+    /// 仮の名前と NUL の後ろに、UTF-16 の code unit を 2 byte ずつそのまま（方式 2）並べた名前の欄。
+    private static func rar4UTF16(_ name: String) -> [UInt8] {
+        let units = Array(name.utf16)
+        var field = [UInt8](repeating: UInt8(ascii: "_"), count: units.count) + [0, 0]
+        for start in stride(from: 0, to: units.count, by: 4) {
+            field.append(0b10_10_10_10)
+            for unit in units[start..<min(start + 4, units.count)] { field.appendLittleEndian(unit) }
+        }
+        return field
+    }
+
+    func testRAR4() throws {
+        let refusal = { (_: String) in KaitoError.limitExceeded("RAR4 path component count") }
+        for encode in [{ Array($0.utf8) }, Self.rar4UTF16] as [(String) -> [UInt8]] {
+            try assertSplits(separators: ["/", "\\"], refusesDots: false, refusal: refusal) { name, limits in
+                try ArchiveReader.open(data: Self.rar4(encode(name), unicode: true), options: ReaderOptions(limits: limits))
+            }
+        }
+        try assertSplitsCP932 { try ArchiveReader.open(data: Self.rar4($0, unicode: false), options: $1) }
+    }
+
     /// Windows で作った RAR 5 の名前にある `\` は拒み、他の OS の名前では名前の一部とする。
     func testRAR5RefusesABackslashInWindowsNames() throws {
         for joint in Self.joints {
@@ -132,6 +166,33 @@ final class PathSeparatorByteTests: XCTestCase {
             let unix = try ArchiveReader.open(data: archive(hostOS: RAR5HostOS.unix)).entries
             XCTAssertEqual(unix.map { Self.bytes($0.pathComponents) }, [Self.bytes([name])], label)
         }
+    }
+
+    /// 1 byte の file 一つの、圧縮しない CAB。属性の 0x80 は名前が UTF-8 であることを表す。
+    private static func cab(_ name: [UInt8], utf8: Bool) -> Data {
+        var file: [UInt8] = []
+        file.appendLittleEndian(UInt32(1))                  // 大きさ
+        file += [UInt8](repeating: 0, count: 6)             // folder 内の位置、folder の番号
+        file.appendLittleEndian(UInt16(0x5A21))
+        file.appendLittleEndian(UInt16(0x6000))
+        file.appendLittleEndian(UInt16(utf8 ? 0xA0 : 0x20))
+        file += name + [0]
+        var folder: [UInt8] = []
+        folder.appendLittleEndian(UInt32(44 + file.count))
+        folder += [1, 0, 0, 0]
+        let block: [UInt8] = [0, 0, 0, 0, 1, 0, 1, 0, 7]    // checksum 無し、圧縮後と元の大きさ、本体
+        var bytes = Array("MSCF".utf8) + [UInt8](repeating: 0, count: 32)
+        bytes.putLittleEndian(UInt32(44 + file.count + block.count), at: 8)
+        bytes.putLittleEndian(UInt32(44), at: 16)
+        bytes.replaceSubrange(24..<30, with: [3, 1, 1, 0, 1, 0])
+        return Data(bytes + folder + file + block)
+    }
+
+    func testCAB() throws {
+        try assertSplits(separators: ["/", "\\"], refusesDots: false, refusal: { _ in .limitExceeded("cab path component count") }) { name, limits in
+            try ArchiveReader.open(data: Self.cab(Array(name.utf8), utf8: true), options: ReaderOptions(limits: limits))
+        }
+        try assertSplitsCP932 { try ArchiveReader.open(data: Self.cab($0, utf8: false), options: $1) }
     }
 
     /// fixture の directory を、`name` という長さ 0 の file 一つに置き換えた CHM。

@@ -345,17 +345,21 @@ final class RAR5Decoder: Decompressor {
             let blocks: [TokenBlock]
             let workers: Int
             let compressionVersion: UInt8
+            let diagnostics: LeafDecodeDiagnostics?
             let condition = NSCondition()
             var remaining: Int
 
             init(input: UnsafePointer<UInt8>, blocks: [TokenBlock], workers: Int,
-                 compressionVersion: UInt8) {
+                 compressionVersion: UInt8, diagnostics: LeafDecodeDiagnostics?) {
                 self.input = input; self.blocks = blocks; self.workers = workers
                 self.compressionVersion = compressionVersion
+                self.diagnostics = diagnostics
                 remaining = workers
             }
 
             func run(_ worker: Int) {
+                diagnostics?.worker(1)
+                diagnostics?.bytes(BlockPipeline.workerStateBytes)
                 if let state = try? SolidState(dictionarySize: UInt64(minimumDictionarySize)) {
                     for i in stride(from: worker, to: blocks.count, by: workers) {
                         blocks[i].decode(
@@ -363,6 +367,8 @@ final class RAR5Decoder: Decompressor {
                         )
                     }
                 }
+                diagnostics?.bytes(-BlockPipeline.workerStateBytes)
+                diagnostics?.worker(-1)
                 condition.withLock {
                     remaining -= 1
                     condition.broadcast()
@@ -370,20 +376,29 @@ final class RAR5Decoder: Decompressor {
             }
         }
 
+        /// worker 一つが batch の間だけ持つ小辞書と表。
+        private static let workerStateBytes = minimumDictionarySize + ScratchPool.stateOverheadBytes
+
         let input: UnsafePointer<UInt8>
         let count: Int
         let workers: Int
         let budget: Int
         let compressionVersion: UInt8
+        let diagnostics: LeafDecodeDiagnostics?
         var blocks: [TokenBlock] = []
         var index = 0
+        /// 観測値に載せる、decoder の窓と入力、blocks の token 領域。diagnostics がなければ nil のまま。
+        private let heldResident: HeldBytesReservation?
+        private var heldTokens: HeldBytesReservation?
 
-        init(input: UnsafePointer<UInt8>, count: Int, workers: Int, budget: Int,
-             compressionVersion: UInt8) {
+        init(input: UnsafePointer<UInt8>, count: Int, workers: Int, budget: Int, resident: Int,
+             compressionVersion: UInt8, diagnostics: LeafDecodeDiagnostics?) {
             self.input = input; self.count = count
             self.workers = min(workers, LeafDecodePool.shared.capacity)
             self.budget = budget
             self.compressionVersion = compressionVersion
+            self.diagnostics = diagnostics
+            heldResident = diagnostics.map { HeldBytesReservation(resident, diagnostics: $0) }
         }
 
         func tokens(at start: Int) -> TokenBlock? {
@@ -395,11 +410,11 @@ final class RAR5Decoder: Decompressor {
                 index += 1
                 return block.valid ? block : nil
             }
-            blocks.removeAll(keepingCapacity: true)
+            blocks.removeAll(keepingCapacity: true); heldTokens = nil
             index = 0
             var offset = start
             // 各 worker の小辞書と表を token とは別に先に予算へ計上する。
-            var available = budget - workers * (minimumDictionarySize + ScratchPool.stateOverheadBytes)
+            var available = budget - workers * Self.workerStateBytes
             while blocks.count < workers * 8, offset - start < 2 * 1_024 * 1_024,
                   let block = TokenBlock(input: input, count: count, start: offset, budget: available) {
                 guard block.end - start <= 2 * 1_024 * 1_024 else { break }
@@ -409,10 +424,11 @@ final class RAR5Decoder: Decompressor {
                 if input[block.start] & 0x40 != 0 { break }
             }
             guard blocks.count >= 2 else { blocks.removeAll(); return nil }
+            heldTokens = diagnostics.map { HeldBytesReservation(blocks.reduce(0) { $0 + $1.capacity }, diagnostics: $0) }
             let jobs = min(workers, blocks.count)
             let batch = Batch(
                 input: input, blocks: blocks, workers: jobs,
-                compressionVersion: compressionVersion
+                compressionVersion: compressionVersion, diagnostics: diagnostics
             )
             let group = LeafDecodePool.Group()
             var tickets: [LeafDecodePool.Ticket] = []
@@ -493,6 +509,7 @@ final class RAR5Decoder: Decompressor {
 
     var isFinished: Bool { finished && failure == nil }
 
+    /// `diagnostics` は、block を並列に復号する時の観測値の記録先。本番の呼出元は渡さない。
     init(
         source: any ByteSource,
         offset: UInt64,
@@ -504,7 +521,8 @@ final class RAR5Decoder: Decompressor {
         scratchPool: ScratchPool? = nil,
         independentState: SolidState? = nil,
         decodeThreads: Int = 1,
-        compressionVersion: UInt8 = 0
+        compressionVersion: UInt8 = 0,
+        diagnostics: LeafDecodeDiagnostics? = nil
     ) throws {
         if let expectedSize {
             try Checked.size(expectedSize, limit: limits.maxEntrySize)
@@ -620,7 +638,7 @@ final class RAR5Decoder: Decompressor {
                         blockPipeline = BlockPipeline(
                             input: UnsafePointer(input), count: inputCount,
                             workers: decodeThreads, budget: min(32 * 1_024 * 1_024, budget - resident),
-                            compressionVersion: compressionVersion
+                            resident: resident, compressionVersion: compressionVersion, diagnostics: diagnostics
                         )
                     }
                 }

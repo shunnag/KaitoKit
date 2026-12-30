@@ -629,15 +629,16 @@ final class RAR5Decoder: Decompressor {
             } else {
                 try readNextBlock()
                 if decodeThreads > 1, inputCount >= 64 * 1_024 {
-                    let reservation = limits.reserveParallelDecodeMemory()
-                    let budget = reservation.amount
+                    let granted = limits.reserveParallelDecodeMemory()
                     // 再利用した入力は今回の size より大きいことがある。
                     let resident = state.windowSize + state.inputCapacity + (ownsInput ? allocationCount : 0)
-                    if budget > resident {
-                        blockPipelineMemoryReservation = reservation
+                    if granted.amount > resident {
+                        // 一度に持つ block の組は一つで、その token と worker の表は budget に収まる。残りはすぐ返す。
+                        let budget = min(32 * 1_024 * 1_024, granted.amount - resident)
+                        blockPipelineMemoryReservation = granted.shrunk(to: resident + budget)
                         blockPipeline = BlockPipeline(
                             input: UnsafePointer(input), count: inputCount,
-                            workers: decodeThreads, budget: min(32 * 1_024 * 1_024, budget - resident),
+                            workers: decodeThreads, budget: budget,
                             resident: resident, compressionVersion: compressionVersion, diagnostics: diagnostics
                         )
                     }

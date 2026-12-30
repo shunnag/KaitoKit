@@ -40,7 +40,7 @@ final class ParallelDecodeReservationTests: XCTestCase {
 
     func testRAR5() throws {
         let subject = Subject.rar5()
-        try check(subject, held: Self.capacity, secondSubmissions: [])
+        try check(subject, held: subject.bound(), secondSubmissions: subject.submissions())
     }
 
     func testZstd() throws {

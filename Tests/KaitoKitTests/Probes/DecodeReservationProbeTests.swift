@@ -9,6 +9,7 @@ import XCTest
 /// KAITOKIT_DECODE_RESERVATION_PROBE=1 で動く（無ければ skip）。書庫は 8 MiB の文章を 12 回並べた 96 MiB から外の道具で作り、
 /// 道具の無い形式は飛ばす。KAITOKIT_DECODE_RESERVATION_PROBE_KINDS は形式、_MODES は次の測り方を選ぶ（どちらもコンマ区切り）。
 /// _ROUNDS=0 なら時間を測らず、memory だけを出す。
+/// 形式の `lz4-short` は 24 MiB の LZ4。`partial` の予算が小さいと、全体を読んで単位に分けた後で直列に戻る。
 /// - `lone`: 一つの reader が全部を読む
 /// - `pair`: 二つの reader が同時に全部を読む
 /// - `parked`: 一つ目の reader が 1 MiB だけ読んで待つ間に、二つ目が全部を読む
@@ -233,8 +234,9 @@ final class DecodeReservationProbeTests: XCTestCase {
             return Archive(kind: kind, path: url.path, size: size, checksum: checksum)
         }
         let segment = Self.text(8 * Self.megabyte), halves = [segment.prefix(segment.count / 2), segment.suffix(segment.count / 2)]
-        let payload = Data((0..<Self.repeats).flatMap { _ in segment }), checksum = CRC32.checksum(payload)
+        let payload = Data((0..<Self.repeats).flatMap { _ in segment }), short = payload.prefix(3 * segment.count)
         try payload.write(to: directory.appendingPathComponent("payload"))
+        try short.write(to: directory.appendingPathComponent("short"))
         for (index, half) in halves.enumerated() { try Data(half).write(to: directory.appendingPathComponent("half-\(index)")) }
 
         /// 道具の標準出力か、作らせた file。
@@ -251,6 +253,7 @@ final class DecodeReservationProbeTests: XCTestCase {
             ("xz", { try make(.xz, ["-c", "-3", "--block-size=4MiB", "-T2", "payload"]) }),
             ("bzip2", { try make(.sevenZip, ["a", "-bd", "-tbzip2", "p.bz2", "payload"], output: "p.bz2") }),
             ("lz4", { try make(.lz4, ["-q", "-c", "-B7", "-BI", "payload"]) }),
+            ("lz4-short", { try make(.lz4, ["-q", "-c", "-B7", "-BI", "short"]) }),
             ("rar5", { try make(.rar, ["a", "-ma5", "-idq", "-m3", "-md4m", "p.rar", "payload"], output: "p.rar") }),
             ("zstd", {
                 let frames = try halves.indices.compactMap { try make(.zstd, ["-q", "-c", "half-\($0)"]) }
@@ -269,7 +272,8 @@ final class DecodeReservationProbeTests: XCTestCase {
                 print("KAITOKIT-PROBE\tdecode-reservation\t\(kind)\tskipped: the tool is unavailable")
                 continue
             }
-            result.append(try archive(kind, data, size: payload.count, checksum: checksum))
+            let body = kind == "lz4-short" ? short : payload
+            result.append(try archive(kind, data, size: body.count, checksum: CRC32.checksum(body)))
         }
         if kinds?.contains("wim") != false {
             let (data, body) = Self.wim()

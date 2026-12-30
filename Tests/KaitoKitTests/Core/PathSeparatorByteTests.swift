@@ -21,7 +21,7 @@ final class PathSeparatorByteTests: XCTestCase {
 
     func testJointsHideTheSeparatorFromCharacters() {
         for joint in Self.joints.dropFirst() {
-            for separator in ["/", "\\"] {
+            for separator in ["/", "\\", "|"] {
                 XCTAssertEqual((joint.before + separator + joint.after).count, 1, Self.label(separator, joint))
             }
         }
@@ -193,6 +193,56 @@ final class PathSeparatorByteTests: XCTestCase {
             try ArchiveReader.open(data: Self.cab(Array(name.utf8), utf8: true), options: ReaderOptions(limits: limits))
         }
         try assertSplitsCP932 { try ArchiveReader.open(data: Self.cab($0, utf8: false), options: $1) }
+    }
+
+    /// 空の member 一つの LHA。`codepage` が nil なら名前の文字 code を宣言しない。
+    private static func lha(_ name: [UInt8], codepage: UInt32? = 65001, symlink: Bool = false) throws -> Data {
+        try LHATestSupport.makeArchive(entries: [
+            HandLHAEntry(rawName: name, method: symlink ? "-lhd-" : "-lh0-", headerLevel: 2, codepage: codepage,
+                         permissions: symlink ? 0o120777 : 0o100644),
+        ])
+    }
+
+    func testLHA() throws {
+        try assertSplits(separators: ["/", "\\"], refusesDots: false, refusal: { _ in .limitExceeded("LHA path component count") }) { name, limits in
+            try ArchiveReader.open(data: Self.lha(Array(name.utf8)), options: ReaderOptions(limits: limits))
+        }
+        try assertSplitsCP932 { try ArchiveReader.open(data: Self.lha($0, codepage: nil), options: $1) }
+    }
+
+    /// symlink は `名前|行き先` を一つの名前として持つ。
+    func testLHASymbolicLinkTargets() throws {
+        func assertLink(_ data: Data, options: ReaderOptions = ReaderOptions(), name: String, target: String, _ label: String, line: UInt = #line) throws {
+            let entries = try ArchiveReader.open(data: data, options: options).entries
+            XCTAssertEqual(entries.map(\.kind), [.symlink], label, line: line)
+            XCTAssertEqual(entries.map { Self.bytes($0.pathComponents) }, [Self.bytes([name])], label, line: line)
+            XCTAssertEqual(entries.map { $0.formatSpecific["linkPath"].map { Array($0.utf8) } }, [Array(target.utf8)], label, line: line)
+        }
+        for joint in Self.joints {
+            let stored = "link" + joint.before + "|" + joint.after + "a" + joint.before + "\\" + joint.after + "b"
+            try assertLink(Self.lha(Array(stored.utf8), symlink: true), name: "link" + joint.before,
+                           target: joint.after + "a" + joint.before + "/" + joint.after + "b", Self.label("|", joint))
+        }
+        try assertLink(Self.lha(Array("link|".utf8) + [0xDE] + Array("a".utf8), codepage: nil, symlink: true),
+                       options: ReaderOptions(encodingPolicy: .fixed(.shiftJIS)), name: "link", target: "\u{FF9E}a", "CP932")
+    }
+
+    // MARK: - 名前の末尾の区切り
+
+    /// 末尾の区切りは直後に文字が無いので、直前の文字とだけ結び付く。
+    private static let trailingJoints = joints.filter(\.after.isEmpty)
+
+    func testLHATrailingSeparatorMarksADirectory() throws {
+        for joint in Self.trailingJoints {
+            for separator in ["/", "\\"] {
+                let label = Self.label(separator, joint)
+                let entries = try ArchiveReader.open(data: Self.lha(Array(("dir" + joint.before + separator).utf8))).entries
+                XCTAssertEqual(entries.map(\.kind), [.directory], label)
+                XCTAssertEqual(entries.map(\.rawName.isDirectoryHint), [true], label)
+                XCTAssertEqual(entries.map { Array($0.name.utf8) }, [Array(("dir" + joint.before + "/").utf8)], label)
+                XCTAssertEqual(entries.map { Self.bytes($0.pathComponents) }, [Self.bytes(["dir" + joint.before])], label)
+            }
+        }
     }
 
     /// fixture の directory を、`name` という長さ 0 の file 一つに置き換えた CHM。

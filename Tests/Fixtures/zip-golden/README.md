@@ -33,7 +33,8 @@ AE-1 / AE-2、native / numbered 分割を含む。
 
 生成は元と同じ test builder の固定ヘッダ（DOS 2020-01-02 03:04:06 など）を使う。
 seed は乱数ではなく本文の byte pattern を指定する。small-ut / small-dd の本文はどちらも `0x78`。
-SPI / window / 差分試験も同じ `ZipGoldenCorpus.decoded` を通るため、生成した入力にも同じ SHA-256 検査が掛かる。
+`ZipGoldenCorpus` は全入力の読み込みと SHA-256 の照合を process で一度だけ行う。SPI / window / 差分試験も同じ `decoded` を通るので、
+生成した入力にも同じ検査が掛かり、不一致なら入力を使うすべての試験が失敗する。`KAITOKIT_WRITE_ZIP_GOLDEN_INPUTS=1` の実行では毎回照合する。
 
 ## 照合と readable JSON の出力
 

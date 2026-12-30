@@ -124,6 +124,51 @@ final class ParallelDecodeReservationTests: XCTestCase {
         }
     }
 
+    // MARK: - 予約
+
+    /// 差は一度だけ返る。残りは、写しがすべて無くなった時に返る。
+    func testShrinkingReturnsTheDifferenceOnce() {
+        let budget = ParallelDecodeMemoryBudget(capacity: 100)
+        var granted: ParallelDecodeMemoryReservation? = ParallelDecodeMemoryReservation(upTo: 80, budget: budget)
+        let copy = granted
+        var kept: ParallelDecodeMemoryReservation? = granted?.shrunk(to: 30)
+        XCTAssertEqual([kept?.amount, copy?.amount, budget.availableBytes], [30, 80, 70])
+        // 残した量より大きい上限では増えず、小さい上限ではさらに返す。
+        XCTAssertEqual([copy?.shrunk(to: 50).amount, budget.availableBytes], [30, 70])
+        XCTAssertEqual([copy?.shrunk(to: 20).amount, budget.availableBytes], [20, 80])
+        granted = nil; kept = nil
+        XCTAssertEqual(budget.availableBytes, 80)
+        withExtendedLifetime(copy) {}
+    }
+
+    func testShrinkingToNothingAndWithoutABudget() {
+        let budget = ParallelDecodeMemoryBudget(capacity: 100)
+        do {
+            let granted = ParallelDecodeMemoryReservation(upTo: 40, budget: budget).shrunk(to: -1)
+            XCTAssertEqual([granted.amount, budget.availableBytes], [0, 100])
+        }
+        XCTAssertEqual(budget.availableBytes, 100)
+        XCTAssertEqual(ParallelDecodeMemoryReservation(upTo: 40, budget: nil).shrunk(to: 10).amount, 10)
+        XCTAssertEqual(ParallelDecodeMemoryReservation(upTo: 40, budget: nil).shrunk(to: 50).amount, 40)
+        let exact = ParallelDecodeMemoryReservation(exactly: 100, budget: budget)?.shrunk(to: 60)
+        XCTAssertEqual([exact?.amount, budget.availableBytes], [60, 40])
+        withExtendedLifetime(exact) {}
+    }
+
+    /// 写しを持つ thread が同時に減らしては手放しても、予算は増えも減りもしない。
+    func testConcurrentShrinksBalance() {
+        let budget = ParallelDecodeMemoryBudget(capacity: 1_000)
+        for round in 0..<200 {
+            let granted = ParallelDecodeMemoryReservation(upTo: 1_000, budget: budget)
+            DispatchQueue.concurrentPerform(iterations: 8) { index in
+                XCTAssertLessThanOrEqual(granted.shrunk(to: 900 - (index * 37 + round) % 800).amount, 900)
+                XCTAssertLessThanOrEqual(budget.availableBytes, 1_000)
+            }
+            XCTAssertGreaterThanOrEqual(budget.availableBytes, 100)
+        }
+        XCTAssertEqual(budget.availableBytes, 1_000)
+    }
+
     // MARK: - 返却
 
     func testAbandonedDecodersReturnEverything() throws {

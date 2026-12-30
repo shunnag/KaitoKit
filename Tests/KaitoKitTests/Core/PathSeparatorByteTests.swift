@@ -117,4 +117,41 @@ final class PathSeparatorByteTests: XCTestCase {
             XCTAssertEqual(reader.entries.map { Self.bytes($0.pathComponents) }, [Self.bytes([name])], Self.label("\\", joint))
         }
     }
+
+    /// fixture の directory を、`name` という長さ 0 の file 一つに置き換えた CHM。
+    private static func chm(_ name: String) throws -> Data {
+        var bytes = [UInt8](try TestFixtures.gzipBase64("chm/uncompressed.chm"))
+        let directory = Int(try CHMHeader(Array(bytes.prefix(0x60)), sourceLength: UInt64(bytes.count)).directoryOffset)
+        let chunk = directory + Int(bytes.littleEndian(at: directory + 8, as: UInt32.self))
+        let chunkSize = Int(bytes.littleEndian(at: directory + 0x10, as: UInt32.self))
+        let record = [UInt8(name.utf8.count)] + Array(name.utf8) + [0, 0, 0]
+        bytes.replaceSubrange((chunk + 20)..<(chunk + 20 + record.count), with: record)
+        bytes.putLittleEndian(UInt32(chunkSize - 20 - record.count), at: chunk + 4)
+        bytes.putLittleEndian(UInt32.max, at: chunk + 0x10)
+        bytes.putLittleEndian(UInt16(1), at: chunk + chunkSize - 2)
+        return Data(bytes)
+    }
+
+    func testCHM() throws {
+        let refusal = { (name: String) in KaitoError.malformed("chm entry name /\(name)") }
+        try assertSplits(separators: ["/"], refusal: refusal) { name, limits in
+            try ArchiveReader.open(data: Self.chm("/" + name), options: ReaderOptions(limits: limits))
+        }
+        for joint in Self.joints {
+            let label = Self.label("/", joint)
+            // 空の component は拒む。
+            let empty = "a" + joint.before + "//" + joint.after + "b"
+            XCTAssertThrowsError(try ArchiveReader.open(data: Self.chm("/" + empty)), label) {
+                XCTAssertEqual($0 as? KaitoError, refusal(empty), label)
+            }
+            // 先頭の `/` は利用者の file の印、末尾の `/` は directory の印。
+            let first = try ArchiveReader.open(data: Self.chm("/" + joint.after + "page.htm")).entries
+            XCTAssertEqual(first.map { Self.bytes($0.pathComponents) }, [Self.bytes([joint.after + "page.htm"])], label)
+            XCTAssertEqual(first.map(\.kind), [.file], label)
+            XCTAssertEqual(first.map(\.rawName.bytes), [Array((joint.after + "page.htm").utf8)], label)
+            let last = try ArchiveReader.open(data: Self.chm("/dir" + joint.before + "/")).entries
+            XCTAssertEqual(last.map { Self.bytes($0.pathComponents) }, [Self.bytes(["dir" + joint.before])], label)
+            XCTAssertEqual(last.map(\.kind), [.directory], label)
+        }
+    }
 }

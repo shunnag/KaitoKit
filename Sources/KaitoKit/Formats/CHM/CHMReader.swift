@@ -88,12 +88,13 @@ final class CHMReader: FormatReader {
         var sectionInfo: [Int: [String: String]] = [0: ["section": "0"]]
         for (index, entry) in directory.enumerated() {
             try checkCancellation(every: index)
-            guard entry.name.hasPrefix("/") && entry.name != "/" else { continue }
+            // 区切りは byte で見る。`/` は隣の結合文字などと一つの Character になる。
+            guard entry.name.utf8.first == 0x2F && entry.name != "/" else { continue }
             guard let id = Int(exactly: entry.section) else { throw KaitoError.malformed("chm section id exceeds Int") }
             guard entries.count < limits.maxEntryCount else { throw KaitoError.limitExceeded("chm entry count") }
-            let isDirectory = entry.name.hasSuffix("/")
-            let path = String(entry.name.dropFirst().dropLast(isDirectory ? 1 : 0))
-            let components = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+            let isDirectory = entry.name.utf8.last == 0x2F
+            let path = String(decoding: entry.name.utf8.dropFirst().dropLast(isDirectory ? 1 : 0), as: UTF8.self)
+            let components = path.utf8.split(separator: 0x2F, omittingEmptySubsequences: false).map { String(decoding: $0, as: UTF8.self) }
             guard !components.isEmpty, components.count <= limits.maxPathComponentCount,
                   !components.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else {
                 throw KaitoError.malformed("chm entry name \(entry.name)")

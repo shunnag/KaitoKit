@@ -4,6 +4,52 @@
 [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に、
 バージョニングは [Semantic Versioning](https://semver.org/lang/ja/) に従う。
 
+## [Unreleased]
+
+書庫を開く処理、開き直し、小さい file の多い書庫の復号を短くし、壊れた入力と名前の区切りの扱いを直した。対応形式、ビルド要件、実行環境は 0.27.0 と同じ。数値は Mac mini（M4）で変更ごとに直前の版と比べたもので、全体を 0.27.0 と通しで比べた値ではない。条件、遅くなる入力、取り消した変更は [検証記録](Documentation/verification/2026-12-30-refactoring.md) にまとめた。
+
+### 追加
+
+- `ArchiveReader.extractionOrder()` を追加した。書庫全体を一件ずつ `extract(_:to:)` で展開するときの順序を、`entries` の添字で返す。格納順の項目、実体が後にある hard link、resource fork、directory（深い順）の順で、`kaito extract` もこれを使う。CLI の展開順は変わらない。
+- SPI に `sevenZipHeaderIsEncrypted()`（`SevenZipEditLayout`）と `ParallelDecodeMemoryBudget.unreservedBytes`（`Parallelism`）を追加した。
+
+### 非推奨
+
+- `LSBFirstBitReader` と `EntryAttributes` を非推奨にした。本ライブラリでは使っていない。動作は変わらず、使う側の build で警告が出る。
+
+### 変更
+
+- 項目の多い書庫の open を短くした。M4 での比は、10 万件の ZIP が 0.52〜0.96、7z が 0.53〜0.62、tar が 0.58〜0.73、xar が 0.52、cpio newc が 0.47、ARJ が 0.56、SHA-256 付きの Apple Archive が 0.15、HFS+ の DMG が 0.71、5 万件の RAR4 が 0.42、3 万件の CAB が 0.53。ISO 9660、UDF、StuffIt、圧縮 metadata の WIM も約 1〜3 割短い。RAR 1.3 は、書庫の comment を項目ごとではなく一度だけ復号する。
+- cpio・ar・ARJ の header と CAB の file 表を 16 KiB の窓で読む。読み取り回数は減るが、大きい member の並ぶ cpio と ar では読む量が増える。20 KiB 以上の member が並ぶ ar の open は、cache にある file で 1.1〜1.8 倍（4,000 件で 4 ms 増）の時間がかかる。cache に無い file では、1 MiB の member の ar と cpio、64 KiB の member の ar と ARJ が 1.1〜1.3 倍になる。
+- `reopen()` が解析済みの一覧を共有する形式に、ISO 9660、UDF、xar、cpio、ar、ARJ、WIM、CAB、HFS+ の DMG、RPM、CFB、MacBinary、AppleSingle、BinHex を加えた。10 万件でも 0.1 ms 未満で終わる。元の file が最初の open の後に変わったことは、`reopen()` ではなく最初の読み取りで分かる。展開済みの内容を共有する RPM と BinHex は、変わった file を読み直さない。DMG は最初の読み取りで chunk を復号し直す。
+- 16 chunk 以上（32 KiB chunk なら 512 KiB 以上）の WIM の圧縮 resource を `decodeThreads` に応じて並列に展開する。M4 の 8 thread で、大きい LZX・XPRESS は 0.24〜0.37 倍、64 KiB chunk の XPRESS は 0.90 倍の時間になった。展開中の memory が増え、取り消された task では次の読み取りが `CancellationError` になる。`decodeThreads = 1` なら直列のまま。
+- 共有した `ParallelDecodeMemoryBudget` から、並列 decoder は使う分だけを持ち続け、残りをすぐに返す。後から始めた decoder も並列になりやすくなり、その分の CPU と memory の使用は増える。同時に始めた 7z、LZ4、WIM の一方は、これまでどおり直列になることがある。
+- 予算を分け合う多数の reader が並列 decoder の実行枠を待つ時間を減らした。8〜10 個の reader では、複数 frame の zstd、非 solid の 7z LZMA2、bzip2 が短くなった。10 個の zstd、7z、RAR5 では、直列より遅い場合が残る。
+- 復号を高速化した。小さい file の多い RAR4 と RAR 2.x は約半分、多数の小さい Deflate64 は 0.63 倍、分割した `.Z` は 0.12〜0.30 倍。framed Snappy、legacy と依存 block の LZ4、StuffIt、StuffIt X の Deflate、RAR3 の鍵導出、Apple Archive の CKS、cpio の crc、細かい区間に分かれた ISO・UDF の file も短い。StuffIt の LZW は、同じ byte が長く続く入力で約 1.3 倍、StuffIt X の Deflate は短い一致を 4 KiB ずつ読むと約 1.06 倍の時間がかかる。
+- solid 7z の途中の file を選んで読むとき、読み捨て用の buffer を reader ごとに一つ（256 KiB）だけ使う。
+- 予算を共有した 7z でも、`streamForRandomAccess(_:)` が途中の LZMA2 block へ移動する。飛ばした部分の破損は、その読み取りでは報告しない。予算を共有しない場合の動作と同じ。
+- 文字コードを自動判定する最初の一回を、約 70 ms から約 10 ms に短くした。判定結果は変わらない。
+- `kaito sha` と `kaito list --raw` の 16 進表記を速くした。10 万件の無圧縮 ZIP で 0.13 倍と 0.15 倍。出力は変わらない。
+- ZIP の password を変えると、前の password で導出した AES の鍵を捨てる。
+- `ExtractionVolume.maximumFileSize(on:)` は、調べた値を process の中で volume ごとに覚える。
+
+### 修正
+
+- 64 KiB の辞書を宣言した RAR4（version 29）の solid 書庫が `unsupportedMethod` になる問題を修正した。
+- 壊れた Apple Archive を開くと process が終了する問題を修正した。field key に制御文字や ASCII 外の byte がある場合と、項目の種類が 32 bit に収まらない場合は `malformed` になる。
+- 細工した UDF で process が終了する問題と、directory の宣言長に応じて大量の memory を確保する問題を修正した。metadata file が 2^32 block 以上になる volume は `malformed` とし、有効な mirror があれば使う。
+- header の近くを先読みした範囲に読めない byte があるだけで、LHA、RAR4、RAR5、network volume の tar を開けない問題を修正した。その項目を読むときに誤りになる。RAR5 は header から 16 KiB、tar は 4 KiB の範囲が読めないと、これまでどおり開けない。
+- 名前と link の区切り（`/`、`\`、`|`）に結合文字、半角の濁点・半濁点、絵文字の修飾子などが続くと、区切りを見落とす問題を修正した。該当する名前だけ結果が変わる。
+  - RAR4、CAB、LHA、RAR 1.3、ARJ は `\` を `/` に直して component に分ける。LHA の symlink は行き先も得られる。
+  - CHM は、一覧から抜けていた file を載せる。その名前に `..` などがあれば書庫全体を `malformed` にする。
+  - Windows で作成した RAR5 の名前に `\` がある書庫、名前に `/` を含む ASAR と HFS+ は、ほかの名前と同じく `malformed` にする。ISO と UDF の symlink には component 数の上限を適用する。
+  - ZIP と LHA で `/` の直前に特定の書式文字（U+0600 など）がある名前は、file ではなく directory になる。
+  - MacBinary、AppleSingle、BinHex の `/` は `:` に、RPM の絶対 path は `.` から始まる名前に、WIM の symlink の行き先の `\` は `/` に直す。KaitoKitCompat の directory 名は末尾の区切りを除く。
+- RAR5 の reader を解放すると、実行中の先読みが止まり、使われなかった出力と予算を返すようにした。並列 decoder を途中で放棄した場合も、残った処理が終わり次第、予算を返す。
+- 途中で切れた ar と cpio を `recoverDamagedArchives` で読むときの 1 byte ずつの読み取りをやめた。20 MB の member が 5.4 秒から 2 ms になる。元の file が宣言した長さより先に終わると、読めた分を返した後で `truncated` になる。
+- HFS+ の file に長さ 0 の extent がある image で、本文が `truncated` になる問題を修正した。
+- 途中で切れた binary cpio を圧縮したものを、`recoverDamagedArchives` で開いた後に `reopen()` できない問題を修正した。
+
 ## [0.27.0] - 2026-12-19
 
 - iOS 26 以降で `KaitoKit`、`KaitoKitCompat`、`KaitoKitDynamic` を使えるようにした。CLI の `kaito` は引き続き macOS 専用。[3rdof5 さんによる #113](https://github.com/shunnag/KaitoKit/pull/113)

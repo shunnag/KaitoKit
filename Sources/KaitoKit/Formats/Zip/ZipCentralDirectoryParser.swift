@@ -173,7 +173,7 @@ enum ZipCentralDirectoryParser {
             let kind: EntryKind
             if isSymbolicLink {
                 kind = .symlink
-            } else if name.hasSuffix("/") || dosDirectory {
+            } else if name.utf8.last == 0x2F || dosDirectory {
                 kind = .directory
             } else {
                 kind = .file

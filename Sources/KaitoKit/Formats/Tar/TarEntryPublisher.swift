@@ -68,7 +68,7 @@ enum TarEntryPublisher {
             let rawName = RawName(
                 bytes: pending.name.bytes,
                 declaredEncoding: pending.name.declaredEncoding,
-                isDirectoryHint: pending.kind == .directory || resolvedName.hasSuffix("/")
+                isDirectoryHint: pending.kind == .directory || resolvedName.utf8.last == 0x2F
             )
             let entryMetadataSize = try retainedMetadataCost(
                 rawName: pending.name.bytes,

@@ -245,6 +245,29 @@ final class PathSeparatorByteTests: XCTestCase {
         }
     }
 
+    /// DOS の directory 属性も Unix の mode も無い entry は、末尾の `/` だけが directory の印。
+    func testZIPTrailingSlashMarksADirectory() throws {
+        for joint in Self.trailingJoints {
+            let label = Self.label("/", joint), name = "dir" + joint.before + "/"
+            let entries = try ArchiveReader.open(data: ZipTestSupport.makeArchive(entries: [HandZipEntry(name: name)])).entries
+            XCTAssertEqual(entries.map(\.kind), [.directory], label)
+            XCTAssertEqual(entries.map(\.rawName.isDirectoryHint), [true], label)
+            XCTAssertEqual(entries.map { Array($0.name.utf8) }, [Array(name.utf8)], label)
+            XCTAssertEqual(entries.map { Self.bytes($0.pathComponents) }, [Self.bytes(["dir" + joint.before])], label)
+        }
+    }
+
+    /// tar の種類は type flag で決まり、末尾の `/` は `isDirectoryHint` にだけ現れる。
+    func testTarTrailingSlashSetsTheDirectoryHint() throws {
+        for joint in Self.trailingJoints {
+            let label = Self.label("/", joint), name = "dir" + joint.before + "/"
+            let entries = try ArchiveReader.open(data: TarTestSupport.makeTar(entries: [HandTarEntry(name: name)])).entries
+            XCTAssertEqual(entries.map(\.rawName.isDirectoryHint), [true], label)
+            XCTAssertEqual(entries.map(\.kind), [.file], label)
+            XCTAssertEqual(entries.map { Array($0.name.utf8) }, [Array(name.utf8)], label)
+        }
+    }
+
     /// fixture の directory を、`name` という長さ 0 の file 一つに置き換えた CHM。
     private static func chm(_ name: String) throws -> Data {
         var bytes = [UInt8](try TestFixtures.gzipBase64("chm/uncompressed.chm"))

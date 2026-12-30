@@ -24,6 +24,14 @@ enum ArchivePath {
         return path.utf8.split(separator: 0x2F, omittingEmptySubsequences: true)
             .map { String(decoding: $0, as: UTF8.self) }
     }
+
+    /// 復号した DOS / Windows の名前の `\` を `/` に替える。byte で探すので、隣の結合文字などと一つの Character になった
+    /// `\` も替える（`replacingOccurrences` は見落とす）。復号の前に使うと CP932 などの 2 byte 目の 0x5C を壊す。
+    static func replacingBackslashes(in name: String) -> String {
+        guard name.utf8.contains(0x5C) else { return name }
+        return String(decoding: name.utf8.map { $0 == 0x5C ? 0x2F : $0 }, as: UTF8.self)
+    }
+
     /// hard link / file copy の照合用の相対 path。NUL・絶対 path・`..` は拒否し、
     /// `.` と重複する `/` だけを除く。OS 固有の名前変換は呼出側で先に行う。
     static func normalizedExtractionPath(_ path: String, components: [String]? = nil) -> String? {

@@ -101,9 +101,9 @@ final class ARJReader: FormatReader {
             let decoded = EncodingDetector.resolveUndeclaredName(bytes: header.rawName, policy: policy,
                                                                  archiveEncoding: archiveEncoding, fromWindows: fromWindows).string
             // PATHSYM_FLAG が無い DOS 名は `\` 区切り。decode 後に置き換える（CP932 の trail byte 0x5C を守る）。
-            let normalized = header.flags & ARJHeader.flagPathSymbol != 0 ? decoded : decoded.replacingOccurrences(of: "\\", with: "/")
+            let normalized = header.flags & ARJHeader.flagPathSymbol != 0 ? decoded : ArchivePath.replacingBackslashes(in: decoded)
             let isDirectory = header.fileType == 3
-            let components = normalized.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+            let components = normalized.utf8.split(separator: 0x2F, omittingEmptySubsequences: true).map { String(decoding: $0, as: UTF8.self) }
             guard !components.isEmpty, components.count <= limits.maxPathComponentCount,
                   !components.contains(where: { $0 == "." || $0 == ".." }) else {
                 throw KaitoError.malformed("arj file name \(normalized)")

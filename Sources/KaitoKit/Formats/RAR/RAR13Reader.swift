@@ -275,11 +275,13 @@ final class RAR13Reader: FormatReader {
                 bytes: rawNames[index], policy: options.encodingPolicy,
                 archiveEncoding: archiveEncoding, fromWindows: true
             ).string
-            let name = decoded.replacingOccurrences(of: "\\", with: "/")
+            let name = ArchivePath.replacingBackslashes(in: decoded)
             guard !name.isEmpty, !name.utf8.contains(0) else {
                 throw KaitoError.malformed("RAR1.3 entry name cannot be decoded safely")
             }
-            let components = name.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+            let components = name
+                .utf8.split(separator: 0x2F, omittingEmptySubsequences: true)
+                .map { String(decoding: $0, as: UTF8.self) }
             guard !components.isEmpty, components.count <= limits.maxPathComponentCount,
                   !components.contains(where: { $0 == "." || $0 == ".." }) else {
                 throw KaitoError.malformed("RAR1.3 entry path")

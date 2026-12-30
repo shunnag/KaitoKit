@@ -160,7 +160,10 @@ WIM、xar、cpio、ar、ISO 9660、UDF、ASAR、Apple Archive、RPM、CFB、MacB
 StuffIt、StuffIt X、RAR 1.3、単一 file の圧縮、中身が ISO 9660 / UDF の DMG は source から開き直す。
 復号の途中の状態と stream は共有しない。共有する形式ごとの違いは次のとおり。
 
-- source の変化は、開き直した時ではなく、変わった source を最初に読んだ時にエラーになる。
+- 圧縮された Apple Archive を除き、`reopen()` は source を読まない。最初の open の後に source が切り詰められたり読めなくなったりした
+  場合、エラーは `reopen()` ではなく、その範囲を読んだ時に出る。既定の `.persistent` は file の大きさや更新時刻を照合しないので、
+  内容だけの書き換えは、構造や checksum の検査に掛からなければ検出されない。`.bounded` は、手放した handle を開き直す時に
+  これらを照合し、違えば `io(ESTALE)` にする。
 - RPM の payload と BinHex の fork は、開いた時に展開・復号した byte 列を共有する。開いた後に source が変わっても読み直さない。
 - DMG は chunk の cache を空から始める。WIM は開き直しで渡した `decodeThreads` を使う。
 - 圧縮された Apple Archive は復号 stream を開き直し、長さが違えば
@@ -181,7 +184,7 @@ LHA level 0 / 1 の DOS 日時も parse 単位の `DOSTimestampDecoder` を使�
 ### 3.3 header の窓（2026-12-30）
 
 書庫の中に散らばる header を順に読む parser は、`HeaderWindowByteSource` を通して source を読む。窓に入っている header には
-新しい読み出しを発行しない。LHA、ARJ、RAR4、RAR5、cpio、ar、CAB の folder / file 表と、入力の遅延が `.high` の tar が使う。
+新しい読み出しを発行しない。LHA、ARJ、RAR4、RAR5、cpio、ar、CAB の file 表（CFFILE）と、入力の遅延が `.high` の tar が使う。
 窓は open の間だけ持ち、entry の本文は通さない。
 
 - 遅延が `.high` でない時は 16 KiB 固定。CAB は遅延に依らずこの大きさ。

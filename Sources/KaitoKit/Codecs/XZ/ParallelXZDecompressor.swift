@@ -168,9 +168,11 @@ final class ParallelXZDecompressor: Decompressor {
             }
             let planned = try Self.plan(stream.blocks, target: target)
             let perJobBytes = planned.map(\.heldBytes).max()!
-            let reservation = limits.reserveParallelDecodeMemory()
-            let count = max(1, min(max(1, workers), planned.count, reservation.amount / perJobBytes - Self.spareJobCount))
+            let granted = limits.reserveParallelDecodeMemory()
+            let count = max(1, min(max(1, workers), planned.count, granted.amount / perJobBytes - Self.spareJobCount))
             if count >= 2 {
+                // 投入してまだ返し終えていない job は count 個まで。下の予備の分を足した残りはすぐ返す。
+                let reservation = granted.shrunk(to: (count + Self.spareJobCount) * perJobBytes)
                 if let recorder { layout.replay(into: recorder) }
                 self.stream = stream; self.jobs = planned; self.workerCount = count
                 self.workers = Workers(diagnostics: diagnostics, reservation: reservation)

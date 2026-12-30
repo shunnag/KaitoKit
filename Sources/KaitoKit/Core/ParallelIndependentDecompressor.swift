@@ -108,11 +108,13 @@ final class ParallelIndependentDecompressor: Decompressor {
           startingAt firstUnit: Int = 0) {
         guard units.indices.contains(firstUnit), units.count - firstUnit >= 2,
               let maximum = units[firstUnit...].lazy.map(\.heldBytes).max(), maximum > 0 else { return nil }
-        let reservation = suppliedReservation ?? limits.reserveParallelDecodeMemory()
-        let jobBudget = max(0, reservation.amount - retainedInputBytes)
+        let granted = suppliedReservation ?? limits.reserveParallelDecodeMemory()
+        let jobBudget = max(0, granted.amount - retainedInputBytes)
         let count = min(max(1, workers), LeafDecodePool.shared.capacity, units.count - firstUnit,
                         max(0, jobBudget / maximum - 1))
         guard count >= 2 else { return nil }
+        // 同時に持つのは、投入してまだ返し終えていない count 個までの単位、直列で再実行する一単位、呼出元の入力。残りはすぐ返す。
+        let reservation = granted.shrunk(to: (count + 1) * maximum + retainedInputBytes)
         self.units = units
         self.firstUnit = firstUnit
         emitted = firstUnit

@@ -156,11 +156,13 @@ final class ParallelBzip2Decompressor: Decompressor {
                                      Int(clamping: limits.maxEntrySize)))
         let scannerBytes = 4 * compressedLimit + Bzip2BlockScanner.readSize + Bzip2StreamLayout.headerLength
         let perJobBytes = compressedLimit + outputLimit
-        let reservation = limits.reserveParallelDecodeMemory()
+        let granted = limits.reserveParallelDecodeMemory()
         outputBufferLimit = outputLimit
-        self.workerCount = max(1, min(max(1, workers), max(0, reservation.amount - scannerBytes) / perJobBytes))
+        self.workerCount = max(1, min(max(1, workers), max(0, granted.amount - scannerBytes) / perJobBytes))
         self.diagnostics = diagnostics
         if workerCount < 2 { try fallBack(at: 0); return }
+        // 前の区間を手放してから投入するので、同時に持つのは走査の領域と workerCount 個までの区間。残りはすぐ返す。
+        let reservation = granted.shrunk(to: scannerBytes + workerCount * perJobBytes)
         self.workers = Workers(outputLimit: outputLimit, diagnostics: diagnostics, reservation: reservation)
         // 窓、再 framing の一時コピー、候補配列、読み込み領域を含む予約。
         self.scannerReservation = HeldBytesReservation(scannerBytes, diagnostics: diagnostics)

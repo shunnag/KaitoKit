@@ -374,7 +374,7 @@ final class ISOReader: FormatReader {
             var specific = item.specific
             if let link = item.link {
                 let target = names.resolve(link)
-                guard target.split(separator: "/").count <= options.limits.maxPathComponentCount else { throw KaitoError.limitExceeded("iso link component count") }
+                try ArchivePath.validateComponentCount(of: target, limit: options.limits.maxPathComponentCount, label: "iso link component count")
                 guard !target.utf8.contains(0) else { throw KaitoError.malformed("iso link") }
                 specific["linkPath"] = target
             }

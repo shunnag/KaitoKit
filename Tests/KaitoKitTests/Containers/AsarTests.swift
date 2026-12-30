@@ -215,6 +215,16 @@ final class AsarTests: XCTestCase {
         }
     }
 
+    /// 区切りは byte で探す。結合文字などと一つの Character になった `/` も区切り。
+    func testEntryNamesWithASeparatorInsideACharacterAreRejected() throws {
+        for name in ["a/b", "a/\u{301}b", "a/\u{FF9E}b", "a/\u{1F3FB}b", "a\u{600}/b", "a\u{0}\u{301}b"] {
+            let archive = try buildAsar(headerJSON: ["files": [name: ["size": 0, "offset": "0"]]], payload: Data())
+            XCTAssertThrowsError(try ArchiveReader.open(data: archive), name) { error in
+                XCTAssertEqual(error as? KaitoError, .malformed("ASAR entry name is invalid"), name)
+            }
+        }
+    }
+
     func testInvalidSizesAndOffsetsAreRejected() throws {
         let payload = Data("payload".utf8)
         let malformed: [(String, [String: Any])] = [

@@ -83,7 +83,7 @@ final class CabLZXTests: XCTestCase {
     // python3 は ExternalTool に無い。ExternalTool へ寄せるかは未決定なので、ここで探して無ければ skip する。
     private func executable(_ name: String) throws -> URL {
         let directories = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
-            + (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
+            + (TestEnvironment.searchPath ?? "").split(separator: ":").map(String.init)
         for directory in directories {
             let url = URL(fileURLWithPath: directory).appendingPathComponent(name)
             if FileManager.default.isExecutableFile(atPath: url.path) { return url }
@@ -150,7 +150,7 @@ final class CabLZXTests: XCTestCase {
     }
 
     func testExternalCorpusAgainstCabextract() throws {
-        guard let path = ProcessInfo.processInfo.environment["KAITOKIT_CAB_CORPUS"], !path.isEmpty else {
+        guard let path = TestEnvironment.path("KAITOKIT_CAB_CORPUS") else {
             throw XCTSkip("KAITOKIT_CAB_CORPUS is not configured")
         }
         let oracle = try cabextract()

@@ -309,7 +309,7 @@ final class ArReaderTests: XCTestCase {
     }
 
     func testExternalOracleAcceptanceWhenAvailable() throws {
-        guard let path = ProcessInfo.processInfo.environment["KAITOKIT_AR_ORACLE"] else {
+        guard let path = TestEnvironment.value("KAITOKIT_AR_ORACLE") else {
             throw XCTSkip("set KAITOKIT_AR_ORACLE to the supplied ar fixture directory")
         }
         let root = URL(fileURLWithPath: path)

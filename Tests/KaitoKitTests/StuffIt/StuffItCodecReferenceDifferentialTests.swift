@@ -748,7 +748,7 @@ final class StuffItCodecReferenceDifferentialTests: XCTestCase {
 
     /// 本体の復号器だけを release で測る（写しは module を跨ぐので時間を比べる相手にならない）。二つの commit で実行して比べる。
     func testMeasureGeneratedStreams() throws {
-        guard ProcessInfo.processInfo.environment["KAITOKIT_STUFFIT_CODEC_PROBE"] == "1" else {
+        guard TestEnvironment.flag("KAITOKIT_STUFFIT_CODEC_PROBE") else {
             throw XCTSkip("set KAITOKIT_STUFFIT_CODEC_PROBE=1 to measure the StuffIt codecs")
         }
         func report(_ name: String, _ samples: [UInt64], count: Int) {
@@ -799,7 +799,7 @@ final class StuffItCodecReferenceDifferentialTests: XCTestCase {
 
     /// open と展開を外から測るための classic 書庫を書く。測らない。
     func testWriteMeasurementArchives() throws {
-        guard let path = ProcessInfo.processInfo.environment["KAITOKIT_STUFFIT_CODEC_PROBE_DIR"] else {
+        guard let path = TestEnvironment.value("KAITOKIT_STUFFIT_CODEC_PROBE_DIR") else {
             throw XCTSkip("set KAITOKIT_STUFFIT_CODEC_PROBE_DIR to write the probe archives")
         }
         let directory = URL(fileURLWithPath: path, isDirectory: true)

@@ -410,7 +410,7 @@ final class XZLayoutRecorderReplayTests: XCTestCase {
     // MARK: - 計測
 
     func testFramingProbe() throws {
-        guard ProcessInfo.processInfo.environment["KAITOKIT_XZ_FRAMING_PROBE"] == "1" else {
+        guard TestEnvironment.flag("KAITOKIT_XZ_FRAMING_PROBE") else {
             throw XCTSkip("set KAITOKIT_XZ_FRAMING_PROBE=1 to measure the XZ framing walk")
         }
         let archive = try Self.countedArchive()

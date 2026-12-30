@@ -255,7 +255,7 @@ final class SevenZipParallelDecodeTests: XCTestCase {
             for entry in reader.entries { XCTAssertEqual(try reader.read(entry), payload) }
         }
         // opt-in の短い release probe。worker を含む process 全体の user + system CPU のみ測る。
-        if ProcessInfo.processInfo.environment["KAITO_7Z_CPU_PROBE"] == "1" {
+        if TestEnvironment.flag("KAITO_7Z_CPU_PROBE") {
             for threads in [1, 16] {
                 let start = cpuSeconds()
                 for _ in 0..<3 {

@@ -109,7 +109,7 @@ final class Deflate64DifferentialTests: XCTestCase {
     // Opt-in, release-only micro-measurement; fixtures are generated in a temporary
     // directory by the available 7zz binary, without depending on its source code.
     func testDeflate64ThroughputMeasurement() throws {
-        guard ProcessInfo.processInfo.environment["M1B_DEFLATE64_BENCHMARK"] == "1" else {
+        guard TestEnvironment.flag("M1B_DEFLATE64_BENCHMARK") else {
             throw XCTSkip("set M1B_DEFLATE64_BENCHMARK=1 for the 64 MiB release measurement")
         }
         let temporary = try ZipTestSupport.temporaryDirectory(label: "deflate64-throughput")

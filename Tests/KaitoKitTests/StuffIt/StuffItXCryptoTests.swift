@@ -292,7 +292,7 @@ final class StuffItXCryptoTests: XCTestCase {
     }
 
     func testExternalEncryptedStreamsAndDESCompressedCounterparts() throws {
-        guard let path = ProcessInfo.processInfo.environment["STUFFIT_SLICE6_CORPUS"] else { throw XCTSkip("外部コーパス未指定") }
+        guard let path = TestEnvironment.value("STUFFIT_SLICE6_CORPUS") else { throw XCTSkip("外部コーパス未指定") }
         let directory = URL(fileURLWithPath: path).appendingPathComponent("cc0")
         let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             .filter { $0.lastPathComponent.contains(".password.") && $0.pathExtension == "sitx" }

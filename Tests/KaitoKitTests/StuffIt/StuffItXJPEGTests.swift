@@ -332,7 +332,7 @@ final class StuffItXJPEGTests: XCTestCase {
         XCTAssertEqual(try StuffItXTestSupport.collect(decoder,chunk:7),expected)
     }
     func testHistoricalArchives() throws {
-        guard ProcessInfo.processInfo.environment["STUFFITX_JPEG_CORPUS"] == "1" else { throw XCTSkip("外部歴史的書庫は明示実行") }
+        guard TestEnvironment.flag("STUFFITX_JPEG_CORPUS") else { throw XCTSkip("外部歴史的書庫は明示実行") }
         let folder = Self.root.appendingPathComponent("inbox/stuffit-corpus/cc0")
         let names = ["testfile.stuffit_deluxe_2009.win.sitx","testfile.stuffit_deluxe_2010.win.sitx","testfile.stuffit_deluxe_2009.win.password.des.sitx",
                      "testfile.stuffit_deluxe_2009.win.backcompat.exe","testfile.stuffit_deluxe_2009.win.install.exe","testfile.stuffit_deluxe_2010.win.backcompat.exe","testfile.stuffit_deluxe_2010.win.install.exe"]
@@ -367,7 +367,7 @@ final class StuffItXJPEGTests: XCTestCase {
         try JSONSerialization.data(withJSONObject:historical,options:[.prettyPrinted,.sortedKeys]).write(to:Self.root.appendingPathComponent(".build/jpeg-historical.json"))
     }
     func testFullSizePerformance() throws {
-        guard ProcessInfo.processInfo.environment["STUFFITX_JPEG_BENCHMARK"] == "1" else { throw XCTSkip("性能測定は release で明示実行") }
+        guard TestEnvironment.flag("STUFFITX_JPEG_BENCHMARK") else { throw XCTSkip("性能測定は release で明示実行") }
         let folder = Self.root.appendingPathComponent("inbox/stuffit-corpus/jpeg")
         var records: [[String:Any]] = []
         for suffix in ["b420q75","b444q95","b422q50","gray","restart","prog","sips"] {
@@ -387,14 +387,14 @@ final class StuffItXJPEGTests: XCTestCase {
     private enum AdversarialConfigurationError: Error {
         case invalid(String)
     }
-    private static func adversarialSettings(_ environment: [String:String]) throws -> (seed: UInt64, rounds: Int) {
+    private static func adversarialSettings(_ values: [String:String]) throws -> (seed: UInt64, rounds: Int) {
         var seed: UInt64 = 0x7357_2026, rounds = 128
-        if let value = environment["STUFFITX_JPEG_SEED"] {
+        if let value = values["STUFFITX_JPEG_SEED"] {
             let hex = value.lowercased().hasPrefix("0x"), digits = hex ? String(value.dropFirst(2)) : value
             guard let parsed = UInt64(digits,radix:hex ? 16 : 10) else { throw AdversarialConfigurationError.invalid("STUFFITX_JPEG_SEED") }
             seed = parsed
         }
-        if let value = environment["STUFFITX_JPEG_ROUNDS"] {
+        if let value = values["STUFFITX_JPEG_ROUNDS"] {
             guard let parsed = Int(value), parsed >= 0 else { throw AdversarialConfigurationError.invalid("STUFFITX_JPEG_ROUNDS") }
             rounds = parsed
         }
@@ -418,9 +418,8 @@ final class StuffItXJPEGTests: XCTestCase {
         }
     }
     func testAdversarialStreams() throws {
-        let environment = ProcessInfo.processInfo.environment
-        guard environment["STUFFITX_JPEG_MUTATE"] == "1" else { throw XCTSkip("敵対的 JPEG 入力は明示実行") }
-        let settings = try Self.adversarialSettings(environment)
+        guard TestEnvironment.flag("STUFFITX_JPEG_MUTATE") else { throw XCTSkip("敵対的 JPEG 入力は明示実行") }
+        let settings = try Self.adversarialSettings(["STUFFITX_JPEG_SEED","STUFFITX_JPEG_ROUNDS"].reduce(into: [:]) { $0[$1]=TestEnvironment.value($1) })
         var seeds = try (Self.vectors()["cases"] as! [[String:Any]]).map { StuffItTestSupport.hex($0["input"] as! String) }
         let folder = Self.root.appendingPathComponent("inbox/stuffit-corpus/jpeg")
         for name in ["IMG_0243-240-b420q75.p00.jc","IMG_0243-240-b420q75.p10.jc","IMG_0243-240-b420q75.p20.jc","IMG_0243-240-b444q95.p20.jc","IMG_0243-240-gray.p20.jc","IMG_0243-240-prog.p20.jc","IMG_0243-240-restart.p20.jc"] { seeds.append(try Data(contentsOf:folder.appendingPathComponent(name))) }
@@ -458,11 +457,10 @@ final class StuffItXJPEGTests: XCTestCase {
         var source_sha256: String?
     }
     func testCorpus() throws {
-        let env = ProcessInfo.processInfo.environment
-        guard env["STUFFITX_JPEG_CORPUS"] == "1" else { throw XCTSkip("外部 JPEG コーパスは明示実行") }
+        guard TestEnvironment.flag("STUFFITX_JPEG_CORPUS") else { throw XCTSkip("外部 JPEG コーパスは明示実行") }
         let dir = Self.root.appendingPathComponent("inbox/stuffit-corpus/jpeg")
         let items = try JSONDecoder().decode([Item].self,from:Data(contentsOf:dir.appendingPathComponent("manifest.json")))
-        let filter = env["STUFFITX_JPEG_FILTER"] ?? ".*"
+        let filter = TestEnvironment.value("STUFFITX_JPEG_FILTER") ?? ".*"
         var records: [[String:Any]] = []
         for item in items where item.status == "ok" {
             guard let name = item.stream, name.range(of:filter,options:.regularExpression) != nil else { continue }
@@ -487,7 +485,7 @@ final class StuffItXJPEGTests: XCTestCase {
             records.append(record)
         }
         XCTAssertFalse(records.isEmpty)
-        let target = Self.root.appendingPathComponent(".build/jpeg-\(env["STUFFITX_JPEG_REPORT"] ?? "corpus").json")
+        let target = Self.root.appendingPathComponent(".build/jpeg-\(TestEnvironment.value("STUFFITX_JPEG_REPORT") ?? "corpus").json")
         try JSONSerialization.data(withJSONObject:records,options:[.prettyPrinted,.sortedKeys]).write(to:target)
     }
 }

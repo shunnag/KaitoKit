@@ -453,7 +453,7 @@ final class WIMParallelResourceTests: XCTestCase {
     }
 
     func testResourceProbe() throws {
-        guard ProcessInfo.processInfo.environment["KAITOKIT_WIM_RESOURCE_PROBE"] == "1" else {
+        guard TestEnvironment.flag("KAITOKIT_WIM_RESOURCE_PROBE") else {
             throw XCTSkip("set KAITOKIT_WIM_RESOURCE_PROBE=1 to measure WIM resources; run in release")
         }
         let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: 1 << 20, alignment: 16_384)
@@ -650,17 +650,16 @@ final class WIMParallelResourceTests: XCTestCase {
 
     /// 直列（decodeThreads 1）と自動を同じ process で交互に測る。二度目の直列との差が誤差の幅になる。
     func testManyReadersProbe() throws {
-        let environment = ProcessInfo.processInfo.environment
-        guard environment["KAITOKIT_WIM_READERS_PROBE"] == "1" else {
+        guard TestEnvironment.flag("KAITOKIT_WIM_READERS_PROBE") else {
             throw XCTSkip("set KAITOKIT_WIM_READERS_PROBE=1 to measure many readers of one archive; run in release")
         }
-        func list(_ name: String) -> [String]? { environment["KAITOKIT_WIM_READERS_PROBE_\(name)"]?.split(separator: ",").map(String.init) }
-        let rounds = list("ROUNDS").flatMap { Int($0[0]) } ?? 7, target = list("MILLISECONDS").flatMap { Double($0[0]) } ?? 500
-        let readerCounts = list("READERS")?.compactMap { Int($0) } ?? [1, 4, 8, 10]
+        func list(_ name: String) -> [String]? { TestEnvironment.value(name)?.split(separator: ",").map(String.init) }
+        let rounds = list("KAITOKIT_WIM_READERS_PROBE_ROUNDS").flatMap { Int($0[0]) } ?? 7, target = list("KAITOKIT_WIM_READERS_PROBE_MILLISECONDS").flatMap { Double($0[0]) } ?? 500
+        let readerCounts = list("KAITOKIT_WIM_READERS_PROBE_READERS")?.compactMap { Int($0) } ?? [1, 4, 8, 10]
         let directory = try SevenZipTestSupport.temporaryDirectory(label: "many-readers")
         defer { try? FileManager.default.removeItem(at: directory) }
         var archives = Self.readersWIMArchives()
-        let known = archives.map(\.name), wanted = list("ARCHIVES")
+        let known = archives.map(\.name), wanted = list("KAITOKIT_WIM_READERS_PROBE_ARCHIVES")
         if wanted?.allSatisfy({ known.contains($0) }) != true {
             for (name, data) in try Self.otherArchives(in: directory) { archives.append(ReadersArchive(name: name, separatePasses: false) { data }) }
         }
@@ -688,7 +687,7 @@ final class WIMParallelResourceTests: XCTestCase {
                 let once = try extract(modes[0].readers, entries, passes: 1, budget: budget, onThreads: false).milliseconds
                 let repeats = max(1, Int((target / once).rounded(.up)))
                 for (passes, times) in archive.separatePasses ? [(1, repeats)] : Set([1, repeats]).sorted().map({ ($0, 1) }) {
-                    for onThreads in list("CONSUMERS") == ["threads"] ? [true] : list("CONSUMERS") == nil ? [false] : [false, true] {
+                    for onThreads in list("KAITOKIT_WIM_READERS_PROBE_CONSUMERS") == ["threads"] ? [true] : list("KAITOKIT_WIM_READERS_PROBE_CONSUMERS") == nil ? [false] : [false, true] {
                         for round in 0..<rounds {
                             for mode in round % 2 == 0 ? modes : modes.reversed() {
                                 let diagnostics = LeafDecodePool.WaitDiagnostics()
@@ -730,7 +729,7 @@ final class WIMParallelResourceTests: XCTestCase {
     }
 
     func testWriteProbeArchives() throws {
-        guard let path = ProcessInfo.processInfo.environment["KAITOKIT_WIM_RESOURCE_PROBE_DIR"] else {
+        guard let path = TestEnvironment.value("KAITOKIT_WIM_RESOURCE_PROBE_DIR") else {
             throw XCTSkip("set KAITOKIT_WIM_RESOURCE_PROBE_DIR to write the probe archives")
         }
         let directory = URL(fileURLWithPath: path, isDirectory: true)

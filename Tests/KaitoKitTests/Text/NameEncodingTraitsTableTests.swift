@@ -122,14 +122,13 @@ final class NameEncodingTraitsTableTests: XCTestCase {
 
     /// 表は process で一度だけ作るので、測定のたびに新しい process を起こす。
     func testFirstDetectionInFreshProcess() throws {
-        let environment = ProcessInfo.processInfo.environment
-        guard environment["KAITOKIT_NAME_COLD_START_PROBE"] == "1" else {
+        guard TestEnvironment.flag("KAITOKIT_NAME_COLD_START_PROBE") else {
             throw XCTSkip("set KAITOKIT_NAME_COLD_START_PROBE=1; run in release")
         }
         #if DEBUG
         throw XCTSkip("run NameEncodingTraitsTableTests with -c release")
         #else
-        if let mode = environment["KAITOKIT_NAME_COLD_START_CHILD"] {
+        if let mode = TestEnvironment.value("KAITOKIT_NAME_COLD_START_CHILD") {
             let sample = try XCTUnwrap(coldStartSample(mode), mode)
             print("NAME-COLD-START-SAMPLE " + String(decoding: try JSONEncoder().encode(sample), as: UTF8.self))
             return
@@ -207,9 +206,7 @@ final class NameEncodingTraitsTableTests: XCTestCase {
         process.arguments = ["xctest", "-XCTest",
             "KaitoKitTests.NameEncodingTraitsTableTests/testFirstDetectionInFreshProcess",
             Bundle(for: NameEncodingTraitsTableTests.self).bundleURL.path]
-        var environment = ProcessInfo.processInfo.environment
-        environment["KAITOKIT_NAME_COLD_START_CHILD"] = mode
-        process.environment = environment
+        process.environment = TestEnvironment.childEnvironment(adding: ["KAITOKIT_NAME_COLD_START_CHILD": mode])
         let text = try ZipTestSupport.capture(process).diagnostics
         XCTAssertEqual(process.terminationStatus, 0, text)
         let prefix = "NAME-COLD-START-SAMPLE "

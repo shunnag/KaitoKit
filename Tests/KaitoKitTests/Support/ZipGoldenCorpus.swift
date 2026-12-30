@@ -51,7 +51,7 @@ enum ZipGoldenCorpus {
     private static let validated: Result<Validated, ZipTestSupportError> = Result { try validate() }
         .mapError { ZipTestSupportError.fixture("zip-golden inputs: \($0)") }
     /// 入力を書き直す実行では、生成の前に読んだ内容を返さないよう、毎回 file から読んで照合する。
-    private static let rewritesInputs = ProcessInfo.processInfo.environment["KAITOKIT_WRITE_ZIP_GOLDEN_INPUTS"] == "1"
+    private static let rewritesInputs = TestEnvironment.flag("KAITOKIT_WRITE_ZIP_GOLDEN_INPUTS")
 
     private static func validate() throws -> Validated {
         let inputs = try JSONDecoder().decode([Input].self, from: Data(contentsOf: root.appendingPathComponent("manifest.json")))

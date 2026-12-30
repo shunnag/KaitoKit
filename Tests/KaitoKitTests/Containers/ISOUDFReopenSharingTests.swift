@@ -409,7 +409,7 @@ final class ISOUDFReopenSharingTests: XCTestCase {
     }
 
     func testScaleProbe() throws {
-        guard ProcessInfo.processInfo.environment["KAITOKIT_ISO_UDF_SCALE_PROBE"] == "1" else {
+        guard TestEnvironment.flag("KAITOKIT_ISO_UDF_SCALE_PROBE") else {
             throw XCTSkip("set KAITOKIT_ISO_UDF_SCALE_PROBE=1 to measure ISO and UDF open and reopen")
         }
         func milliseconds(_ duration: Duration) -> Double {

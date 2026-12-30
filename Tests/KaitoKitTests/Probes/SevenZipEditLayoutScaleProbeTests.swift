@@ -15,16 +15,15 @@ final class SevenZipEditLayoutScaleProbeTests: XCTestCase {
     }
 
     func testOpenTimeAndResidentMemory() throws {
-        let environment = ProcessInfo.processInfo.environment
-        guard let directory = environment["KAITOKIT_7Z_SCALE_DIR"] else {
+        guard let directory = TestEnvironment.value("KAITOKIT_7Z_SCALE_DIR") else {
             throw XCTSkip("set KAITOKIT_7Z_SCALE_DIR to the frozen scale corpus; run in release")
         }
         #if DEBUG
         throw XCTSkip("run SevenZipEditLayoutScaleProbeTests with -c release")
         #else
-        if let name = environment["KAITOKIT_7Z_SCALE_CHILD"] {
+        if let name = TestEnvironment.value("KAITOKIT_7Z_SCALE_CHILD") {
             var options = ReaderOptions()
-            options.recordsSevenZipEditLayout = environment["KAITOKIT_7Z_SCALE_RECORDING"] == "1"
+            options.recordsSevenZipEditLayout = TestEnvironment.flag("KAITOKIT_7Z_SCALE_RECORDING")
             let start = DispatchTime.now().uptimeNanoseconds
             let reader = try ArchiveReader.open(url: URL(fileURLWithPath: directory).appendingPathComponent(name), options: options)
             let milliseconds = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
@@ -68,10 +67,9 @@ final class SevenZipEditLayoutScaleProbeTests: XCTestCase {
         process.arguments = ["xctest", "-XCTest",
             "KaitoKitTests.SevenZipEditLayoutScaleProbeTests/testOpenTimeAndResidentMemory",
             Bundle(for: SevenZipEditLayoutScaleProbeTests.self).bundleURL.path]
-        var environment = ProcessInfo.processInfo.environment
-        environment["KAITOKIT_7Z_SCALE_CHILD"] = name
-        environment["KAITOKIT_7Z_SCALE_RECORDING"] = recording ? "1" : "0"
-        process.environment = environment
+        process.environment = TestEnvironment.childEnvironment(adding: [
+            "KAITOKIT_7Z_SCALE_CHILD": name, "KAITOKIT_7Z_SCALE_RECORDING": recording ? "1" : "0",
+        ])
         let captured = try ZipTestSupport.capture(process)
         let text = captured.diagnostics
         XCTAssertEqual(process.terminationStatus, 0, text)

@@ -34,7 +34,7 @@ final class ExtractionScaleProbeTests: XCTestCase {
     }
 
     func testPhaseShares() throws {
-        guard ProcessInfo.processInfo.environment["KAITOKIT_EXTRACTION_SCALE_PROBE"] == "1" else {
+        guard TestEnvironment.flag("KAITOKIT_EXTRACTION_SCALE_PROBE") else {
             throw XCTSkip("set KAITOKIT_EXTRACTION_SCALE_PROBE=1 to measure extraction phases")
         }
         let temporary = try TarTestSupport.temporaryDirectory()
@@ -72,7 +72,7 @@ final class ExtractionScaleProbeTests: XCTestCase {
     }
 
     func testWriteArchives() throws {
-        guard let path = ProcessInfo.processInfo.environment["KAITOKIT_EXTRACTION_SCALE_PROBE_TAR_DIR"] else {
+        guard let path = TestEnvironment.value("KAITOKIT_EXTRACTION_SCALE_PROBE_TAR_DIR") else {
             throw XCTSkip("set KAITOKIT_EXTRACTION_SCALE_PROBE_TAR_DIR to write the probe archives")
         }
         let directory = URL(fileURLWithPath: path, isDirectory: true)

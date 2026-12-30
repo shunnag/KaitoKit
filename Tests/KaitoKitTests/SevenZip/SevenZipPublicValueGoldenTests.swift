@@ -7,7 +7,7 @@ final class SevenZipPublicValueGoldenTests: XCTestCase {
     func testFrozenPublicValues() throws {
         let destination = SevenZipGoldenCorpus.root.appendingPathComponent("public-values.json")
         let actual = try SevenZipGoldenCorpus.publicValues()
-        if ProcessInfo.processInfo.environment["KAITOKIT_WRITE_7Z_PUBLIC_GOLDEN"] == "1" {
+        if TestEnvironment.flag("KAITOKIT_WRITE_7Z_PUBLIC_GOLDEN") {
             XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
             guard !FileManager.default.fileExists(atPath: destination.path) else { return }
             try actual.write(to: destination, options: .withoutOverwriting)

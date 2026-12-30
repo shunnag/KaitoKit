@@ -630,8 +630,7 @@ final class LHAIntegrationTests: XCTestCase {
     // MARK: - lhasa・checked-in の fixture・mutant・CLI
 
     func testCooViewerBookFixtureMatchesLhasaMemberDigests() throws {
-        guard let fixturePath = ProcessInfo.processInfo.environment["KAITOKIT_BOOK_LHA"],
-              !fixturePath.isEmpty else {
+        guard let fixturePath = TestEnvironment.path("KAITOKIT_BOOK_LHA") else {
             throw XCTSkip("set KAITOKIT_BOOK_LHA to run the book fixture comparison")
         }
         let fixture = URL(fileURLWithPath: fixturePath)

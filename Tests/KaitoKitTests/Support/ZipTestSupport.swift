@@ -153,18 +153,6 @@ enum ZipTestSupport {
         return Data(bytes)
     }
 
-    static func environmentFlagIsEnabled(_ name: String) -> Bool {
-        guard let value = ProcessInfo.processInfo.environment[name]?.lowercased() else {
-            return false
-        }
-        switch value {
-        case "1", "true", "yes", "on":
-            return true
-        default:
-            return false
-        }
-    }
-
     static var repositoryRoot: URL { TestFixtures.repositoryRoot }
 
     static var cp932FixtureScript: URL {

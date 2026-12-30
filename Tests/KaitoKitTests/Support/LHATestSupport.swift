@@ -100,8 +100,7 @@ enum LHATestSupport {
         | UInt32(3)
 
     static var corpusRoot: URL? {
-        guard let path = ProcessInfo.processInfo.environment["KAITOKIT_LHA_CORPUS"],
-              !path.isEmpty else {
+        guard let path = TestEnvironment.path("KAITOKIT_LHA_CORPUS") else {
             return nil
         }
         return URL(fileURLWithPath: path, isDirectory: true)

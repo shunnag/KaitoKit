@@ -83,7 +83,7 @@ enum ExternalTool: CaseIterable {
         guard FileManager.default.isExecutableFile(atPath: path) else {
             let message = reason ?? "required fixture tool is unavailable: \(path)"
             if let requireVariable,
-               ZipTestSupport.environmentFlagIsEnabled(requireVariable)
+               TestEnvironment.lenientFlag(requireVariable)
             {
                 throw ZipTestSupportError.fixture(
                     "required external oracle is unavailable at \(path) "
@@ -99,11 +99,10 @@ enum ExternalTool: CaseIterable {
     )
 
     private func resolve() -> String? {
-        let environment = ProcessInfo.processInfo.environment
-        if let environmentVariable, let configured = environment[environmentVariable], !configured.isEmpty {
+        if let environmentVariable, let configured = TestEnvironment.path(environmentVariable) {
             return configured
         }
-        if let path = environment["PATH"] {
+        if let path = TestEnvironment.searchPath {
             for directory in path.split(separator: ":", omittingEmptySubsequences: true) {
                 let candidate = URL(fileURLWithPath: String(directory), isDirectory: true)
                     .appendingPathComponent(executableName)

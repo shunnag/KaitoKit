@@ -483,7 +483,7 @@ final class RAR13CryptoRandomAccessTests: XCTestCase {
 
     /// KAITOKIT_RAR3_KDF_PROBE=1 prints the time of one key derivation.
     func testRAR3KeyDerivationProbe() throws {
-        guard ProcessInfo.processInfo.environment["KAITOKIT_RAR3_KDF_PROBE"] == "1" else {
+        guard TestEnvironment.flag("KAITOKIT_RAR3_KDF_PROBE") else {
             throw XCTSkip("set KAITOKIT_RAR3_KDF_PROBE=1 to measure the RAR3 key derivation")
         }
         for count in [8, 20, 28] {
@@ -504,7 +504,7 @@ final class RAR13CryptoRandomAccessTests: XCTestCase {
 
     /// KAITOKIT_RAR20_PROBE_DIR=<directory> writes the RAR 2.x archives for decode-ab.
     func testWriteRAR20ProbeArchives() throws {
-        guard let path = ProcessInfo.processInfo.environment["KAITOKIT_RAR20_PROBE_DIR"], !path.isEmpty else {
+        guard let path = TestEnvironment.path("KAITOKIT_RAR20_PROBE_DIR") else {
             throw XCTSkip("set KAITOKIT_RAR20_PROBE_DIR to write the RAR 2.x archives for decode-ab")
         }
         let directory = URL(fileURLWithPath: path, isDirectory: true)

@@ -522,7 +522,7 @@ extension XarReopenSharingTests {
     }
 
     func testScaleProbe() throws {
-        guard ProcessInfo.processInfo.environment["KAITOKIT_XAR_PROBE"] == "1" else {
+        guard TestEnvironment.flag("KAITOKIT_XAR_PROBE") else {
             throw XCTSkip("set KAITOKIT_XAR_PROBE=1 to measure xar open and reopen")
         }
         // 5 万件の TOC は既定の maxMetadataSize（16 MiB）を超える。
@@ -552,7 +552,7 @@ extension XarReopenSharingTests {
     }
 
     func testWriteProbeArchives() throws {
-        guard let path = ProcessInfo.processInfo.environment["KAITOKIT_XAR_PROBE_DIR"] else {
+        guard let path = TestEnvironment.value("KAITOKIT_XAR_PROBE_DIR") else {
             throw XCTSkip("set KAITOKIT_XAR_PROBE_DIR to write the xar probe archives")
         }
         let directory = URL(fileURLWithPath: path, isDirectory: true)

@@ -159,7 +159,7 @@ enum RAR4TestSupport {
         _ name: String,
         isDirectory: Bool
     ) -> URL? {
-        guard let path = ProcessInfo.processInfo.environment[name], !path.isEmpty else {
+        guard let path = TestEnvironment.path(name) else {
             return nil
         }
         return URL(fileURLWithPath: path, isDirectory: isDirectory)

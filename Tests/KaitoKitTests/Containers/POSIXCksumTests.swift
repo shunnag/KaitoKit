@@ -331,7 +331,7 @@ extension POSIXCksumTests {
     }
 
     func testScaleProbe() throws {
-        guard ProcessInfo.processInfo.environment["KAITOKIT_APPLE_ARCHIVE_PROBE"] == "1" else {
+        guard TestEnvironment.flag("KAITOKIT_APPLE_ARCHIVE_PROBE") else {
             throw XCTSkip("set KAITOKIT_APPLE_ARCHIVE_PROBE=1 to measure the cksum and the raw header walk")
         }
         let bytes = (0..<(64 << 20)).map { UInt8(truncatingIfNeeded: $0 &* 131 &+ $0 >> 8) }
@@ -369,7 +369,7 @@ extension POSIXCksumTests {
     }
 
     func testWriteProbeArchives() throws {
-        guard let path = ProcessInfo.processInfo.environment["KAITOKIT_APPLE_ARCHIVE_PROBE_DIR"] else {
+        guard let path = TestEnvironment.value("KAITOKIT_APPLE_ARCHIVE_PROBE_DIR") else {
             throw XCTSkip("set KAITOKIT_APPLE_ARCHIVE_PROBE_DIR to write the Apple Archive probe archives")
         }
         let directory = URL(fileURLWithPath: path, isDirectory: true)

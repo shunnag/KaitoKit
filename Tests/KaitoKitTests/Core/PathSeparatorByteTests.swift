@@ -154,4 +154,14 @@ final class PathSeparatorByteTests: XCTestCase {
             XCTAssertEqual(last.map(\.kind), [.directory], label)
         }
     }
+
+    func testHFSPlus() throws {
+        for joint in Self.joints {
+            let items: [HFSVolumeBuilder.Item] = [.folder("Volume", id: 2, parent: 1), .file("a" + joint.before + "/" + joint.after + "b", id: 16)]
+            let volume = try HFSPlusVolume(source: DataByteSource(HFSVolumeBuilder(catalog: [items.map(\.record)]).data()), baseOffset: 0)
+            XCTAssertThrowsError(try HFSVolumeListing(volume: volume, options: ReaderOptions()), Self.label("/", joint)) {
+                XCTAssertEqual($0 as? KaitoError, .malformed("hfs+ item name"), Self.label("/", joint))
+            }
+        }
+    }
 }

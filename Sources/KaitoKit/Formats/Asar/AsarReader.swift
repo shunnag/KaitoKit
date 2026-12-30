@@ -138,7 +138,7 @@ final class AsarReader: FormatReader {
 
             try checkCancellation(every: counter)
             counter += 1
-            guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains("\0") else {
+            guard !name.isEmpty, name != ".", name != "..", !name.utf8.contains(where: { $0 == 0 || $0 == 0x2F }) else {
                 throw KaitoError.malformed("ASAR entry name is invalid")
             }
             guard let node = files[name] as? [String: Any] else {

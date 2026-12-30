@@ -118,7 +118,7 @@ final class HFSVolumeListing {
             if folderID == 2, item.nodeID == catalog.privateDataID || item.nodeID == catalog.privateDirectoryID { continue }
             guard entries.count < limits.maxEntryCount else { throw KaitoError.limitExceeded("hfs+ entry count") }
             let path = components + [item.name]
-            guard !item.name.isEmpty, item.name != ".", item.name != "..", !item.name.contains("/") else {
+            guard !item.name.isEmpty, item.name != ".", item.name != "..", !item.name.utf8.contains(0x2F) else {
                 throw KaitoError.malformed("hfs+ item name")
             }
             let name = path.joined(separator: "/")

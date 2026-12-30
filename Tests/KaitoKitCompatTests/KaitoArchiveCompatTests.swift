@@ -285,6 +285,24 @@ final class KaitoArchiveCompatTests: XCTestCase {
         XCTAssertEqual(archive.name(ofEntry: directoryIndex), "folder")
     }
 
+    /// 末尾の区切りは、直前の文字と一つの Character になっていても除く。直後の文字と結び付いた区切りは末尾ではない。
+    func testDirectoryNameDropsTrailingSeparatorsByByte() throws {
+        for (stored, expected) in [
+            ("dir/", "dir"), ("dir\\", "dir"), ("dir\u{600}/", "dir\u{600}"), ("dir\u{600}\\", "dir\u{600}"),
+            ("dir\u{600}\\/", "dir\u{600}"), ("dir/\u{301}/", "dir/\u{301}"),
+        ] {
+            var zip = makeStoredZIP(rawName: Array(stored.utf8), payload: Data())
+            // 名前が UTF-8 である印と、名前によらず directory とする DOS の属性。
+            let central = 30 + stored.utf8.count
+            zip[7] = 0x08
+            zip[central + 9] = 0x08
+            zip[central + 38] = 0x10
+            let archive = try XCTUnwrap(KaitoArchive(data: zip), stored)
+            XCTAssertTrue(archive.entryIsDirectory(0), stored)
+            XCTAssertEqual(archive.name(ofEntry: 0).map { Array($0.utf8) }, Array(expected.utf8), stored)
+        }
+    }
+
     func testUnknownUncompressedSizeUsesXADSentinel() throws {
         let payload = Data("unknown RAR5 stored size\n".utf8)
         let archive = try XCTUnwrap(KaitoArchive(data: makeUnknownSizeRAR5(payload: payload)))

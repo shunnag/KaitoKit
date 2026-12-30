@@ -110,7 +110,7 @@ final class CabReader: FormatReader {
             try checkCancellation(every: index)
             let declared: String.Encoding? = file.attributes & 0x80 != 0 ? .utf8 : nil
             let resolved = declared == .utf8 ? String(decoding: file.name, as: UTF8.self) : names.resolve(file.name)
-            let name = resolved.replacingOccurrences(of: "\\", with: "/")
+            let name = ArchivePath.replacingBackslashes(in: resolved)
             let parts = try ArchivePath.components(of: name, limit: limits.maxPathComponentCount, label: "cab path component count")
             try budget.charge(Checked.mul(UInt64(parts.count), UInt64(MemoryLayout<String>.stride)))
             try budget.charge(Checked.mul(UInt64(name.utf8.count), 2))

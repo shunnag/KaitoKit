@@ -21,7 +21,7 @@ final class PathSeparatorByteTests: XCTestCase {
 
     func testJointsHideTheSeparatorFromCharacters() {
         for joint in Self.joints.dropFirst() {
-            for separator in ["/", "\\"] {
+            for separator in ["/", "\\", "|"] {
                 XCTAssertEqual((joint.before + separator + joint.after).count, 1, Self.label(separator, joint))
             }
         }
@@ -38,7 +38,9 @@ final class PathSeparatorByteTests: XCTestCase {
     // MARK: - entry の名前
 
     /// component の分け方、`.` / `..` と component 数の上限を確かめる。`refusal` は区切りを `/` にした名前から誤りを作る。
-    private func assertSplits(separators: [String], refusal: (String) -> KaitoError, file: StaticString = #filePath, line: UInt = #line,
+    /// `refusesDots` が false の形式は `.` と `..` も component としてそのまま公開する（拒むのは Extractor）。
+    private func assertSplits(separators: [String], refusesDots: Bool = true, refusal: (String) -> KaitoError,
+                              file: StaticString = #filePath, line: UInt = #line,
                               open: (String, ReadLimits) throws -> ArchiveReader) throws {
         for joint in Self.joints {
             for separator in separators {
@@ -54,6 +56,12 @@ final class PathSeparatorByteTests: XCTestCase {
                 }
                 for dots in [".", ".."] {
                     func unsafe(_ separator: String) -> String { "a" + joint.before + separator + dots + separator + joint.after + "b" }
+                    guard refusesDots else {
+                        let entry = try open(unsafe(separator), ReadLimits()).entries.first
+                        XCTAssertEqual(entry.map { Self.bytes($0.pathComponents) }, Self.bytes(["a" + joint.before, dots, joint.after + "b"]),
+                                       "\(label) \(dots)", file: file, line: line)
+                        continue
+                    }
                     XCTAssertThrowsError(try open(unsafe(separator), ReadLimits()), "\(label) \(dots)", file: file, line: line) {
                         XCTAssertEqual($0 as? KaitoError, refusal(unsafe("/")), "\(label) \(dots)", file: file, line: line)
                     }
@@ -115,6 +123,199 @@ final class PathSeparatorByteTests: XCTestCase {
             let name = "a" + joint.before + "\\" + joint.after + "b"
             let reader = try ArchiveReader.open(data: Self.arj(Array(name.utf8), flags: 0x10))
             XCTAssertEqual(reader.entries.map { Self.bytes($0.pathComponents) }, [Self.bytes([name])], Self.label("\\", joint))
+        }
+    }
+
+    /// 空の file 一つの RAR 4。`unicode` は FHD_UNICODE（NUL の無い欄は UTF-8、あれば UTF-16 の詰めた形が続く）。
+    private static func rar4(_ field: [UInt8], unicode: Bool) -> Data {
+        RAR4BuilderTestCase().makeArchive(files: [.init(name: field, contents: Data(), flags: unicode ? RAR4FileFlag.unicode : 0)])
+    }
+
+    /// 仮の名前と NUL の後ろに、UTF-16 の code unit を 2 byte ずつそのまま（方式 2）並べた名前の欄。
+    private static func rar4UTF16(_ name: String) -> [UInt8] {
+        let units = Array(name.utf16)
+        var field = [UInt8](repeating: UInt8(ascii: "_"), count: units.count) + [0, 0]
+        for start in stride(from: 0, to: units.count, by: 4) {
+            field.append(0b10_10_10_10)
+            for unit in units[start..<min(start + 4, units.count)] { field.appendLittleEndian(unit) }
+        }
+        return field
+    }
+
+    func testRAR4() throws {
+        let refusal = { (_: String) in KaitoError.limitExceeded("RAR4 path component count") }
+        for encode in [{ Array($0.utf8) }, Self.rar4UTF16] as [(String) -> [UInt8]] {
+            try assertSplits(separators: ["/", "\\"], refusesDots: false, refusal: refusal) { name, limits in
+                try ArchiveReader.open(data: Self.rar4(encode(name), unicode: true), options: ReaderOptions(limits: limits))
+            }
+        }
+        try assertSplitsCP932 { try ArchiveReader.open(data: Self.rar4($0, unicode: false), options: $1) }
+    }
+
+    /// Windows で作った RAR 5 の名前にある `\` は拒み、他の OS の名前では名前の一部とする。
+    func testRAR5RefusesABackslashInWindowsNames() throws {
+        for joint in Self.joints {
+            let label = Self.label("\\", joint)
+            let name = "a" + joint.before + "\\" + joint.after + "b"
+            func archive(hostOS: UInt64) -> Data {
+                RAR5TestSupport.archive(blocks: [RAR5TestSupport.storedFile(name: name, contents: Data(), hostOS: hostOS)])
+            }
+            XCTAssertThrowsError(try ArchiveReader.open(data: archive(hostOS: RAR5HostOS.windows)), label) {
+                XCTAssertEqual($0 as? KaitoError, .malformed("RAR5 Windows file name contains a backslash"), label)
+            }
+            let unix = try ArchiveReader.open(data: archive(hostOS: RAR5HostOS.unix)).entries
+            XCTAssertEqual(unix.map { Self.bytes($0.pathComponents) }, [Self.bytes([name])], label)
+        }
+    }
+
+    /// 1 byte の file 一つの、圧縮しない CAB。属性の 0x80 は名前が UTF-8 であることを表す。
+    private static func cab(_ name: [UInt8], utf8: Bool) -> Data {
+        var file: [UInt8] = []
+        file.appendLittleEndian(UInt32(1))                  // 大きさ
+        file += [UInt8](repeating: 0, count: 6)             // folder 内の位置、folder の番号
+        file.appendLittleEndian(UInt16(0x5A21))
+        file.appendLittleEndian(UInt16(0x6000))
+        file.appendLittleEndian(UInt16(utf8 ? 0xA0 : 0x20))
+        file += name + [0]
+        var folder: [UInt8] = []
+        folder.appendLittleEndian(UInt32(44 + file.count))
+        folder += [1, 0, 0, 0]
+        let block: [UInt8] = [0, 0, 0, 0, 1, 0, 1, 0, 7]    // checksum 無し、圧縮後と元の大きさ、本体
+        var bytes = Array("MSCF".utf8) + [UInt8](repeating: 0, count: 32)
+        bytes.putLittleEndian(UInt32(44 + file.count + block.count), at: 8)
+        bytes.putLittleEndian(UInt32(44), at: 16)
+        bytes.replaceSubrange(24..<30, with: [3, 1, 1, 0, 1, 0])
+        return Data(bytes + folder + file + block)
+    }
+
+    func testCAB() throws {
+        try assertSplits(separators: ["/", "\\"], refusesDots: false, refusal: { _ in .limitExceeded("cab path component count") }) { name, limits in
+            try ArchiveReader.open(data: Self.cab(Array(name.utf8), utf8: true), options: ReaderOptions(limits: limits))
+        }
+        try assertSplitsCP932 { try ArchiveReader.open(data: Self.cab($0, utf8: false), options: $1) }
+    }
+
+    /// 空の member 一つの LHA。`codepage` が nil なら名前の文字 code を宣言しない。
+    private static func lha(_ name: [UInt8], codepage: UInt32? = 65001, symlink: Bool = false) throws -> Data {
+        try LHATestSupport.makeArchive(entries: [
+            HandLHAEntry(rawName: name, method: symlink ? "-lhd-" : "-lh0-", headerLevel: 2, codepage: codepage,
+                         permissions: symlink ? 0o120777 : 0o100644),
+        ])
+    }
+
+    func testLHA() throws {
+        try assertSplits(separators: ["/", "\\"], refusesDots: false, refusal: { _ in .limitExceeded("LHA path component count") }) { name, limits in
+            try ArchiveReader.open(data: Self.lha(Array(name.utf8)), options: ReaderOptions(limits: limits))
+        }
+        try assertSplitsCP932 { try ArchiveReader.open(data: Self.lha($0, codepage: nil), options: $1) }
+    }
+
+    /// symlink は `名前|行き先` を一つの名前として持つ。
+    func testLHASymbolicLinkTargets() throws {
+        func assertLink(_ data: Data, options: ReaderOptions = ReaderOptions(), name: String, target: String, _ label: String, line: UInt = #line) throws {
+            let entries = try ArchiveReader.open(data: data, options: options).entries
+            XCTAssertEqual(entries.map(\.kind), [.symlink], label, line: line)
+            XCTAssertEqual(entries.map { Self.bytes($0.pathComponents) }, [Self.bytes([name])], label, line: line)
+            XCTAssertEqual(entries.map { $0.formatSpecific["linkPath"].map { Array($0.utf8) } }, [Array(target.utf8)], label, line: line)
+        }
+        for joint in Self.joints {
+            let stored = "link" + joint.before + "|" + joint.after + "a" + joint.before + "\\" + joint.after + "b"
+            try assertLink(Self.lha(Array(stored.utf8), symlink: true), name: "link" + joint.before,
+                           target: joint.after + "a" + joint.before + "/" + joint.after + "b", Self.label("|", joint))
+        }
+        try assertLink(Self.lha(Array("link|".utf8) + [0xDE] + Array("a".utf8), codepage: nil, symlink: true),
+                       options: ReaderOptions(encodingPolicy: .fixed(.shiftJIS)), name: "link", target: "\u{FF9E}a", "CP932")
+    }
+
+    // MARK: - 名前の末尾の区切り
+
+    /// 末尾の区切りは直後に文字が無いので、直前の文字とだけ結び付く。
+    private static let trailingJoints = joints.filter(\.after.isEmpty)
+
+    func testLHATrailingSeparatorMarksADirectory() throws {
+        for joint in Self.trailingJoints {
+            for separator in ["/", "\\"] {
+                let label = Self.label(separator, joint)
+                let entries = try ArchiveReader.open(data: Self.lha(Array(("dir" + joint.before + separator).utf8))).entries
+                XCTAssertEqual(entries.map(\.kind), [.directory], label)
+                XCTAssertEqual(entries.map(\.rawName.isDirectoryHint), [true], label)
+                XCTAssertEqual(entries.map { Array($0.name.utf8) }, [Array(("dir" + joint.before + "/").utf8)], label)
+                XCTAssertEqual(entries.map { Self.bytes($0.pathComponents) }, [Self.bytes(["dir" + joint.before])], label)
+            }
+        }
+    }
+
+    /// DOS の directory 属性も Unix の mode も無い entry は、末尾の `/` だけが directory の印。
+    func testZIPTrailingSlashMarksADirectory() throws {
+        for joint in Self.trailingJoints {
+            let label = Self.label("/", joint), name = "dir" + joint.before + "/"
+            let entries = try ArchiveReader.open(data: ZipTestSupport.makeArchive(entries: [HandZipEntry(name: name)])).entries
+            XCTAssertEqual(entries.map(\.kind), [.directory], label)
+            XCTAssertEqual(entries.map(\.rawName.isDirectoryHint), [true], label)
+            XCTAssertEqual(entries.map { Array($0.name.utf8) }, [Array(name.utf8)], label)
+            XCTAssertEqual(entries.map { Self.bytes($0.pathComponents) }, [Self.bytes(["dir" + joint.before])], label)
+        }
+    }
+
+    /// tar の種類は type flag で決まり、末尾の `/` は `isDirectoryHint` にだけ現れる。
+    func testTarTrailingSlashSetsTheDirectoryHint() throws {
+        for joint in Self.trailingJoints {
+            let label = Self.label("/", joint), name = "dir" + joint.before + "/"
+            let entries = try ArchiveReader.open(data: TarTestSupport.makeTar(entries: [HandTarEntry(name: name)])).entries
+            XCTAssertEqual(entries.map(\.rawName.isDirectoryHint), [true], label)
+            XCTAssertEqual(entries.map(\.kind), [.file], label)
+            XCTAssertEqual(entries.map { Array($0.name.utf8) }, [Array(name.utf8)], label)
+        }
+    }
+
+    // MARK: - 形式ごとの規則
+
+    /// fixture の名前を `name` に替えた、resource fork のある MacBinary。
+    private static func macBinary(_ name: [UInt8]) throws -> Data {
+        var bytes = [UInt8](try TestFixtures.base64("macwrappers/readme.txt.bin"))
+        bytes[MacBinaryHeader.filenameLengthOffset] = UInt8(name.count)
+        let field = MacBinaryHeader.filenameOffset..<(MacBinaryHeader.filenameOffset + MacBinaryHeader.maximumFilenameLength)
+        bytes.replaceSubrange(field, with: name + [UInt8](repeating: 0, count: field.count - name.count))
+        let crc = MacBinaryHeader.computedCRC(bytes)
+        bytes[MacBinaryHeader.crcOffset] = UInt8(crc >> 8)
+        bytes[MacBinaryHeader.crcOffset + 1] = UInt8(truncatingIfNeeded: crc)
+        return Data(bytes)
+    }
+
+    /// Mac の名前の `/` は区切りではなく、`:` に替えて一つの component にする。
+    func testMacWrapperNamesReplaceTheSlash() throws {
+        func assertName(_ stored: [UInt8], _ encoding: String.Encoding, _ name: String, _ label: String, line: UInt = #line) throws {
+            let entries = try ArchiveReader.open(data: Self.macBinary(stored), options: ReaderOptions(encodingPolicy: .fixed(encoding))).entries
+            XCTAssertEqual(entries.map { Self.bytes($0.pathComponents) }, [Self.bytes([name]), Self.bytes([name, "..namedfork", "rsrc"])], label, line: line)
+            XCTAssertEqual(entries.map { Array($0.name.utf8) }, [Array(name.utf8), Array((name + "/..namedfork/rsrc").utf8)], label, line: line)
+        }
+        for joint in Self.joints {
+            func name(_ separator: String) -> String { "a" + joint.before + separator + joint.after + "b" }
+            try assertName(Array(name("/").utf8), .utf8, name(":"), Self.label("/", joint))
+        }
+        try assertName(Array("DIR/".utf8) + [0xDE] + Array("A.TXT".utf8), .shiftJIS, "DIR:\u{FF9E}A.TXT", "CP932")
+    }
+
+    /// 07070X の payload は名前を持たず、header の絶対 path の先頭に `.` を付けて公開する。
+    func testRPMAbsoluteNamesGetALeadingDot() throws {
+        let rpm = [UInt8](try TestFixtures.base64("container/rpm-stripped-v6-gzip.rpm"))
+        let headerEnd = Int(try RpmHeader(source: DataByteSource(data: Data(rpm)), limits: ReadLimits()).payloadStart)
+        let directory = Array("/usr/share/".utf8)
+        let original = try ArchiveReader.open(data: Data(rpm)).entries.map { Array($0.name.utf8) }
+        XCTAssertFalse(original.isEmpty)
+        XCTAssertTrue(original.allSatisfy { $0.starts(with: [0x2E] + directory) })
+        for joint in Self.joints where joint.before.isEmpty {
+            let label = Self.label("/", joint), mark = Array(joint.after.utf8)
+            // 先頭の `/` の直後を、長さを変えずに書き換える。
+            var bytes = rpm
+            for start in 0..<(headerEnd - directory.count) where rpm[start..<(start + directory.count)].elementsEqual(directory) {
+                bytes.replaceSubrange((start + 1)..<(start + 1 + mark.count), with: mark)
+            }
+            let names = original.map { Array($0[..<2]) + mark + Array($0[(2 + mark.count)...]) }
+            let entries = try ArchiveReader.open(data: Data(bytes)).entries
+            XCTAssertEqual(entries.map { Array($0.name.utf8) }, names, label)
+            XCTAssertEqual(entries.map(\.rawName.bytes), names, label)
+            XCTAssertEqual(entries.map { Self.bytes($0.pathComponents) }, names.map { $0.split(separator: 0x2F).map(Array.init) }, label)
         }
     }
 
@@ -190,6 +391,36 @@ final class PathSeparatorByteTests: XCTestCase {
             let systemUse = ISOImageBuilder.nm("link") + ISOImageBuilder.px(0o120777) + ISOImageBuilder.su("SL", [0] + components)
             image.root([image.file("LINK", payload: [], su: systemUse)], systemUse: ISOImageBuilder.sp())
             return try ArchiveReader.open(data: image.data, options: ReaderOptions(limits: limits))
+        }
+    }
+
+    /// `target` を行き先とする symbolic link 一つの WIM。
+    private static func wim(target: String) throws -> Data {
+        let tag: UInt32 = 0xA000_000C
+        let name = target.utf16.flatMap(\.littleEndianBytes)
+        // REPARSE_DATA_BUFFER。print name を空にし、substitute name だけを書く。
+        var reparse = tag.littleEndianBytes
+        for value in [12 + name.count, 0, 0, name.count, 0, 0, 0, 0] { reparse.appendLittleEndian(UInt16(value)) }
+        var builder = WIMImageBuilder()
+        let resource = builder.add(WIMImageBuilder.Resource(stored: Data(reparse + name)))
+        builder.file("link", resource: resource)
+        // builder は通常の file だけを書くので、DIRENTRY の属性と reparse tag を書き換える。
+        var bytes = [UInt8](builder.build())
+        let entry = try XCTUnwrap(bytes.firstRange(of: "link".utf16.flatMap(\.littleEndianBytes))).lowerBound - 102
+        bytes.putLittleEndian(UInt32(0x420), at: entry + 8)
+        bytes.putLittleEndian(tag, at: entry + 84)
+        return Data(bytes)
+    }
+
+    /// 先頭の `\??\` を外し、`\` を `/` にする。
+    func testWIMSymbolicLinkTargets() throws {
+        for joint in Self.joints {
+            func path(_ separator: String) -> String { "a" + joint.before + separator + joint.after + "b" }
+            for (stored, target) in [(path("\\"), path("/")), ("\\??\\" + joint.after + "C:\\x", joint.after + "C:/x")] {
+                let entries = try ArchiveReader.open(data: Self.wim(target: stored)).entries
+                XCTAssertEqual(entries.map(\.kind), [.symlink], Self.label(stored, joint))
+                XCTAssertEqual(entries.map { $0.formatSpecific["linkPath"].map { Array($0.utf8) } }, [Array(target.utf8)], Self.label(stored, joint))
+            }
         }
     }
 

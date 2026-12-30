@@ -596,7 +596,7 @@ enum RAR5VolumeParser {
         guard !name.isEmpty, name.utf8.first != 0x2F, !name.utf8.contains(0) else {
             throw KaitoError.malformed("RAR5 file name is unsafe")
         }
-        if hostOS == RAR5HostOS.windows, name.contains("\\") {
+        if hostOS == RAR5HostOS.windows, name.utf8.contains(0x5C) {
             throw KaitoError.malformed("RAR5 Windows file name contains a backslash")
         }
         let components = name

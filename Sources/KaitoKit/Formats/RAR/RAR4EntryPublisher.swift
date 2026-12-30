@@ -342,7 +342,7 @@ enum RAR4EntryPublisher {
                     archiveEncoding: archiveEncoding,
                     fromWindows: true
                 ).string
-            let name = decoded.replacingOccurrences(of: "\\", with: "/")
+            let name = ArchivePath.replacingBackslashes(in: decoded)
             guard !name.isEmpty, !name.utf8.contains(0) else {
                 throw KaitoError.malformed("RAR4 entry name cannot be decoded safely")
             }

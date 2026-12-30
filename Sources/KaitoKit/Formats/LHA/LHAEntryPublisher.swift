@@ -163,19 +163,19 @@ enum LHAEntryPublisher {
         // of a multibyte character and must not be rewritten as a raw byte.
         // Old DOS writers put backslash separators even in level-2 filename
         // extensions.
-        let separatorNormalizedName = decodedName.replacingOccurrences(of: "\\", with: "/")
+        let separatorNormalizedName = ArchivePath.replacingBackslashes(in: decodedName)
         let unixFileType = pending.extended.unixMode.map { $0 & 0o170000 }
         let isUnixSymbolicLink = pending.method == "-lhd-"
             && unixFileType == 0o120000
         var storedName = separatorNormalizedName
         var linkPath: String?
         if isUnixSymbolicLink,
-           let separator = storedName.firstIndex(of: "|") {
-            linkPath = String(storedName[storedName.index(after: separator)...])
+           let separator = storedName.utf8.firstIndex(of: 0x7C) {
+            linkPath = String(storedName[storedName.utf8.index(after: separator)...])
             storedName = String(storedName[..<separator])
         }
         let isDirectory = !isUnixSymbolicLink
-            && (pending.directoryHint || storedName.hasSuffix("/"))
+            && (pending.directoryHint || storedName.utf8.last == 0x2F)
         var name = relativeArchivePath(storedName)
         if name.isEmpty, isDirectory {
             // Empty -lhd- names denote the archive root. Keeping a dot

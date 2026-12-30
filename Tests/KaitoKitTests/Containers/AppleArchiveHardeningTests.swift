@@ -548,6 +548,18 @@ final class AppleArchiveHardeningTests: XCTestCase {
         }
     }
 
+    /// 先頭の `/` は、次の文字と一つの Character になっていても名前に残らない。
+    func testLeadingSlashJoinedToTheNextScalarIsDropped() throws {
+        for mark in ["", "\u{301}", "\u{FF9E}", "\u{1F3FB}"] {
+            for slashes in ["/", "//"] {
+                let archive = rawEntry([.uint(key: Self.key("TYP"), value: 0x46), .string(key: Self.key("PAT"), value: slashes + mark + "a/b")], Data())
+                let entries = try ArchiveReader.open(data: archive).entries
+                XCTAssertEqual(entries.map { Array($0.name.utf8) }, [Array((mark + "a/b").utf8)], mark)
+                XCTAssertEqual(entries.map { $0.pathComponents.map { Array($0.utf8) } }, [[Array((mark + "a").utf8), [0x62]]], mark)
+            }
+        }
+    }
+
     // MARK: - Helpers
 
     private static func key(_ name: String) -> ArchiveHeader.FieldKey { ArchiveHeader.FieldKey(name) }

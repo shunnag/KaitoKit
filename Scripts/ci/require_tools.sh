@@ -8,9 +8,10 @@ if (($# == 0)); then
 fi
 
 missing=()
-formulae=()
+formulae=()  # 入っている tool は upgrade しない。Intel には bottle が無く、依存の build だけで数十分かかる。
 for tool in "$@"; do
-    command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
+    command -v "$tool" >/dev/null 2>&1 && continue
+    missing+=("$tool")
     # command と Homebrew の formula の名前が違うものだけを読み替える。
     case "$tool" in
         7zz) formulae+=(sevenzip) ;;

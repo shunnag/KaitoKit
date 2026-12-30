@@ -105,7 +105,7 @@ ASan/UBSan fuzz smoke（timeout 5 秒、password `KaitoFuzz`）も行います�
 PR は変更内容にかかわらず `Required CI` を報告します。文書だけなら差分を確認して macOS のジョブを省き、テストが読む文書とコードの変更では通常の試験を実行します。文書の対象一覧は `Scripts/ci/check_paths_filter.py` が検査します。
 `plan` job は、`Scripts/ci/` の Python script の構文と self-test、shell script の構文（`bash -n`）も検査します。
 tag の push では起動せず、PR の古い run は新しい push で取り消します。
-x86_64 の macOS 26 は class 単位で 2 shard に分け（予測 37–46 分、timeout 95 分）、最後の shard は補集合と compat・LHA golden を実行します。
+x86_64 の macOS 26 は class 単位で 2 shard に分け、最後の shard は補集合と compat・LHA golden を実行します。
 ubuntu の `macos-26-runtime-coverage` は、その run の matrix に含めた OS の全 class が1回ずつ実行されたことを検査します。PR では Intel の artifact を要求しません。
 shard の分け方は `Scripts/ci/test_shards.py` の `PLAN` にあり、`timings --log <shard の log>` が class ごとの所要秒を出します。
 定常時の macOS job は最大 4 個にし、account の同時実行枠 5 個のうち 1 個を KaitoFinder / GyoshukuKit 用に残します。

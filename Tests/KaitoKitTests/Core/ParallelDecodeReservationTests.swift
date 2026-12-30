@@ -347,7 +347,7 @@ final class ParallelDecodeReservationTests: XCTestCase {
     }
 }
 
-/// 一つの形式の入力と、その並列 decoder の作り方。DecodeReservationProbeTests も使う。
+/// 一つの形式の入力と、その並列 decoder の作り方。
 struct ParallelDecodeReservationSubject: Sendable {
     /// どの形式にも頼む worker 数。
     static let workers = 3

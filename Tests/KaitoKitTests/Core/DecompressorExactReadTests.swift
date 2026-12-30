@@ -190,7 +190,7 @@ final class DecompressorExactReadTests: XCTestCase {
     ]
 
     private static func readToEnd(_ decoder: any Decompressor) throws -> [UInt8] {
-        Array(try drain(decoder, bufferSize: 64))
+        try drainBytes(decoder, bufferSize: 64)
     }
 
     private static func readExactly(_ count: Int, from decoder: any Decompressor) throws -> [UInt8] {

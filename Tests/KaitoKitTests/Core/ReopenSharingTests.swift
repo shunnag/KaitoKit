@@ -155,20 +155,16 @@ final class ReopenSharingTests: XCTestCase {
         var header: [UInt8] = [0x01, 0x04, 0x06, 0, UInt8(packs.count), 0x09]
         header += packs.map { UInt8($0.count) }
         header += [0x0A, 1]
-        for pack in packs { header += littleEndian(CRC32.checksum(pack)) }
+        for pack in packs { header += CRC32.checksum(pack).littleEndianBytes }
         header += [0, 0x07, 0x0B, UInt8(packs.count), 0]
         header += solid ? [1, 0x21, 0x21, 1, 0] : [1, 1, 0, 1, 1, 0]
         header += [0x0C] + (solid ? [48] : [32, 16]) + [0]
         if solid { header += [0x08, 0x0D, 2, 0x09, 32, 0] }
         header += [0, 0x05, 2, 0x11, 9, 0, 0x61, 0, 0, 0, 0x62, 0, 0, 0, 0, 0]
         let packed = packs.flatMap { $0 }
-        let start = littleEndian(UInt64(packed.count)) + littleEndian(UInt64(header.count)) + littleEndian(CRC32.checksum(header))
+        let start = UInt64(packed.count).littleEndianBytes + UInt64(header.count).littleEndianBytes + CRC32.checksum(header).littleEndianBytes
         return Data([0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C, 0, 4]
-            + littleEndian(CRC32.checksum(start)) + start + packed + header)
-    }
-
-    private func littleEndian<T: FixedWidthInteger>(_ value: T) -> [UInt8] {
-        (0..<MemoryLayout<T>.size).map { UInt8(truncatingIfNeeded: value >> (8 * $0)) }
+            + CRC32.checksum(start).littleEndianBytes + start + packed + header)
     }
 
     func testSevenZipEncryptedReopenRetainsPasswordWithFreshKeys() throws {

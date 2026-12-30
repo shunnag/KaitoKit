@@ -257,7 +257,7 @@ final class ByteRunDecompressorTests: XCTestCase {
     // MARK: - 計測
 
     func testScaleProbe() throws {
-        guard ProcessInfo.processInfo.environment["KAITOKIT_BYTE_RUN_PROBE"] == "1" else {
+        guard TestEnvironment.flag("KAITOKIT_BYTE_RUN_PROBE") else {
             throw XCTSkip("set KAITOKIT_BYTE_RUN_PROBE=1 to measure reading 10,000 runs")
         }
         let fixture = Self.scattered()

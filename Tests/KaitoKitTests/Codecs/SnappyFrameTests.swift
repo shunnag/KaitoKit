@@ -10,13 +10,6 @@ final class SnappyFrameTests: XCTestCase {
         out.append(UInt8((value >> 16) & 0xFF))
     }
 
-    private func appendLE32(_ value: UInt32, to out: inout Data) {
-        out.append(UInt8(value & 0xFF))
-        out.append(UInt8((value >> 8) & 0xFF))
-        out.append(UInt8((value >> 16) & 0xFF))
-        out.append(UInt8((value >> 24) & 0xFF))
-    }
-
     private func encodeVarint(_ value: Int) -> [UInt8] {
         var v = UInt64(value)
         var bytes: [UInt8] = []
@@ -33,7 +26,7 @@ final class SnappyFrameTests: XCTestCase {
         var chunk = Data()
         chunk.append(0x01)
         appendLE24(4 + payload.count, to: &chunk)
-        appendLE32(SnappyFrameDecompressor.maskedCRC32C(payload), to: &chunk)
+        chunk.appendLittleEndian(SnappyFrameDecompressor.maskedCRC32C(payload))
         chunk.append(contentsOf: payload)
         return chunk
     }
@@ -42,7 +35,7 @@ final class SnappyFrameTests: XCTestCase {
         var chunk = Data()
         chunk.append(0x00)
         appendLE24(4 + rawSnappy.count, to: &chunk)
-        appendLE32(SnappyFrameDecompressor.maskedCRC32C(uncompressed), to: &chunk)
+        chunk.appendLittleEndian(SnappyFrameDecompressor.maskedCRC32C(uncompressed))
         chunk.append(contentsOf: rawSnappy)
         return chunk
     }
@@ -389,13 +382,7 @@ final class SnappyFrameTests: XCTestCase {
 
     private func decode(_ data: Data, limits: ReadLimits = ReadLimits(), bufferSize: Int = 65_536) throws -> Data {
         let decoder = try SnappyFrameDecompressor(source: DataByteSource(data: data), limits: limits)
-        var output = Data()
-        var buffer = [UInt8](repeating: 0, count: bufferSize)
-        while true {
-            let count = try buffer.withUnsafeMutableBytes { try decoder.read(into: $0) }
-            if count == 0 { break }
-            output.append(Data(buffer[..<count]))
-        }
+        let output = try drain(decoder, bufferSize: bufferSize, until: .zeroRead)
         XCTAssertTrue(decoder.isFinished)
         return output
     }

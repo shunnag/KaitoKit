@@ -261,7 +261,7 @@ final class WIMCabReopenSharingTests: XCTestCase {
     }
 
     func testScaleProbe() throws {
-        guard ProcessInfo.processInfo.environment["KAITOKIT_WIM_CAB_SCALE_PROBE"] == "1" else {
+        guard TestEnvironment.flag("KAITOKIT_WIM_CAB_SCALE_PROBE") else {
             throw XCTSkip("set KAITOKIT_WIM_CAB_SCALE_PROBE=1 to measure WIM and CAB open and reopen; run in release")
         }
         func milliseconds(_ duration: Duration) -> Double {
@@ -299,7 +299,7 @@ final class WIMCabReopenSharingTests: XCTestCase {
     }
 
     func testWriteProbeArchives() throws {
-        guard let path = ProcessInfo.processInfo.environment["KAITOKIT_WIM_CAB_SCALE_PROBE_DIR"] else {
+        guard let path = TestEnvironment.value("KAITOKIT_WIM_CAB_SCALE_PROBE_DIR") else {
             throw XCTSkip("set KAITOKIT_WIM_CAB_SCALE_PROBE_DIR to write the probe archives")
         }
         let directory = URL(fileURLWithPath: path, isDirectory: true)

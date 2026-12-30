@@ -12,7 +12,7 @@ enum KaitoCLI {
     /// `.build` 以下の走査。どこにも無ければ throw する（skip はしない）。
     static func executableURL() throws -> URL {
         let fileManager = FileManager.default
-        if let override = ProcessInfo.processInfo.environment["KAITO_EXECUTABLE"] {
+        if let override = TestEnvironment.value("KAITO_EXECUTABLE") {
             let candidate = URL(fileURLWithPath: override)
             if fileManager.isExecutableFile(atPath: candidate.path) {
                 return candidate

@@ -7,7 +7,7 @@ import XCTest
 // 合成 CFB 入力は CommonCrypto だけで作る。第三者実装 source は参照しない。
 final class CryptoPerformanceTests: XCTestCase {
     func testReleaseCryptoPerformance() throws {
-        guard ProcessInfo.processInfo.environment["KAITO_CRYPTO_BENCH"] == "1" else {
+        guard TestEnvironment.flag("KAITO_CRYPTO_BENCH") else {
             throw XCTSkip("KAITO_CRYPTO_BENCH=1 で release 計測を有効にする")
         }
         let plain = [UInt8]((0..<(1 << 20)).map { UInt8(truncatingIfNeeded: $0 * 29 + 7) })

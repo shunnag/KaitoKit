@@ -477,7 +477,7 @@ final class CabFolderDecoderDifferentialTests: XCTestCase {
     }
 
     func testDecodeProbe() throws {
-        guard ProcessInfo.processInfo.environment["KAITOKIT_CAB_DECODE_PROBE"] == "1" else {
+        guard TestEnvironment.flag("KAITOKIT_CAB_DECODE_PROBE") else {
             throw XCTSkip("set KAITOKIT_CAB_DECODE_PROBE=1 to measure CAB folders; run in release")
         }
         for (name, data, bytes) in try Self.probeCabinets() {
@@ -515,7 +515,7 @@ final class CabFolderDecoderDifferentialTests: XCTestCase {
     }
 
     func testWriteProbeArchives() throws {
-        guard let path = ProcessInfo.processInfo.environment["KAITOKIT_CAB_DECODE_PROBE_DIR"] else {
+        guard let path = TestEnvironment.value("KAITOKIT_CAB_DECODE_PROBE_DIR") else {
             throw XCTSkip("set KAITOKIT_CAB_DECODE_PROBE_DIR to write the probe archives")
         }
         let directory = URL(fileURLWithPath: path, isDirectory: true)

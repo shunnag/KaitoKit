@@ -332,7 +332,7 @@ final class CpioReaderTests: XCTestCase {
     }
 
     func testExternalBinaryRecoveryAcceptanceWhenAvailable() throws {
-        guard let path = ProcessInfo.processInfo.environment["KAITOKIT_CPIO_ORACLE"] else {
+        guard let path = TestEnvironment.value("KAITOKIT_CPIO_ORACLE") else {
             throw XCTSkip("set KAITOKIT_CPIO_ORACLE to the supplied cpio fixture directory")
         }
         let root = URL(fileURLWithPath: path)
@@ -364,7 +364,7 @@ final class CpioReaderTests: XCTestCase {
     }
 
     func testExternalDetectionCorpusWithRecoveryWhenAvailable() throws {
-        guard let path = ProcessInfo.processInfo.environment["KAITOKIT_CPIO_DETECTION_BASELINE"] else {
+        guard let path = TestEnvironment.value("KAITOKIT_CPIO_DETECTION_BASELINE") else {
             throw XCTSkip("set KAITOKIT_CPIO_DETECTION_BASELINE to the pre-change detection JSON")
         }
         struct Case: Decodable { let path: String; let status: Int; let stdout: String }
@@ -384,7 +384,7 @@ final class CpioReaderTests: XCTestCase {
     }
 
     func testExternalOracleAcceptanceWhenAvailable() throws {
-        guard let path = ProcessInfo.processInfo.environment["KAITOKIT_CPIO_ORACLE"] else {
+        guard let path = TestEnvironment.value("KAITOKIT_CPIO_ORACLE") else {
             throw XCTSkip("set KAITOKIT_CPIO_ORACLE to the supplied cpio fixture directory")
         }
         let root = URL(fileURLWithPath: path)

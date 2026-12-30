@@ -144,7 +144,7 @@ final class ZipAESKeyLookAheadTests: XCTestCase {
     func testManySmall7zzEntriesAllStrengths() throws {
         // Set this to reuse the 2,000-entry benchmark archives. The ordinary
         // suite generates 128-entry archives with the same deterministic bytes.
-        let supplied = ProcessInfo.processInfo.environment["KAITO_ZIP_AES_FIXTURE_DIR"]
+        let supplied = TestEnvironment.value("KAITO_ZIP_AES_FIXTURE_DIR")
         let directory = supplied.map { URL(fileURLWithPath: $0) }
             ?? FileManager.default.temporaryDirectory.appendingPathComponent("kaito-aes-\(UUID().uuidString)")
         if supplied == nil {

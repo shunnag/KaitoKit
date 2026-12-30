@@ -279,10 +279,7 @@ final class RAR4CorpusDifferentialTests: XCTestCase {
         // Keep the child locale deterministic. Member selection itself uses
         // an explicitly UTF-8 list file because Foundation's Process argv
         // bridge cannot reliably pass non-ASCII masks to this CLI on macOS.
-        var environment = ProcessInfo.processInfo.environment
-        environment["LC_ALL"] = "en_US.UTF-8"
-        environment["LANG"] = "en_US.UTF-8"
-        process.environment = environment
+        process.environment = TestEnvironment.childEnvironment(adding: ["LC_ALL": "en_US.UTF-8", "LANG": "en_US.UTF-8"])
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = outputHandle
         process.standardError = diagnosticsHandle

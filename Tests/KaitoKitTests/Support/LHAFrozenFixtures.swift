@@ -31,8 +31,7 @@ enum LHAFrozenFixtures {
     }
 
     static func bytes(_ fixture: Fixture) throws -> Data {
-        let encoded = try Data(contentsOf: root.appendingPathComponent(fixture.file))
-        let data = try XCTUnwrap(Data(base64Encoded: encoded, options: .ignoreUnknownCharacters))
+        let data = try TestFixtures.base64(contentsOf: root.appendingPathComponent(fixture.file))
         XCTAssertEqual(data.count, fixture.size, fixture.name)
         XCTAssertEqual(data.sha256Hex,
                        fixture.sha256, fixture.name)

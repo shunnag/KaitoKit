@@ -287,7 +287,7 @@ final class SingleFileFormatTests: XCTestCase {
         XCTAssertEqual(archive.prefix(3), Data([0x1f, 0x9d, 0x89]))
 
         let decoder = try LZWDecoder(source: DataByteSource(data: archive))
-        XCTAssertEqual(try drain(decoder, bufferSize: 13), contents)
+        XCTAssertEqual(try drain(decoder, bufferSize: 13, until: .zeroRead), contents)
     }
 
     func testUnixCompressReadsAcrossWindowsAndStopsAtDeclaredEnd() throws {
@@ -307,7 +307,7 @@ final class SingleFileFormatTests: XCTestCase {
             reads.withLock { $0 += 1 }
         }) {
             let decoder = try LZWDecoder(source: FileByteSource(url: file), offset: 1, compressedSize: end - 1)
-            XCTAssertEqual(try drain(decoder, bufferSize: 13), first + second + tail)
+            XCTAssertEqual(try drain(decoder, bufferSize: 13, until: .zeroRead), first + second + tail)
         }
         XCTAssertTrue((1...8).contains(reads.withLock { $0 }))
     }
@@ -328,12 +328,12 @@ final class SingleFileFormatTests: XCTestCase {
         let expected = Data(repeating: 65, count: 257 * 258 / 2 + 257) + Data([66, 65, 65])
         for size in [1, 2, 19, 256, 4093, expected.count] {
             let decoder = try LZWDecoder(source: DataByteSource(data: archive))
-            XCTAssertEqual(try drain(decoder, bufferSize: size), expected)
+            XCTAssertEqual(try drain(decoder, bufferSize: size, until: .zeroRead), expected)
         }
         let clear = makeNineBitBlockModeStream(segments: [Data([65, 66]), Data()])
         for invalid in [clear + Data([1, 1]), Data([0x1f, 0x9d, 0x09, 65, 2, 2])] {
             let decoder = try LZWDecoder(source: DataByteSource(data: invalid))
-            XCTAssertThrowsError(try drain(decoder, bufferSize: 3)) { error in
+            XCTAssertThrowsError(try drain(decoder, bufferSize: 3, until: .zeroRead)) { error in
                 guard case .malformed = error as? KaitoError else { return XCTFail("\(error)") }
             }
         }
@@ -360,7 +360,7 @@ final class SingleFileFormatTests: XCTestCase {
             let archive = try unixCompress(contents, maximumBits: maximumBits)
             let decoder = try LZWDecoder(source: DataByteSource(data: archive))
             XCTAssertEqual(
-                try drain(decoder, bufferSize: 4_093),
+                try drain(decoder, bufferSize: 4_093, until: .zeroRead),
                 contents,
                 "-b \(maximumBits)"
             )
@@ -396,10 +396,9 @@ final class SingleFileFormatTests: XCTestCase {
         ]
         for (name, option) in variants {
             let url = directory.appendingPathComponent(name)
-            _ = try run(
-                executable: "/usr/bin/bsdtar",
-                arguments: [option, url.path, "-C", sourceDirectory.path, "page.txt"],
-                input: nil
+            try TestProcess.checkedRun(
+                "/usr/bin/bsdtar",
+                arguments: [option, url.path, "-C", sourceDirectory.path, "page.txt"]
             )
             var limits = ReadLimits()
             limits.inMemorySingleFileLimit = 1
@@ -495,10 +494,9 @@ final class SingleFileFormatTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let inputURL = directory.appendingPathComponent("fixture")
         try input.write(to: inputURL)
-        _ = try run(
-            executable: "/usr/bin/compress",
-            arguments: ["-f", "-b", String(maximumBits), inputURL.path],
-            input: nil
+        try TestProcess.checkedRun(
+            "/usr/bin/compress",
+            arguments: ["-f", "-b", String(maximumBits), inputURL.path]
         )
         return try Data(contentsOf: inputURL.appendingPathExtension("Z"))
     }
@@ -543,50 +541,6 @@ final class SingleFileFormatTests: XCTestCase {
         executable: String,
         input: Data
     ) throws -> Data {
-        return try run(executable: executable, arguments: ["-c"], input: input)
-    }
-
-    @discardableResult
-    private func run(
-        executable: String,
-        arguments: [String],
-        input: Data?
-    ) throws -> Data {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = arguments
-        let captured = try ZipTestSupport.capture(process, standardInput: input)
-        let result = captured.standardOutput
-        let diagnostic = captured.standardError
-        guard process.terminationReason == .exit, process.terminationStatus == 0 else {
-            throw TarTestSupportError.commandFailed(
-                String(decoding: diagnostic, as: UTF8.self)
-            )
-        }
-        return result
-    }
-
-    private func drain(_ stream: EntryStream, bufferSize: Int) throws -> Data {
-        var result = Data()
-        var buffer = [UInt8](repeating: 0, count: bufferSize)
-        while true {
-            let count = try buffer.withUnsafeMutableBytes { storage in
-                try stream.read(into: storage)
-            }
-            if count == 0 { return result }
-            result.append(contentsOf: buffer[..<count])
-        }
-    }
-
-    private func drain(_ decoder: any Decompressor, bufferSize: Int) throws -> Data {
-        var result = Data()
-        var buffer = [UInt8](repeating: 0, count: bufferSize)
-        while true {
-            let count = try buffer.withUnsafeMutableBytes { storage in
-                try decoder.read(into: storage)
-            }
-            if count == 0 { return result }
-            result.append(contentsOf: buffer[..<count])
-        }
+        return try TestProcess.checkedRun(executable, arguments: ["-c"], standardInput: input).standardOutput
     }
 }

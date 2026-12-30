@@ -474,7 +474,7 @@ final class LZMA2DecoderTests: XCTestCase {
         )
 
         let archiveBytes = [UInt8](try Data(contentsOf: archive))
-        let packedSize = littleUInt64(archiveBytes, at: 12)
+        let packedSize = archiveBytes.littleEndian(at: 12, as: UInt64.self)
         let packedSizeInt = try Checked.toInt(packedSize)
         let controls = try lzma2Controls(
             archiveBytes,
@@ -525,14 +525,6 @@ final class LZMA2DecoderTests: XCTestCase {
             completed += 1
         }
         XCTAssertEqual(completed, 320)
-    }
-
-    private func littleUInt64(_ bytes: [UInt8], at offset: Int) -> UInt64 {
-        var value: UInt64 = 0
-        for index in 0..<8 {
-            value |= UInt64(bytes[offset + index]) << UInt64(index * 8)
-        }
-        return value
     }
 
     private func lzma2Controls(

@@ -22,6 +22,7 @@ final class XarReaderTests: XCTestCase {
         }
     }
     private func fixture(_ name: String) throws -> Data {
+        // base64 以外の文字を許さずに解く。TestFixtures.base64 は読み飛ばす。
         let text = try TestFixtures.text("container/\(name).b64")
         return try XCTUnwrap(Data(base64Encoded: text.trimmingCharacters(in: .whitespacesAndNewlines)))
     }

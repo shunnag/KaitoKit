@@ -28,9 +28,9 @@ final class StuffItCorpusTests: XCTestCase {
     var root: URL { TestFixtures.repositoryRoot }
     var fixtureRoot: URL { TestFixtures.url("stuffit") }
     func fixture(_ name: String) throws -> Data {
-        let encoded = try Data(contentsOf: fixtureRoot.appendingPathComponent(name + ".b64"))
-        XCTAssertLessThanOrEqual(encoded.count, 40_000)
-        return try XCTUnwrap(Data(base64Encoded: encoded, options: .ignoreUnknownCharacters))
+        let url = fixtureRoot.appendingPathComponent(name + ".b64")
+        XCTAssertLessThanOrEqual(try Data(contentsOf: url).count, 40_000)
+        return try TestFixtures.base64(contentsOf: url)
     }
     func testCheckedInCC0Fixtures() throws {
         let manifest = try JSONDecoder().decode([Fixture].self, from: Data(contentsOf: fixtureRoot.appendingPathComponent("manifest.json")))

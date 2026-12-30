@@ -256,10 +256,9 @@ final class SingleFileArchiveReaderIntegrationTests: XCTestCase {
 
         for (label, threshold) in [("memory", UInt64.max), ("spill", UInt64(0))] {
             let url = temporary.appendingPathComponent("\(label).tgz")
-            _ = try run(
-                executable: "/usr/bin/bsdtar",
-                arguments: ["-czf", url.path, "-C", source.path, "page.bin"],
-                input: nil
+            try TestProcess.checkedRun(
+                "/usr/bin/bsdtar",
+                arguments: ["-czf", url.path, "-C", source.path, "page.bin"]
             )
             var limits = ReadLimits()
             limits.inMemorySingleFileLimit = threshold
@@ -292,37 +291,15 @@ final class SingleFileArchiveReaderIntegrationTests: XCTestCase {
     private func unixCompress(_ input: Data, below directory: URL) throws -> Data {
         let inputURL = directory.appendingPathComponent("compress-input-\(UUID().uuidString)")
         try input.write(to: inputURL)
-        _ = try run(
-            executable: "/usr/bin/compress",
-            arguments: ["-f", "-b", "16", inputURL.path],
-            input: nil
+        try TestProcess.checkedRun(
+            "/usr/bin/compress",
+            arguments: ["-f", "-b", "16", inputURL.path]
         )
         return try Data(contentsOf: inputURL.appendingPathExtension("Z"))
     }
 
     private func filter(_ executable: String, input: Data) throws -> Data {
-        try run(executable: executable, arguments: ["-c"], input: input)
-    }
-
-    @discardableResult
-    private func run(
-        executable: String,
-        arguments: [String],
-        input: Data?
-    ) throws -> Data {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = arguments
-        let captured = try ZipTestSupport.capture(process, standardInput: input)
-        let result = captured.standardOutput
-        let diagnostic = captured.standardError
-        guard process.terminationReason == .exit,
-              process.terminationStatus == 0 else {
-            throw TarTestSupportError.commandFailed(
-                String(decoding: diagnostic, as: UTF8.self)
-            )
-        }
-        return result
+        try TestProcess.checkedRun(executable, arguments: ["-c"], standardInput: input).standardOutput
     }
 }
 

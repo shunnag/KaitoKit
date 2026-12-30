@@ -179,8 +179,7 @@ final class SevenZipDeflate64Tests: XCTestCase {
     }
 
     private func fixture(_ item: Manifest.Fixture) throws -> Data {
-        let encoded = try Data(contentsOf: root.appendingPathComponent(item.file))
-        return try XCTUnwrap(Data(base64Encoded: encoded, options: .ignoreUnknownCharacters))
+        try TestFixtures.base64(contentsOf: root.appendingPathComponent(item.file))
     }
 
     private func factory(packed: Data, properties: [UInt8] = [], inputs: Int = 1,

@@ -21,13 +21,7 @@ final class ParallelDecodeMemoryBudgetTests: XCTestCase {
     }
 
     private func readAll(_ decoder: any Decompressor) throws -> Data {
-        var result = Data()
-        var buffer = [UInt8](repeating: 0, count: 2)
-        while true {
-            let count = try buffer.withUnsafeMutableBytes { try decoder.read(into: $0) }
-            if count == 0 { return result }
-            result.append(contentsOf: buffer.prefix(count))
-        }
+        try drain(decoder, bufferSize: 2, until: .zeroRead)
     }
 
     func testIndependentDecodersReserveUntilUnreadOutputIsReleased() throws {

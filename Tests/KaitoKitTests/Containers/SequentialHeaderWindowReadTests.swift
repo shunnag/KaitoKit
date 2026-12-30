@@ -684,7 +684,7 @@ final class SequentialHeaderWindowReadTests: XCTestCase {
     // MARK: - 計測（KAITOKIT_SEQUENTIAL_HEADER_PROBE）
 
     func testProbe() throws {
-        guard ProcessInfo.processInfo.environment["KAITOKIT_SEQUENTIAL_HEADER_PROBE"] == "1" else {
+        guard TestEnvironment.flag("KAITOKIT_SEQUENTIAL_HEADER_PROBE") else {
             throw XCTSkip("set KAITOKIT_SEQUENTIAL_HEADER_PROBE=1; run in release")
         }
         let directory = try TestFixtures.makeTemporaryDirectory(label: "sequential-probe")

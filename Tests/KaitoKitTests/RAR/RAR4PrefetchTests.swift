@@ -52,7 +52,7 @@ final class RAR4PrefetchTests: RAR4BuilderTestCase {
     }
 
     private func generate(options: [String], suffix: String) throws -> Generated {
-        let candidates: [String?] = [ProcessInfo.processInfo.environment["RAR4_TOOL"],
+        let candidates: [String?] = [TestEnvironment.value("RAR4_TOOL"),
                           FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/rar6").path,
                           FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/opt/rar-6.24/rar").path]
         guard let executable = candidates.compactMap({ $0 }).first(where: {

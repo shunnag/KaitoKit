@@ -458,7 +458,7 @@ final class RpmCFBMacWrapperReopenSharingTests: XCTestCase {
     }
 
     func testScaleProbe() throws {
-        guard ProcessInfo.processInfo.environment["KAITOKIT_RPM_CFB_MAC_REOPEN_PROBE"] == "1" else {
+        guard TestEnvironment.flag("KAITOKIT_RPM_CFB_MAC_REOPEN_PROBE") else {
             throw XCTSkip("set KAITOKIT_RPM_CFB_MAC_REOPEN_PROBE=1 to measure RPM, CFB and Mac wrapper open and reopen; run in release")
         }
         func milliseconds(_ duration: Duration) -> Double {

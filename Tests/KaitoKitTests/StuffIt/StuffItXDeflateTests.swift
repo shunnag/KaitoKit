@@ -55,7 +55,7 @@ final class StuffItXDeflateTests: XCTestCase {
     }
     func testDistancesThrough64KiB() throws { try distanceEdges(last:31,history:65_536,exponent:16) }
     func testAllFiftyDistanceSymbolsThrough32MiB() throws {
-        guard ProcessInfo.processInfo.environment["STUFFITX_LARGE_WINDOWS"] == "1" else { throw XCTSkip("32 MiB 距離検証は明示実行") }
+        guard TestEnvironment.flag("STUFFITX_LARGE_WINDOWS") else { throw XCTSkip("32 MiB 距離検証は明示実行") }
         try distanceEdges(last:49,history:33_554_432,exponent:25)
     }
     func testDeclaredWindowAndAvailableHistory() throws {

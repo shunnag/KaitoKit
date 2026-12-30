@@ -410,7 +410,7 @@ final class XZLayoutRecorderReplayTests: XCTestCase {
     // MARK: - 計測
 
     func testFramingProbe() throws {
-        guard ProcessInfo.processInfo.environment["KAITOKIT_XZ_FRAMING_PROBE"] == "1" else {
+        guard TestEnvironment.flag("KAITOKIT_XZ_FRAMING_PROBE") else {
             throw XCTSkip("set KAITOKIT_XZ_FRAMING_PROBE=1 to measure the XZ framing walk")
         }
         let archive = try Self.countedArchive()
@@ -585,7 +585,7 @@ private enum FrozenXZFraming {
             let header = try reader.readBytes(12)
             guard header.prefix(6) == Data([0xfd, 0x37, 0x7a, 0x58, 0x5a, 0]),
                   header[6] == 0, header[7] & 0xf0 == 0,
-                  CRC32.checksum(Data(header[6..<8])) == littleEndian(header, at: 8) else {
+                  CRC32.checksum(Data(header[6..<8])) == header.littleEndian(at: 8, as: UInt32.self) else {
                 throw KaitoError.malformed("invalid XZ stream header")
             }
             let check = header[7] & 0x0f
@@ -646,8 +646,8 @@ private enum FrozenXZFraming {
             let footer = try reader.readBytes(12)
             guard footer.suffix(2) == Data([0x59, 0x5a]),
                   footer[8] == header[6], footer[9] == header[7],
-                  (UInt64(littleEndian(footer, at: 4)) + 1) * 4 == indexSize,
-                  CRC32.checksum(Data(footer[4..<10])) == littleEndian(footer, at: 0) else {
+                  (UInt64(footer.littleEndian(at: 4, as: UInt32.self)) + 1) * 4 == indexSize,
+                  CRC32.checksum(Data(footer[4..<10])) == footer.littleEndian(at: 0, as: UInt32.self) else {
                 throw KaitoError.malformed("invalid XZ stream footer")
             }
             recorder?.endXZ(index: indexStart..<footerStart, footer: footerStart..<reader.offset)
@@ -669,7 +669,7 @@ private enum FrozenXZFraming {
         -> (compressed: UInt64?, uncompressed: UInt64?, dictionary: UInt64, dictionaryProperty: UInt8,
             filterCount: Int, usesRISCVFilter: Bool) {
         let size = header.count
-        guard CRC32.checksum(Data(header.prefix(size - 4))) == littleEndian(header, at: size - 4) else {
+        guard CRC32.checksum(Data(header.prefix(size - 4))) == header.littleEndian(at: size - 4, as: UInt32.self) else {
             throw KaitoError.malformed("XZ block header checksum mismatch")
         }
         var reader = try ByteReader(source: DataByteSource(data: Data(header.prefix(size - 4))),
@@ -748,10 +748,6 @@ private enum FrozenXZFraming {
         for _ in 0..<count {
             guard try reader.readUInt8() == 0 else { throw KaitoError.malformed("invalid XZ padding") }
         }
-    }
-
-    private static func littleEndian(_ data: Data, at index: Int) -> UInt32 {
-        (0..<4).reduce(0) { $0 | (UInt32(data[index + $1]) << ($1 * 8)) }
     }
 
     private static func hashRecord(_ hash: inout SHA256, _ packed: UInt64, _ unpacked: UInt64) {

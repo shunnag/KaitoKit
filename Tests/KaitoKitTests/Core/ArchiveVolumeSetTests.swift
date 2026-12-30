@@ -230,12 +230,10 @@ final class ArchiveVolumeSetTests: XCTestCase {
     }
 
     func testReopenFallbackAndStagedCpioRetainVolumeSet() throws {
-        for path in ["container/newc.cpio.b64", "pbzx/payload-raw-xz.pbzx.b64"] {
+        for path in ["container/newc.cpio", "pbzx/payload-raw-xz.pbzx"] {
             let directory = try temporaryDirectory()
             defer { try? FileManager.default.removeItem(at: directory) }
-            let text = try String(contentsOf: TestFixtures.url(path), encoding: .utf8)
-            let bytes = try XCTUnwrap(Data(base64Encoded: text, options: .ignoreUnknownCharacters))
-            let urls = try numbered(bytes, below: directory)
+            let urls = try numbered(TestFixtures.base64(path), below: directory)
             let reader = try ArchiveReader.open(url: urls[0])
             XCTAssertEqual(reader.format, .cpio)
             let original = try XCTUnwrap(reader.volumeSet)

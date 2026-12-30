@@ -301,7 +301,7 @@ final class RAR29R1Tests: XCTestCase {
         for amount in [1, 9, 33] {
             XCTAssertThrowsError(try decode(Array(truncated.dropLast(amount)), size: 72, chunk: 97))
         }
-        guard ProcessInfo.processInfo.environment["KAITO_RAR3_GLOBAL_BENCH"] == "1" else { return }
+        guard TestEnvironment.flag("KAITO_RAR3_GLOBAL_BENCH") else { return }
         #if DEBUG
         XCTFail("Run the RAR3 global-data benchmark with -c release")
         #else

@@ -6,7 +6,7 @@ import XCTest
 
 final class StuffItXCorpusTests: XCTestCase {
     func testExternalInventory() throws {
-        guard let root = ProcessInfo.processInfo.environment["STUFFITX_CORPUS"] else { throw XCTSkip("外部コーパス未指定") }
+        guard let root = TestEnvironment.value("STUFFITX_CORPUS") else { throw XCTSkip("外部コーパス未指定") }
         var inventory: [[String: Any]] = []
         for directory in ["cc0", "perf"] {
             let folder = URL(fileURLWithPath: root).appendingPathComponent(directory)
@@ -34,7 +34,7 @@ final class StuffItXCorpusTests: XCTestCase {
                         row["extra"] = e.extra
                         return row
                     }
-                    if ProcessInfo.processInfo.environment["STUFFITX_VERIFY_STREAMS"] == "1" {
+                    if TestEnvironment.flag("STUFFITX_VERIFY_STREAMS") {
                         var results: [[String: Any]] = []
                         for element in elements where element.type == 1 {
                             let id = try XCTUnwrap(element.attributes[1])
@@ -75,7 +75,7 @@ final class StuffItXCorpusTests: XCTestCase {
                 inventory.append(item)
             }
         }
-        let output = TestFixtures.repositoryRoot.appendingPathComponent(".build/" + (ProcessInfo.processInfo.environment["STUFFITX_INVENTORY"] ?? "slice3-inventory.json"))
+        let output = TestFixtures.repositoryRoot.appendingPathComponent(".build/" + (TestEnvironment.value("STUFFITX_INVENTORY") ?? "slice3-inventory.json"))
         try JSONSerialization.data(withJSONObject: inventory, options: [.prettyPrinted, .sortedKeys]).write(to: output)
         try StuffItXReaderTests.archive().write(to: output.deletingLastPathComponent().appendingPathComponent("slice3-container.sitx"))
     }

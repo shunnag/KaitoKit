@@ -483,7 +483,7 @@ final class RAR13CryptoRandomAccessTests: XCTestCase {
 
     /// KAITOKIT_RAR3_KDF_PROBE=1 prints the time of one key derivation.
     func testRAR3KeyDerivationProbe() throws {
-        guard ProcessInfo.processInfo.environment["KAITOKIT_RAR3_KDF_PROBE"] == "1" else {
+        guard TestEnvironment.flag("KAITOKIT_RAR3_KDF_PROBE") else {
             throw XCTSkip("set KAITOKIT_RAR3_KDF_PROBE=1 to measure the RAR3 key derivation")
         }
         for count in [8, 20, 28] {
@@ -504,23 +504,26 @@ final class RAR13CryptoRandomAccessTests: XCTestCase {
 
     /// KAITOKIT_RAR20_PROBE_DIR=<directory> writes the RAR 2.x archives for decode-ab.
     func testWriteRAR20ProbeArchives() throws {
-        guard let path = ProcessInfo.processInfo.environment["KAITOKIT_RAR20_PROBE_DIR"], !path.isEmpty else {
+        guard let path = TestEnvironment.path("KAITOKIT_RAR20_PROBE_DIR") else {
             throw XCTSkip("set KAITOKIT_RAR20_PROBE_DIR to write the RAR 2.x archives for decode-ab")
         }
         let directory = URL(fileURLWithPath: path, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let deep = RAR20Stream(size: 4 * 1_024 * 1_024, seed: 0x1015, codeLengths: 11...15)
-        let archives: [(String, (packed: Data, size: Int, crc32: UInt32), Int)] = try [
-            ("rar20-small", rar20Member("autorej"), 30_000),
-            ("rar20-biglz", rar20Member("biglz"), 400),
-            ("rar20-audio", rar20Member("audio"), 1_000),
-            ("rar20-deep-tree", (Data(deep.packed), deep.output.count, CRC32.checksum(deep.output)), 16),
+        // The fixture members were packed with a 64 KiB dictionary. The deep-tree stream copies from anywhere in
+        // the 1 MiB window, so its header has to declare 1 MiB.
+        let archives: [(String, (packed: Data, size: Int, crc32: UInt32), Int, UInt16)] = try [
+            ("rar20-small", rar20Member("autorej"), 30_000, 0),
+            ("rar20-biglz", rar20Member("biglz"), 400, 0),
+            ("rar20-audio", rar20Member("audio"), 1_000, 0),
+            ("rar20-deep-tree", (Data(deep.packed), deep.output.count, CRC32.checksum(deep.output)), 16, 4),
         ]
-        for (name, member, copies) in archives {
+        for (name, member, copies, dictionaryExponent) in archives {
             let url = directory.appendingPathComponent("\(name).rar")
-            try Self.rar20Archive(member, copies: copies).write(to: url)
+            try Self.rar20Archive(member, copies: copies, dictionaryExponent: dictionaryExponent).write(to: url)
             let reader = try ArchiveReader.open(url: url)
             XCTAssertEqual(reader.entries.count, copies)
+            XCTAssertEqual(reader.entries[0].formatSpecific["dictionarySize"], String(65_536 << dictionaryExponent))
             for entry in [reader.entries[0], reader.entries[copies - 1]] {
                 XCTAssertEqual(try reader.read(entry).count, member.size)
             }
@@ -528,7 +531,10 @@ final class RAR13CryptoRandomAccessTests: XCTestCase {
         }
     }
 
-    private static func rar20Archive(_ member: (packed: Data, size: Int, crc32: UInt32), copies: Int) -> Data {
+    /// The members declare a dictionary of 64 KiB << dictionaryExponent.
+    private static func rar20Archive(
+        _ member: (packed: Data, size: Int, crc32: UInt32), copies: Int, dictionaryExponent: UInt16
+    ) -> Data {
         func header(type: UInt8, flags: UInt16, fields: [UInt8]) -> [UInt8] {
             var body = [type]
             body.appendLittleEndian(flags)
@@ -550,7 +556,7 @@ final class RAR13CryptoRandomAccessTests: XCTestCase {
             fields += [20, 0x35]
             fields.appendLittleEndian(UInt16(name.count))
             fields.appendLittleEndian(UInt32(0x20))
-            archive.append(contentsOf: header(type: 0x74, flags: 0x8000, fields: fields + name))
+            archive.append(contentsOf: header(type: 0x74, flags: 0x8000 | dictionaryExponent << 5, fields: fields + name))
             archive.append(member.packed)
         }
         return archive

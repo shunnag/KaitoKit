@@ -8,7 +8,7 @@ final class SevenZipLZMA2IOTests: XCTestCase {
         let temporary = try SevenZipTestSupport.temporaryDirectory(label: "7z-lzma2-io")
         defer { try? FileManager.default.removeItem(at: temporary) }
         let url: URL, expected: Data
-        if let path = ProcessInfo.processInfo.environment["KAITO_7Z_IO_ARCHIVE"] {
+        if let path = TestEnvironment.value("KAITO_7Z_IO_ARCHIVE") {
             url = URL(fileURLWithPath: path)
             expected = try Data(contentsOf: url.deletingLastPathComponent().appendingPathComponent("payload.bin"))
         } else {

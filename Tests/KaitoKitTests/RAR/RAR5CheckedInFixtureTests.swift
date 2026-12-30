@@ -4,12 +4,7 @@ import XCTest
 
 final class RAR5CheckedInFixtureTests: XCTestCase {
     func testCheckedInHeaderEncryptedMethod3FixtureRoundTripsWithoutGenerator() throws {
-        let fixtureURL = ZipTestSupport.repositoryRoot
-            .appendingPathComponent("Tests/Fixtures/rar5/header_encrypted_method3.rar.b64")
-        let encoded = try String(contentsOf: fixtureURL, encoding: .utf8)
-        let archive = try XCTUnwrap(
-            Data(base64Encoded: encoded, options: .ignoreUnknownCharacters)
-        )
+        let archive = try TestFixtures.base64("rar5/header_encrypted_method3.rar")
 
         XCTAssertThrowsError(try ArchiveReader.open(data: archive)) { error in
             XCTAssertEqual(error as? KaitoError, .passwordRequired)

@@ -260,7 +260,7 @@ final class DMGReopenSharingTests: XCTestCase {
     // MARK: - 計測
 
     func testScaleProbe() throws {
-        guard let path = ProcessInfo.processInfo.environment["KAITOKIT_DMG_SCALE_PROBE"], !path.isEmpty else {
+        guard let path = TestEnvironment.path("KAITOKIT_DMG_SCALE_PROBE") else {
             throw XCTSkip("set KAITOKIT_DMG_SCALE_PROBE to the path of an HFS+ disk image to measure open and reopen")
         }
         func milliseconds(_ duration: Duration) -> Double {

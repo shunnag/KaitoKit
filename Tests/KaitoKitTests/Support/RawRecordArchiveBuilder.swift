@@ -107,6 +107,6 @@ enum RawRecordArchiveBuilder {
     }
 
     static func little<T: FixedWidthInteger>(_ value: T) -> Data {
-        Data((0..<MemoryLayout<T>.size).map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) })
+        Data(value.littleEndianBytes)
     }
 }

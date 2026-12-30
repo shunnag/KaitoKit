@@ -196,8 +196,10 @@ worker の数までの葉（10 コアで 2.5 MiB）に収まる file を直列�
 | 7z LZMA2、非 solid | 8・10 | 1.40〜1.43・1.47〜1.51 | 1.24・1.11 |
 | bzip2 | 8・10 | 1.01・1.12〜1.13 | 0.92・1.00 |
 
-**10 reader の zstd と 7z は、今も直列より遅い。** 非 solid の RAR5 も 10 reader で約 1.21 のまま変わらない。
-WIM は 9 reader で 1.03〜1.08、3〜5 MiB の file 64 個を 10 reader で読むと 1.03〜1.04。XZ、LZ4、lzip、pbzx、UDIF、
+**8 reader と 10 reader の zstd と 7z は、今も直列より遅い。** 非 solid の RAR5 も 10 reader で約 1.21 のまま変わらない。
+7z は、枠の無い葉を consumer が実行するだけの版では 8 reader で 1.15、10 reader で 1.04 だった。worker が次の葉を続ける変更で
+そこからは遅くなったが、WIM、zstd、bzip2 での短縮を採った。
+WIM は 9 reader で 1.03〜1.08、3〜5 MiB の LZX file 64 個を 10 reader で読むと 1.03〜1.04 と、直列より遅い。XZ、LZ4、lzip、pbzx、UDIF、
 ZIP の AES、RAR4 は、この変更の前後を測っていない。
 
 ## 並列 decoder の予約

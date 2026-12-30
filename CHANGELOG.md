@@ -20,12 +20,12 @@
 ### 変更
 
 - 項目の多い書庫の open を短くした。M4 での比は、10 万件の ZIP が 0.52〜0.96、7z が 0.53〜0.62、tar が 0.58〜0.73、xar が 0.52、cpio newc が 0.47、ARJ が 0.56、SHA-256 付きの Apple Archive が 0.15、HFS+ の DMG が 0.71、5 万件の RAR4 が 0.42、3 万件の CAB が 0.53。ISO 9660、UDF、StuffIt、圧縮 metadata の WIM も約 1〜3 割短い。RAR 1.3 は、書庫の comment を項目ごとではなく一度だけ復号する。
-- cpio・ar・ARJ の header と CAB の file 表を 16 KiB の窓で読む。読み取り回数は減るが、大きい member の並ぶ cpio と ar では読む量が増える。20 KiB 以上の member が並ぶ ar の open は、cache にある file で 1.1〜1.8 倍（4,000 件で 4 ms 増）の時間がかかる。cache に無い file では、1 MiB の member の ar と cpio、64 KiB の member の ar と ARJ が 1.1〜1.3 倍になる。
+- cpio・ar・ARJ の header と CAB の file 表を 16 KiB の窓で読む。読み取り回数は減るが、大きい member の並ぶ cpio と ar では読む量が増える。20 KiB 以上の member が並ぶ ar の open は、cache にある file で 1.1〜1.8 倍（4,000 件で 4 ms 増）の時間がかかる。cache に無い file では、1 MiB の member の ar と cpio、64 KiB の member の ar と ARJ が 1.1〜1.3 倍になる。network volume か `inputLatency = .high` の cpio・ar・ARJ では窓が 1 MiB まで広がり、20 KiB 前後の member が並ぶ書庫は open でほぼ全体を読む。その時間は測っていない。
 - `reopen()` が解析済みの一覧を共有する形式に、ISO 9660、UDF、xar、cpio、ar、ARJ、WIM、CAB、HFS+ の DMG、RPM、CFB、MacBinary、AppleSingle、BinHex を加えた。10 万件でも 0.1 ms 未満で終わる。元の file が最初の open の後に変わったことは、`reopen()` ではなく最初の読み取りで分かる。展開済みの内容を共有する RPM と BinHex は、変わった file を読み直さない。DMG は最初の読み取りで chunk を復号し直す。
-- 16 chunk 以上（32 KiB chunk なら 512 KiB 以上）の WIM の圧縮 resource を `decodeThreads` に応じて並列に展開する。M4 の 8 thread で、大きい LZX・XPRESS は 0.24〜0.37 倍、64 KiB chunk の XPRESS は 0.90 倍の時間になった。展開中の memory が増え、取り消された task では次の読み取りが `CancellationError` になる。`decodeThreads = 1` なら直列のまま。
-- 共有した `ParallelDecodeMemoryBudget` から、並列 decoder は使う分だけを持ち続け、残りをすぐに返す。後から始めた decoder も並列になりやすくなり、その分の CPU と memory の使用は増える。同時に始めた 7z、LZ4、WIM の一方は、これまでどおり直列になることがある。
-- 予算を分け合う多数の reader が並列 decoder の実行枠を待つ時間を減らした。8〜10 個の reader では、複数 frame の zstd、非 solid の 7z LZMA2、bzip2 が短くなった。10 個の zstd、7z、RAR5 では、直列より遅い場合が残る。
-- 復号を高速化した。小さい file の多い RAR4 と RAR 2.x は約半分、多数の小さい Deflate64 は 0.63 倍、分割した `.Z` は 0.12〜0.30 倍。framed Snappy、legacy と依存 block の LZ4、StuffIt、StuffIt X の Deflate、RAR3 の鍵導出、Apple Archive の CKS、cpio の crc、細かい区間に分かれた ISO・UDF の file も短い。StuffIt の LZW は、同じ byte が長く続く入力で約 1.3 倍、StuffIt X の Deflate は短い一致を 4 KiB ずつ読むと約 1.06 倍の時間がかかる。
+- 16 chunk 以上（32 KiB chunk なら 512 KiB 以上）の WIM の圧縮 resource を `decodeThreads` に応じて並列に展開する。M4 の 8 thread で、大きい LZX・XPRESS は 0.24〜0.37 倍、64 KiB chunk の XPRESS は 0.90 倍の時間になった。展開中の memory が増え、取り消された task では次の読み取りが `CancellationError` になる。直列より遅い場合もあり、予算を分け合う 9 個の reader で 3〜8%、3〜5 MiB の file を読む 10 個の reader で 3〜4%、4 KiB chunk が 65〜72 個の file で 2〜8% 長い。`decodeThreads = 1` なら直列のまま。
+- 共有した `ParallelDecodeMemoryBudget` から、並列 decoder は使う分だけを持ち続け、残りをすぐに返す。後から始めた decoder も並列になりやすくなり、その分の CPU と memory の使用は増える。同時に始めた二つの 7z、LZ4、WIM は、計測した 21 回とも一方が直列のままだった。残りの予算が少ない LZ4 は、並列の準備をした後で直列に戻り、初めから直列の場合の 1.10〜1.12 倍の時間がかかることがある。
+- 予算を分け合う多数の reader が並列 decoder の実行枠を待つ時間を減らした。8 個と 10 個の reader では、複数 frame の zstd、非 solid の 7z LZMA2、bzip2 が短くなった。それでも zstd は 5〜8%、7z は 11〜24%、10 個の reader の RAR5 は約 21%、直列より遅い。
+- 復号を高速化した。小さい file の多い RAR4 と RAR 2.x は約半分、多数の小さい Deflate64 は 0.63 倍、分割した `.Z` は 0.12〜0.30 倍。framed Snappy、legacy と依存 block の LZ4、StuffIt、StuffIt X の Deflate、RAR3 の鍵導出、Apple Archive の CKS、cpio の crc、細かい区間に分かれた ISO・UDF の file も短い。StuffIt の LZW は、同じ byte が長く続く入力で約 1.3 倍、StuffIt X の Deflate は短い一致を 4 KiB ずつ読むと約 1.06 倍、framed Snappy は無圧縮の chunk を 128 KiB ずつ読むと約 1.06 倍の時間がかかる。
 - solid 7z の途中の file を選んで読むとき、読み捨て用の buffer を reader ごとに一つ（256 KiB）だけ使う。
 - 予算を共有した 7z でも、`streamForRandomAccess(_:)` が途中の LZMA2 block へ移動する。飛ばした部分の破損は、その読み取りでは報告しない。予算を共有しない場合の動作と同じ。
 - 文字コードを自動判定する最初の一回を、約 70 ms から約 10 ms に短くした。判定結果は変わらない。

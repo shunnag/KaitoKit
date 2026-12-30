@@ -2404,7 +2404,7 @@ RLE により 1 block の出力は level × 100,000 byte を超え得る。予�
 
 圧縮 tar / cpio の xz staging も並列化する（2026-09-29、`ParallelXZDecompressor`）。仕事の表は走査ではなく `XZResourceValidator` が
 検証した block の表（`XZStreamLayout`）から作るので、偽の境界も直列への「復帰」もない。job は連続した block の run で、出力の合計が
-16 MiB を超えない範囲でまとめる（それより大きい block は単独）。GyoshukuKit が大きな member の前に置く 512 byte の header だけの block は
+下記の目標を超えない範囲でまとめる。GyoshukuKit が大きな member の前に置く 512 byte の header だけの block は
 こうして隣の block と同じ job になる。worker は run を stream header + block の byte 範囲 + 合成した Index / footer
 （`XZSyntheticStream`、継ぎの検証と共有）の独立した stream に組み直した時と同じ結果を返す。LZMA2 だけの chain は KaitoKit の LZMA2 decoder で
 期待 size の領域へ直接復号し、失敗した job とほかの filter を含む chain は、組み直した stream を `XZDecompressor`（Compression）で復号して
@@ -2417,7 +2417,7 @@ W は要求並列数、job の数、予約 ÷ 保持量 − 2 の最小の値で
 （エラー前に返せる byte 数が分け方で変わりうるのは bzip2 と同じ）。枠の走査は開く時の一回だけで、tar の区切りの地図は、
 その配置（`XZStreamLayout`）を `replay(into:)` で recorder に渡して `beginXZ` / `appendXZ` / `endXZ` を出し、各 block の圧縮範囲全体を
 出力の順に `consumeXZ` へ渡すので、直列経路と byte 単位で同じ地図になる。単独の `.xz` の entry stream もこの decoder を通る。
-ZIP method 95 は、暗号化が無く、入力の遅延が `.high` でなく、`decodeThreads` が 2 以上の時に使い、それ以外は `XZDecompressor` で復号する。
+ZIP method 95 は、暗号化が無く、展開後の長さが分かり、入力の遅延が `.high` でなく、`decodeThreads` が 2 以上の時に使い、それ以外は `XZDecompressor` で復号する。
 pbzx の chunk、xar、継ぎの検証も `XZDecompressor`（RISC-V 以外は Compression）。UDIF の XZ chunk は `XZDecompressor.makeSerial` が
 同じ規則で直列の decoder を選ぶ。
 
@@ -2496,17 +2496,18 @@ BinHex・MacBinary・UDF の CRC-16/XMODEM は非反転の専用8表を使い、
 
 | decoder | worker の数の上限 | 残す量 |
 |---|---|---|
-| 独立した単位（zstd・LZ4・lzip・pbzx・7z の LZMA2・WIM。`ParallelIndependentDecompressor`） | 予約 ÷ 最大の単位 − 1 | (worker + 1) × 最大の単位 + 保持する入力 |
+| 独立した単位（zstd・LZ4・lzip・pbzx・7z の LZMA2・WIM。`ParallelIndependentDecompressor`） | (予約 − 保持する入力) ÷ 最大の単位 − 1 | (worker + 1) × 最大の単位 + 保持する入力 |
 | XZ の block | 予約 ÷ 最大の job − 2 | (worker + 2) × 最大の job |
 | bzip2 の block | (予約 − 走査の領域) ÷ 1 job の上限 | 走査の領域 + worker × 1 job の上限 |
 | RAR5 の block pipeline | – | 辞書と入力 + min(32 MiB, 残り) |
 
-worker の数は要求並列数を超えず、独立した単位と XZ では仕事の数も超えない。上の三つは worker を二つ動かせなければ、
+worker の数は要求並列数を超えず、独立した単位と XZ では仕事の数も、独立した単位では実行枠の数も超えない。上の三つは worker を二つ動かせなければ、
 RAR5 は辞書と入力の分を予約できなければ、直列に復号する。直列の復号はこの予算に数えない。
-LZ4・7z の LZMA2・WIM は、単位の表を作る間は受け取った全量を持つ。同じ瞬間に始めた二つ目の reader は残りが無く、直列になることがある。
+LZ4・7z の LZMA2・WIM は、単位の表を作る間は受け取った全量を持つ。同じ瞬間に始めた二つ目の reader は残りが無く、直列になる（計測した 21 回のすべて）。
 単位が大きく全量に近い予約が要る書庫では、縮めても残りが足りず、二つ目は直列のままになる。
 
-葉は process 全体で一つの `LeafDecodePool` が実行する。同時に動く葉は active な論理 CPU の数までで、葉同士は待たない。
+葉は process 全体で一つの `LeafDecodePool` が実行する。Dispatch で同時に動く葉は active な論理 CPU の数までで、葉同士は待たない。
+待つ側が自分の thread で実行する葉は、この数に入れない。
 
 - 枠が空いている時だけ Dispatch に渡す。枠を待つ葉は、葉を終えた worker が同じ thread で続けて実行する。
 - 結果を待つ側は、自分の葉が枠を待っていれば、すぐ自分の thread で実行する。枠を得てまだ始まっていない葉は一度だけ（50 ms まで）待ち、

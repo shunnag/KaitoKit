@@ -67,7 +67,7 @@ decoder ごとに job と作業領域の予約を予算内に抑え、並列化�
 active logical CPU 数までにします。結果を待つ consumer は、実行枠の無い job をすぐに、枠を得ても始まらない job を一度待った後に自身で実行します。スレッド数によらず出力は同一で、
 エラーは stream 順に返します。
 
-複数readerの予算を一つにまとめる場合は、`ParallelDecodeMemoryBudget.$active.withValue(budget)` の範囲内でreaderを作成・使用します。taskと子taskのdecoderが同じbudgetを共有し、既存の `ReadLimits` のlayoutやinitializerは変わりません。decoderごとに `parallelDecodeMemory` を上限として予約し、不足分だけ並列度を下げ、枯渇時は既存の直列経路を使います。予約を待つことはありません。workerの数が決まると、decoderはqueue・実行中・未消費の出力に使う分だけを持ち続け、残りをすぐ予算へ返します。後から始めたdecoderも並列になりやすく、その分のCPUとmemoryの使用は増えます。ただし7z・LZ4・WIMは復号の計画中に全量を持つため、同時に始めた二つの一方は直列になることがあります。blockの大きい7zのように一つ目が予算のほとんどを使う書庫では、後続も直列のままです。各readerに取り分を残すには、decoderごとの `parallelDecodeMemory` を同時実行数に応じて配分してください。`reopen()` も同じscope内で使います。scope外では従来のreader / decoderごとの動作です。この予算は `parallelDecodeMemory` が対象とする領域に限り、metadata・直列decode・process全体のRSSを制限するものではありません。
+複数readerの予算を一つにまとめる場合は、`ParallelDecodeMemoryBudget.$active.withValue(budget)` の範囲内でreaderを作成・使用します。taskと子taskのdecoderが同じbudgetを共有し、既存の `ReadLimits` のlayoutやinitializerは変わりません。decoderごとに `parallelDecodeMemory` を上限として予約し、不足分だけ並列度を下げ、枯渇時は既存の直列経路を使います。予約を待つことはありません。workerの数が決まると、decoderはqueue・実行中・未消費の出力に使う分だけを持ち続け、残りをすぐ予算へ返します。後から始めたdecoderも並列になりやすく、その分のCPUとmemoryの使用は増えます。ただし7z・LZ4・WIMは復号の計画中に全量を持つため、同時に始めた二つの一方は、ほぼ直列になります（計測した21回のすべて）。blockの大きい7zのように一つ目が予算のほとんどを使う書庫では、後続も直列のままです。各readerに取り分を残すには、decoderごとの `parallelDecodeMemory` を同時実行数に応じて配分してください。`reopen()` も同じscope内で使います。scope外では従来のreader / decoderごとの動作です。この予算は `parallelDecodeMemory` が対象とする領域に限り、metadata・直列decode・process全体のRSSを制限するものではありません。
 
 `Data(contentsOf:options:.mappedIfSafe)` は、呼出中に内容が変わらないローカルの単一 file で使います。
 RAR multi-volume は sibling file を解決できる `ArchiveReader.open(url:)` を使い、nested archive のように
@@ -146,8 +146,8 @@ RAR multi-volume は sibling file を解決できる `ArchiveReader.open(url:)` 
 > keeps only what its queued, running and unread output can use and returns the rest at once, so a
 > decoder that starts later is more likely to run in parallel, at the cost of more CPU time and memory.
 > 7z, LZ4 and WIM hold the whole grant while they plan, so one of two readers that start at the same
-> moment can still decode serially, as can a second reader when the first needs most of the budget
-> (large 7z blocks). Divide each decoder's allowance for the intended concurrency to leave every reader
+> moment decodes serially in practice (in all 21 measured runs). A second reader also stays serial when
+> the first needs most of the budget (large 7z blocks). Divide each decoder's allowance for the intended concurrency to leave every reader
 > a share. Use `reopen()` in the same scope. Outside the scope, per-decoder behavior is preserved.
 > This is not an RSS, metadata, or serial-decoding limit.
 >

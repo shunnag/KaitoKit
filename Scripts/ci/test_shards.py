@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""macos-26-intel の 4 回の green run(38130584411, 38182290488, 38187939240,
-38187949085)の class 別所要秒(平均 / 最大)で分けた。最後の shard は残り全部
-(補集合)なので、新しい class や改名した class も必ずどこかで走る。
+"""macos-26-intel の green run の class 別所要秒で、各 shard の合計が近くなるように分ける。
+最後の shard は残り全部(補集合)なので、新しい class や改名した class も必ずどこかで走る。
 Intel は 2 shard にして定常時の macOS job を最大 4 個にする。
-予測: 37.1–46.4 分 / shard。運ぶ bundle の一覧と実行 log から全件実行を検査する。
-PLAN の所要秒は timings --log <shard の log> の出力から作り直せる(--class で method 別)。
+運ぶ bundle の一覧と実行 log から全件実行を検査する。
+class 別の所要秒は timings --log <shard の log> で出す(--class で method 別)。
 """
 
 import argparse
@@ -22,17 +21,22 @@ PLAN = {
     "macos-26-intel": {
         "shards": 2,
         "explicit": [
-            # shard 1: 平均約 43.0 分(4 run では 37.8 / 41.9 / 46.1 / 46.4 分)で実行する。
-            ["PPMdDifferentialTests",            # 1093.6 / 1284.6 s
-             "ZipLocalReadAheadTests",           #  474.5 /  517.4
-             "RARPasswordCompatibilityTests",    #  289.2 /  315.0
-             "ZstdDifferentialTests",            #  200.5 /  217.5
-             "StuffItXJPEGTests",                #  179.9 /  206.6
-             "ZipPPMdTests",                     #  124.2 /  135.9
-             "ParallelBzip2DecompressorTests",   #   81.7 /  117.5
-             "Deflate64DifferentialTests",       #   76.5 /   88.1
-             "SevenZipPublicValueGoldenTests"],  #   61.8 /   70.0
-            # shard 2 は補集合(37.1 / 41.3 / 45.6 / 46.2 分)と compat・LHA golden を実行する。
+            # shard 1: 所要時間の長い class から選ぶ。
+            ["PPMdDifferentialTests",
+             "ZipLocalReadAheadTests",
+             "RARPasswordCompatibilityTests",
+             "TarPublicValueGoldenTests",
+             "ZstdDifferentialTests",
+             "StuffItXJPEGTests",
+             "SevenZipEncryptedParallelDecodeTests",
+             "Deflate64DifferentialTests",
+             "RAR29R3Tests",
+             "TarEditDifferentialFuzzTests",
+             "ZipPPMdTests",
+             "NameEncodingMultilingualTests",
+             "ParallelBzip2DecompressorTests",
+             "SevenZipPublicValueGoldenTests"],
+            # shard 2 は補集合と compat・LHA golden を実行する。
         ],
     },
     "macos-26": {"shards": 1, "explicit": []},

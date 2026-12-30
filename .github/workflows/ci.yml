@@ -156,9 +156,9 @@ jobs:
           printf 'full=%s\n' "$full" >> "$GITHUB_OUTPUT"
           # PR は arm64、検査済み main は Intel だけ、それ以外は両 arch を実行する。
           matrix="$(jq -cn --arg full "$full" --arg event "$EVENT" '{include: [
-            ({os: "macos-26", shard: "all", shards: "all", timeout: 75} | select($full == "true")),
-            ({os: "macos-26-intel", shard: "1", shards: "2", timeout: 95},
-             {os: "macos-26-intel", shard: "2", shards: "2", timeout: 95} | select($event != "pull_request"))
+            ({os: "macos-26", shard: "all", shards: "all", timeout: 80} | select($full == "true")),
+            ({os: "macos-26-intel", shard: "1", shards: "2", timeout: 175},
+             {os: "macos-26-intel", shard: "2", shards: "2", timeout: 175} | select($event != "pull_request"))
           ]}')"
           printf 'runtime-matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
 
@@ -261,7 +261,7 @@ jobs:
   macos-26-runtime:
     name: macOS 26 runtime (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.shards }})
     # hang は 6 時間待たず、通常の所要時間の約2倍で失敗させる。
-    # arm64 は約 37 分、x86_64 の各 shard は約 46.4 分(2026-10-14 時点の予測最大)。
+    # 値は plan job の matrix にある。Intel の値には、bottle の無い formula を Homebrew が build する時間も含める。
     # Intel は 2 shard にして、定常時の macOS job を最大 4 個にする。
     timeout-minutes: ${{ matrix.timeout }}
     strategy:

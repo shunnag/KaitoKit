@@ -118,6 +118,22 @@ final class PathSeparatorByteTests: XCTestCase {
         }
     }
 
+    /// Windows で作った RAR 5 の名前にある `\` は拒み、他の OS の名前では名前の一部とする。
+    func testRAR5RefusesABackslashInWindowsNames() throws {
+        for joint in Self.joints {
+            let label = Self.label("\\", joint)
+            let name = "a" + joint.before + "\\" + joint.after + "b"
+            func archive(hostOS: UInt64) -> Data {
+                RAR5TestSupport.archive(blocks: [RAR5TestSupport.storedFile(name: name, contents: Data(), hostOS: hostOS)])
+            }
+            XCTAssertThrowsError(try ArchiveReader.open(data: archive(hostOS: RAR5HostOS.windows)), label) {
+                XCTAssertEqual($0 as? KaitoError, .malformed("RAR5 Windows file name contains a backslash"), label)
+            }
+            let unix = try ArchiveReader.open(data: archive(hostOS: RAR5HostOS.unix)).entries
+            XCTAssertEqual(unix.map { Self.bytes($0.pathComponents) }, [Self.bytes([name])], label)
+        }
+    }
+
     /// fixture の directory を、`name` という長さ 0 の file 一つに置き換えた CHM。
     private static func chm(_ name: String) throws -> Data {
         var bytes = [UInt8](try TestFixtures.gzipBase64("chm/uncompressed.chm"))

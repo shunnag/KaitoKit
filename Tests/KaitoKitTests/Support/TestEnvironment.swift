@@ -76,6 +76,11 @@ enum TestEnvironment {
         "KAITOKIT_BYTE_RUN_PROBE": "1 なら 10,000 個の run の読み出しを測る",
         "KAITOKIT_CAB_DECODE_PROBE": "1 なら CAB の folder の復号を測る",
         "KAITOKIT_CAB_DECODE_PROBE_DIR": "CAB の復号の計測用の書庫を書く directory",
+        "KAITOKIT_DECODE_RESERVATION_PROBE": "1 なら一つの予算を分け合う並列 decoder を測る",
+        "KAITOKIT_DECODE_RESERVATION_PROBE_CAPACITIES": "KAITOKIT_DECODE_RESERVATION_PROBE の partial で使う予算の MiB 数（コンマ区切り）",
+        "KAITOKIT_DECODE_RESERVATION_PROBE_KINDS": "KAITOKIT_DECODE_RESERVATION_PROBE で測る形式（コンマ区切り）",
+        "KAITOKIT_DECODE_RESERVATION_PROBE_MODES": "KAITOKIT_DECODE_RESERVATION_PROBE の測り方（コンマ区切り）",
+        "KAITOKIT_DECODE_RESERVATION_PROBE_ROUNDS": "KAITOKIT_DECODE_RESERVATION_PROBE の標本の数",
         "KAITOKIT_DMG_SCALE_PROBE": "open と reopen を測る HFS+ の disk image",
         "KAITOKIT_EXTRACTION_SCALE_PROBE": "1 なら展開の段階ごとの時間を測る",
         "KAITOKIT_EXTRACTION_SCALE_PROBE_TAR_DIR": "展開の計測用の tar を書く directory",
@@ -108,6 +113,7 @@ enum TestEnvironment {
 
         // テストが自分の子 process へ渡す値。手で設定しない
         "KAITOKIT_7Z_SCALE_CHILD": "KAITOKIT_7Z_SCALE_DIR の子 process が開く書庫",
+        "KAITOKIT_DECODE_RESERVATION_PROBE_CHILD": "KAITOKIT_DECODE_RESERVATION_PROBE の子 process が memory を測る条件",
         "KAITOKIT_7Z_SCALE_RECORDING": "1 なら KAITOKIT_7Z_SCALE_DIR の子 process が編集用の配置を記録する",
         "KAITOKIT_NAME_COLD_START_CHILD": "KAITOKIT_NAME_COLD_START_PROBE の子 process が測る処理",
     ]

@@ -164,4 +164,39 @@ final class PathSeparatorByteTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - symlink の行き先
+
+    /// 行き先の component 数の上限だけを確かめる。行き先の文字列は変えない。
+    private func assertCountsLinkComponents(refusal: KaitoError, file: StaticString = #filePath, line: UInt = #line,
+                                            open: ([String], ReadLimits) throws -> ArchiveReader) throws {
+        for joint in Self.joints {
+            let label = Self.label("/", joint)
+            let parts = ["a" + joint.before, joint.after + "b" + joint.before, joint.after + "c"]
+            let entries = try open(parts, ReadLimits(maxPathComponentCount: 3)).entries
+            XCTAssertEqual(entries.map(\.kind), [.symlink], label, file: file, line: line)
+            XCTAssertEqual(entries.map { Array(($0.formatSpecific["linkPath"] ?? "").utf8) }, [Array(parts.joined(separator: "/").utf8)],
+                           label, file: file, line: line)
+            XCTAssertThrowsError(try open(parts, ReadLimits(maxPathComponentCount: 2)), label, file: file, line: line) {
+                XCTAssertEqual($0 as? KaitoError, refusal, label, file: file, line: line)
+            }
+        }
+    }
+
+    func testISOSymbolicLinkTargets() throws {
+        try assertCountsLinkComponents(refusal: .limitExceeded("iso link component count")) { parts, limits in
+            var image = ISOImageBuilder()
+            let components = parts.flatMap { part -> [UInt8] in [0, UInt8(part.utf8.count)] + Array(part.utf8) }
+            let systemUse = ISOImageBuilder.nm("link") + ISOImageBuilder.px(0o120777) + ISOImageBuilder.su("SL", [0] + components)
+            image.root([image.file("LINK", payload: [], su: systemUse)], systemUse: ISOImageBuilder.sp())
+            return try ArchiveReader.open(data: image.data, options: ReaderOptions(limits: limits))
+        }
+    }
+
+    func testUDFSymbolicLinkTargets() throws {
+        try assertCountsLinkComponents(refusal: .limitExceeded("udf link component count")) { parts, limits in
+            let image = UDFImageBuilder(length: 300, items: [.symlink("link", parts.joined(separator: "/"))])
+            return try ArchiveReader.open(source: image.source, options: ReaderOptions(limits: limits))
+        }
+    }
 }

@@ -443,9 +443,7 @@ final class UDFFileSystem: Sendable {
             specific["nameSource"] = "udf"
             if entry.skippedDuplicates > 0 { specific["skippedDuplicates"] = String(entry.skippedDuplicates) }
             if let link = specific["linkPath"] {
-                guard link.split(separator: "/").count <= options.limits.maxPathComponentCount else {
-                    throw KaitoError.limitExceeded("udf link component count")
-                }
+                try ArchivePath.validateComponentCount(of: link, limit: options.limits.maxPathComponentCount, label: "udf link component count")
                 guard !link.utf8.contains(0) else { throw KaitoError.malformed("udf link") }
             }
             let size: UInt64? = item.kind == .directory ? 0 : item.record.length

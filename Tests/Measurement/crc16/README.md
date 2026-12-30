@@ -24,7 +24,8 @@ git show 66bc07a:Sources/KaitoKit/Core/CRC16.swift > "$W/CRC16-before.swift"
 swiftc -O -module-cache-path "$W/cache" \
   "$W/CRC16-before.swift" Tests/Measurement/crc16/CRC16Bench.swift -o "$W/micro-before"
 swiftc -O -I Sources/CBzip2 -module-cache-path "$W/cache" \
-  Sources/KaitoKit/Core/CRC16.swift Tests/Measurement/crc16/CRC16Bench.swift -o "$W/micro-after"
+  Sources/KaitoKit/Core/CRC16.swift Sources/KaitoKit/Core/CPUFeatures.swift \
+  Tests/Measurement/crc16/CRC16Bench.swift -o "$W/micro-after"
 
 # Stop concurrent builds/tests before measuring. Seven samples per invocation;
 # take the median of each process, then the median of three alternating pairs.

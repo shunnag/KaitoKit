@@ -41,8 +41,8 @@ Apple Swift 6.4 (`swiftlang-6.4.0.34.1`, clang `2100.3.34.1`).
 
 ## CI and portability
 
-`.github/workflows/ci.yml:199` builds universal debug tests with
-`--arch arm64 --arch x86_64`. The runtime matrix at lines 402–406 includes
+The `build-for-macos-26` job in `.github/workflows/ci.yml` builds universal debug
+tests with `--arch arm64 --arch x86_64`. The `macos-26-runtime` matrix includes
 `macos-26` and two `macos-26-intel` shards. Ubuntu jobs handle CI tooling;
 Swift package builds and runtime tests use macOS. The new C helpers compile
 Arm intrinsics only under `__aarch64__`. On x86_64 and other architectures,

@@ -42,6 +42,10 @@ public final class ParallelDecodeMemoryBudget: @unchecked Sendable, Equatable {
     }
 
     var availableBytes: Int { lock.withLock { available } }
+
+    /// Bytes that no decoder holds now. Another task can reserve or return bytes before
+    /// the caller acts on the value, so use it only to choose how much work to start.
+    @_spi(Parallelism) public var unreservedBytes: Int { availableBytes }
 }
 
 struct ParallelDecodeMemoryReservation: Sendable {

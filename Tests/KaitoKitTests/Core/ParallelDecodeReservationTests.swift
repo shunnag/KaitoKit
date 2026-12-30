@@ -1,5 +1,5 @@
 import Foundation
-@testable import KaitoKit
+@_spi(Parallelism) @testable import KaitoKit
 import Synchronization
 import XCTest
 
@@ -212,6 +212,19 @@ final class ParallelDecodeReservationTests: XCTestCase {
         let exact = ParallelDecodeMemoryReservation(exactly: 100, budget: budget)?.shrunk(to: 60)
         XCTAssertEqual([exact?.amount, budget.availableBytes], [60, 40])
         withExtendedLifetime(exact) {}
+    }
+
+    /// 予算の空きは、確保・縮小・返却のたびに変わる。
+    func testUnreservedBytesFollowTheReservations() {
+        let budget = ParallelDecodeMemoryBudget(capacity: 100)
+        XCTAssertEqual(budget.unreservedBytes, 100)
+        var granted: ParallelDecodeMemoryReservation? = ParallelDecodeMemoryReservation(upTo: 80, budget: budget)
+        XCTAssertEqual(budget.unreservedBytes, 20)
+        granted = granted?.shrunk(to: 30)
+        XCTAssertEqual(budget.unreservedBytes, 70)
+        granted = nil
+        XCTAssertEqual(budget.unreservedBytes, 100)
+        withExtendedLifetime(granted) {}
     }
 
     /// 写しを持つ thread が同時に減らしては手放しても、予算は増えも減りもしない。

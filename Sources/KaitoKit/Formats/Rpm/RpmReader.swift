@@ -85,10 +85,11 @@ final class RpmReader: FormatReader {
             entries = try stripped.records.enumerated().map { index, record in
                 let file = stripped.fileList.files[record.fileIndex]
                 // rpm の newc は絶対 path の先頭に「.」を付け、source package の相対名は保つ。
-                let nameSize = try Checked.add(UInt64(file.name.utf8.count), file.name.hasPrefix("/") ? 1 : 0)
+                let isAbsolute = file.name.utf8.first == 0x2F
+                let nameSize = try Checked.add(UInt64(file.name.utf8.count), isAbsolute ? 1 : 0)
                 try Checked.size(Checked.add(nameSize, 1), limit: CpioReader.maximumNameSize)
                 try Checked.size(nameSize, limit: limits.maxMetadataSize)
-                let name = file.name.hasPrefix("/") ? "." + file.name : file.name
+                let name = isAbsolute ? "." + file.name : file.name
                 let parts = try ArchivePath.components(of: name, limit: limits.maxPathComponentCount, label: "rpm path component count")
                 let group = stripped.group(for: file)
                 var specific = ["rpmFileIndex": String(record.fileIndex), "nlink": String(group?.count ?? 1),

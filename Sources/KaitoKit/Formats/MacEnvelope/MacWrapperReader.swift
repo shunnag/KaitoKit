@@ -34,8 +34,11 @@ final class MacWrapperReader: FormatReader {
             rawName = Array(resolved.utf8)
             encoding = .foundation(.utf8)
         }
-        // Mac の名前は `/` を含みうる（HFS の区切りは `:`）。path として安全な形に写す。
-        resolved = resolved.replacingOccurrences(of: "/", with: ":")
+        // Mac の名前は `/` を含みうる（HFS の区切りは `:`）。path として安全な形に写す。`replacingOccurrences` は
+        // 結合文字などと一つの Character になった `/` を見落とすので、byte で替える。
+        if resolved.utf8.contains(0x2F) {
+            resolved = String(decoding: resolved.utf8.map { $0 == 0x2F ? 0x3A : $0 }, as: UTF8.self)
+        }
         guard !resolved.isEmpty, resolved != ".", resolved != "..", !resolved.utf8.contains(0) else {
             throw KaitoError.malformed("\(format.rawValue) file name")
         }

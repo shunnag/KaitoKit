@@ -268,6 +268,57 @@ final class PathSeparatorByteTests: XCTestCase {
         }
     }
 
+    // MARK: - 形式ごとの規則
+
+    /// fixture の名前を `name` に替えた、resource fork のある MacBinary。
+    private static func macBinary(_ name: [UInt8]) throws -> Data {
+        var bytes = [UInt8](try TestFixtures.base64("macwrappers/readme.txt.bin"))
+        bytes[MacBinaryHeader.filenameLengthOffset] = UInt8(name.count)
+        let field = MacBinaryHeader.filenameOffset..<(MacBinaryHeader.filenameOffset + MacBinaryHeader.maximumFilenameLength)
+        bytes.replaceSubrange(field, with: name + [UInt8](repeating: 0, count: field.count - name.count))
+        let crc = MacBinaryHeader.computedCRC(bytes)
+        bytes[MacBinaryHeader.crcOffset] = UInt8(crc >> 8)
+        bytes[MacBinaryHeader.crcOffset + 1] = UInt8(truncatingIfNeeded: crc)
+        return Data(bytes)
+    }
+
+    /// Mac の名前の `/` は区切りではなく、`:` に替えて一つの component にする。
+    func testMacWrapperNamesReplaceTheSlash() throws {
+        func assertName(_ stored: [UInt8], _ encoding: String.Encoding, _ name: String, _ label: String, line: UInt = #line) throws {
+            let entries = try ArchiveReader.open(data: Self.macBinary(stored), options: ReaderOptions(encodingPolicy: .fixed(encoding))).entries
+            XCTAssertEqual(entries.map { Self.bytes($0.pathComponents) }, [Self.bytes([name]), Self.bytes([name, "..namedfork", "rsrc"])], label, line: line)
+            XCTAssertEqual(entries.map { Array($0.name.utf8) }, [Array(name.utf8), Array((name + "/..namedfork/rsrc").utf8)], label, line: line)
+        }
+        for joint in Self.joints {
+            func name(_ separator: String) -> String { "a" + joint.before + separator + joint.after + "b" }
+            try assertName(Array(name("/").utf8), .utf8, name(":"), Self.label("/", joint))
+        }
+        try assertName(Array("DIR/".utf8) + [0xDE] + Array("A.TXT".utf8), .shiftJIS, "DIR:\u{FF9E}A.TXT", "CP932")
+    }
+
+    /// 07070X の payload は名前を持たず、header の絶対 path の先頭に `.` を付けて公開する。
+    func testRPMAbsoluteNamesGetALeadingDot() throws {
+        let rpm = [UInt8](try TestFixtures.base64("container/rpm-stripped-v6-gzip.rpm"))
+        let headerEnd = Int(try RpmHeader(source: DataByteSource(data: Data(rpm)), limits: ReadLimits()).payloadStart)
+        let directory = Array("/usr/share/".utf8)
+        let original = try ArchiveReader.open(data: Data(rpm)).entries.map { Array($0.name.utf8) }
+        XCTAssertFalse(original.isEmpty)
+        XCTAssertTrue(original.allSatisfy { $0.starts(with: [0x2E] + directory) })
+        for joint in Self.joints where joint.before.isEmpty {
+            let label = Self.label("/", joint), mark = Array(joint.after.utf8)
+            // 先頭の `/` の直後を、長さを変えずに書き換える。
+            var bytes = rpm
+            for start in 0..<(headerEnd - directory.count) where rpm[start..<(start + directory.count)].elementsEqual(directory) {
+                bytes.replaceSubrange((start + 1)..<(start + 1 + mark.count), with: mark)
+            }
+            let names = original.map { Array($0[..<2]) + mark + Array($0[(2 + mark.count)...]) }
+            let entries = try ArchiveReader.open(data: Data(bytes)).entries
+            XCTAssertEqual(entries.map { Array($0.name.utf8) }, names, label)
+            XCTAssertEqual(entries.map(\.rawName.bytes), names, label)
+            XCTAssertEqual(entries.map { Self.bytes($0.pathComponents) }, names.map { $0.split(separator: 0x2F).map(Array.init) }, label)
+        }
+    }
+
     /// fixture の directory を、`name` という長さ 0 の file 一つに置き換えた CHM。
     private static func chm(_ name: String) throws -> Data {
         var bytes = [UInt8](try TestFixtures.gzipBase64("chm/uncompressed.chm"))

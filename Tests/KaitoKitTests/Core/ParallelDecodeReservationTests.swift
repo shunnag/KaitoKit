@@ -20,7 +20,7 @@ final class ParallelDecodeReservationTests: XCTestCase {
 
     func testXZ() throws {
         let subject = try Subject.xz()
-        try check(subject, held: Self.capacity, secondSubmissions: [])
+        try check(subject, held: subject.bound(), secondSubmissions: subject.submissions())
     }
 
     func testBzip2() throws {

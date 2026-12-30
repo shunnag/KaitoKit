@@ -5,7 +5,8 @@ import Synchronization
 ///
 /// Each participating decoder reserves independently. A reservation that cannot
 /// be satisfied in full receives the remaining bytes, or zero when the budget is
-/// exhausted. Decoders keep their existing serial fallbacks; no decoder waits
+/// exhausted. A parallel decoder then keeps only the bytes that its workers can
+/// use and returns the rest at once. Decoders keep their existing serial fallbacks; no decoder waits
 /// for memory. This is a budget for allocations covered by `parallelDecodeMemory`,
 /// not a process RSS limit or a limit on archive metadata and serial decoding.
 public final class ParallelDecodeMemoryBudget: @unchecked Sendable, Equatable {

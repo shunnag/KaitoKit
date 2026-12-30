@@ -3,7 +3,7 @@ import Foundation
 import Synchronization
 import XCTest
 
-/// 共有の予算から並列 decoder が持ち続ける量と、残りの予算で二つ目の decoder が並列になるかどうかの試験。
+/// 共有の予算から並列 decoder が持ち続ける量と、残りの予算で二つ目の decoder が並列になることの試験。
 /// 保持量・投入の時点・観測値の期待値は、decoder の値を使わずに、書庫の大きさと窓の規則から求める。
 final class ParallelDecodeReservationTests: XCTestCase {
     private typealias Subject = ParallelDecodeReservationSubject
@@ -15,7 +15,7 @@ final class ParallelDecodeReservationTests: XCTestCase {
 
     func testSevenZip() throws {
         let subject = try Subject.sevenZip()
-        try check(subject, held: Self.capacity, secondSubmissions: [])
+        try check(subject, held: subject.bound(), secondSubmissions: subject.submissions())
     }
 
     func testXZ() throws {
@@ -30,12 +30,12 @@ final class ParallelDecodeReservationTests: XCTestCase {
 
     func testLZ4() throws {
         let subject = Subject.lz4()
-        try check(subject, held: Self.capacity, secondSubmissions: [])
+        try check(subject, held: subject.bound(), secondSubmissions: subject.submissions())
     }
 
     func testWIM() throws {
         let subject = try Subject.wim()
-        try check(subject, held: Self.capacity, secondSubmissions: [])
+        try check(subject, held: subject.bound(), secondSubmissions: subject.submissions())
     }
 
     func testRAR5() throws {
@@ -45,17 +45,17 @@ final class ParallelDecodeReservationTests: XCTestCase {
 
     func testZstd() throws {
         let subject = try Subject.zstd()
-        try check(subject, held: Self.capacity, secondSubmissions: [])
+        try check(subject, held: subject.bound(), secondSubmissions: subject.submissions())
     }
 
     func testLzip() throws {
         let subject = try Subject.lzip()
-        try check(subject, held: Self.capacity, secondSubmissions: [])
+        try check(subject, held: subject.bound(), secondSubmissions: subject.submissions())
     }
 
     func testPbzx() throws {
         let subject = try Subject.pbzx()
-        try check(subject, held: Self.capacity, secondSubmissions: [])
+        try check(subject, held: subject.bound(), secondSubmissions: subject.submissions())
     }
 
     /// 一つ目を読みかけのまま、同じ予算で二つ目を最後まで読む。
@@ -88,6 +88,65 @@ final class ParallelDecodeReservationTests: XCTestCase {
             Self.wait { diagnostics.heldBytes == 0 }
             XCTAssertEqual(diagnostics.heldBytes, 0, subject.name, file: file, line: line)
         }
+        if !secondSubmissions.isEmpty { try checkExactFit(subject, file: file, line: line) }
+    }
+
+    /// 上限の二つ分ちょうどの予算で、二つまでは worker を減らさずに並列になり、三つ目は待たずに直列で読む。
+    private func checkExactFit(_ subject: Subject, file: StaticString, line: UInt) throws {
+        let budget = ParallelDecodeMemoryBudget(capacity: UInt64(2 * subject.bound()))
+        try ParallelDecodeMemoryBudget.$active.withValue(budget) {
+            let runs = try [subject.start(), subject.start()]
+            XCTAssertEqual(budget.availableBytes, 0, subject.name, file: file, line: line)
+            let third = try subject.start()
+            for (run, submissions) in [(third, []), (runs[0], subject.submissions()), (runs[1], subject.submissions())] {
+                try run.finish()
+                XCTAssertTrue(run.output == subject.expected, subject.name, file: file, line: line)
+                XCTAssertEqual(run.submissions, submissions, subject.name, file: file, line: line)
+            }
+        }
+        assertFree(budget, subject.name, file: file, line: line)
+    }
+
+    /// 途中の単位から始める decoder の上限は、残りの単位だけで決まる。
+    func testTheRemainingUnitsDecideTheBound() throws {
+        try Subject.requireWorkers()
+        let units = try [900_000, 10_000, 30_000, 20_000, 10_000].map { size in
+            try ParallelIndependentDecompressor.Unit(outputSize: size, scratchBytes: 7) { throw KaitoError.truncated }
+        }
+        for (start, largest) in [(0, 900_000), (1, 30_000), (2, 30_000)] {
+            let budget = ParallelDecodeMemoryBudget(capacity: UInt64(Self.capacity))
+            ParallelDecodeMemoryBudget.$active.withValue(budget) {
+                let decoder = ParallelIndependentDecompressor(units: units, limits: ReadLimits(), workers: Subject.workers,
+                                                              retainedInputBytes: 5, startingAt: start)
+                XCTAssertNotNil(decoder)
+                XCTAssertEqual(budget.capacity - budget.availableBytes, (Subject.workers + 1) * (largest + 1 + 7) + 5)
+                withExtendedLifetime(decoder) {}
+            }
+            assertFree(budget, "start=\(start)")
+        }
+    }
+
+    /// 7z の離れた entry へは、読みかけの decoder が共有の予算を持っていても、予算が無い時と同じに飛び越して並列に読む。
+    func testSevenZipJumpsWhileTheCurrentDecoderIsHeld() throws {
+        try Subject.requireWorkers()
+        var fixture = Subject.sevenZipFixture
+        fixture.folderCRC = nil
+        let offset = fixture.payloads.prefix(3).reduce(0) { $0 + $1.count }, budget = ParallelDecodeMemoryBudget(capacity: UInt64(Self.capacity))
+        for active in [nil, budget] {
+            let submissions = Mutex(0)
+            try ParallelDecodeMemoryBudget.$active.withValue(active) {
+                try LeafDecodePool.$testingSubmission.withValue({ submissions.withLock { $0 += 1 } }) {
+                    let coordinator = try SevenZipFolderCoordinator(factory: fixture.factory(workers: Subject.workers))
+                    XCTAssertEqual(try drain(coordinator.stream(offset: 0, length: 1)), fixture.output.prefix(1))
+                    XCTAssertEqual(submissions.withLock { $0 }, 2)
+                    let rest = try coordinator.stream(offset: UInt64(offset), length: UInt64(fixture.output.count - offset),
+                                                      seekingToIndependentEntry: true)
+                    XCTAssertTrue(try drain(rest) == fixture.output.dropFirst(offset))
+                    XCTAssertEqual(submissions.withLock { $0 }, 4, "budget=\(active != nil)")
+                }
+            }
+        }
+        assertFree(budget, "7z")
     }
 
     // MARK: - 一つだけの decoder
@@ -170,6 +229,25 @@ final class ParallelDecodeReservationTests: XCTestCase {
     }
 
     // MARK: - 返却
+
+    /// 四つの decoder が予算を取り合っても、出力は変わらず、予算は越えない。
+    func testConcurrentDecodersShareTheBudget() throws {
+        try Subject.requireWorkers()
+        for subject in try Subject.all() {
+            let budget = ParallelDecodeMemoryBudget(capacity: UInt64(2 * subject.bound() + 1))
+            DispatchQueue.concurrentPerform(iterations: 4) { _ in
+                do {
+                    try ParallelDecodeMemoryBudget.$active.withValue(budget) {
+                        let run = try subject.start()
+                        XCTAssertTrue((0...budget.capacity).contains(budget.availableBytes), subject.name)
+                        try run.finish()
+                        XCTAssertTrue(run.output == subject.expected, subject.name)
+                    }
+                } catch { XCTFail("\(subject.name): \(error)") }
+            }
+            assertFree(budget, subject.name)
+        }
+    }
 
     func testAbandonedDecodersReturnEverything() throws {
         try Subject.requireWorkers()

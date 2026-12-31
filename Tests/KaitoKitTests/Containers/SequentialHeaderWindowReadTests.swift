@@ -207,6 +207,8 @@ final class SequentialHeaderWindowReadTests: XCTestCase {
     private func outcome(_ kind: Kind, _ bytes: Data, _ options: ReaderOptions) -> String {
         do {
             let reader = try kind.open(DataByteSource(data: bytes), options)
+            // String.Encoding の表示名は実行環境の言語で変わる（xctest を日本語で動かすと「欧米（ISO Latin 1）」）ので、番号を書く。
+            let codec = reader.nameCodec?.foundationEncoding.map { "foundation \($0.rawValue)" } ?? "nil"
             let lines = reader.entries.map { entry -> String in
                 let date = kind == .arj ? "\(entry.modificationDate != nil)" : "\(String(describing: entry.modificationDate?.timeIntervalSince1970))"
                 let content: String
@@ -221,7 +223,7 @@ final class SequentialHeaderWindowReadTests: XCTestCase {
                 ]
                 return fields.joined(separator: "|")
             }
-            return (["\(String(describing: reader.nameCodec))"] + lines).joined(separator: ";")
+            return ([codec] + lines).joined(separator: ";")
         } catch { return String(describing: error) }
     }
 
@@ -240,13 +242,13 @@ final class SequentialHeaderWindowReadTests: XCTestCase {
 
     func testOutcomesOfCutAndMutatedArchivesAreUnchanged() {
         let expected: [Kind: String] = [
-            .newc: "f91ec31cf681cbc56de2b761db0e313ab1166b26cae3aee499806dca961236e3",
-            .crc: "9b63cc581ec6ce6f68edc3a8d289c38fa3d5fa656476e10ccfd11c6137c7fea4",
-            .odc: "c082dc1fe6aeecdf6e185aa02fd2f1f90490633765e32eafe9b379fe58a85e26",
-            .binLittle: "c4abe0b9cbc1e9e654119ea8b55bea86e232567b83946ff7ac54a66571bad1dc",
-            .binBig: "39bcc0342715ddad41d5827236d03d119d391a258f2212708b2a42cde8384f6a",
-            .ar: "821b66c3b4fd566b2ba8d2c5aab57e5122b5ffd01e01ea20c845aba587dfc975",
-            .arj: "8fa315940b665aac847468beac46bdfa96ec3699a111a9280fb33d2b5a9ef326",
+            .newc: "6f1ca495bf075f9564b8efc91658e7172d346198803252fd1a77874435c52d73",
+            .crc: "c12564faa09e2b04a83b4f3539b5c9bfdce204f87cb52ecc52bef9c8285ff0a1",
+            .odc: "d645ad0ded647f7c8d88bd054eb21aa57e52430ce2f219cf45d350043fe1b1a5",
+            .binLittle: "13a9a125afc049955bb78aa56059b3f22ab80167f52b8622257389abe1e318ef",
+            .binBig: "689a8fc41010d3d1c34934eed522f107a575a338848726784770f896e8529958",
+            .ar: "1bda11ea8f5649418cad765cdf5a60628deaf9c6dd44a3fb39ef19cc2ec392bd",
+            .arj: "f5a9296862d6868ab20f648f245575fbe906e1f922238909636a4b58fdb0b711",
         ]
         let limits = ReadLimits(maxEntrySize: 1 << 20, maxMetadataSize: 1 << 16)
         for kind in Kind.allCases {
@@ -261,13 +263,13 @@ final class SequentialHeaderWindowReadTests: XCTestCase {
     /// 上限の値を一つずつ上げ、どの値で何の誤りから成功に変わるかを固定する。
     func testLimitBoundariesAreUnchanged() {
         let expected: [Kind: String] = [
-            .newc: "e1dd40f24fb41246804ac24c42682d8562465bb416cdf59e7bcf4bbcc41d87c5",
-            .crc: "d898b8e3095591eb4e70826f5ebc83208f0609ad1e0c9ea59300fce9f4bb30ea",
-            .odc: "cd9e367a637f940abafa053e824ace7a417fa84115bd7c395f99ff706a1ac6f7",
-            .binLittle: "05751c8b6b995dd6871e3dcff79b82bbed992ae8662ef809de081cb69cb87b1c",
-            .binBig: "7bebeac3203af6826b16e1bcb6bd9789847897422082abe97838772aaaf4aff1",
-            .ar: "426c9e33d0db045be2dc88d040846c557fc936748f44eabd7a1834090d458312",
-            .arj: "eb87913e2c4a30d37b991ec4197d53a61dc82568e2edc1a25860e6fde30ada73",
+            .newc: "95c6eb80b6ba5ebd3a21bc9c266d57aa828ca32e1fe13643e1057c432263cc59",
+            .crc: "cba0f788d7cff0faa9ea105d78c3ffd162e651effc300230ff0d4844e4d32608",
+            .odc: "2e34611f11a210baabca3014359ac4bb2e9b3767bca8eb1181b8665083fc7b7a",
+            .binLittle: "cb0c166d058abeb7554c88c45d5d54219033918b62ea13bfbe725f9fd2737dd9",
+            .binBig: "c822897df25546b1434ae6ea28f471640bc678ca45c3eef047a28695be7c2bb0",
+            .ar: "5bfe267d85d6de37c50b524756c992216b276e8d20a92e8ddc1e3966cc4cb2c9",
+            .arj: "54a9ea32dbf0a46b8ec3ee0a8db72d2aa52444911b41f636efc348671bf4396d",
         ]
         for kind in Kind.allCases {
             let bytes = Data(richArchive(kind))

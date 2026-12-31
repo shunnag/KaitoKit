@@ -4,13 +4,6 @@ import Foundation
 import XCTest
 
 final class AsarTests: XCTestCase {
-    private func appendLE32(_ v: UInt32, to data: inout Data) {
-        data.append(UInt8(v & 0xFF))
-        data.append(UInt8((v >> 8) & 0xFF))
-        data.append(UInt8((v >> 16) & 0xFF))
-        data.append(UInt8((v >> 24) & 0xFF))
-    }
-
     private func buildAsar(headerJSON: [String: Any], payload: Data) throws -> Data {
         let jsonData = try JSONSerialization.data(withJSONObject: headerJSON, options: [.sortedKeys])
         let alignedJSON = (jsonData.count + 3) & ~3
@@ -18,10 +11,10 @@ final class AsarTests: XCTestCase {
         let headerPickleTotalSize = UInt32(4 + headerPayloadSize)
 
         var out = Data()
-        appendLE32(4, to: &out)                     // sizePickle.payloadSize
-        appendLE32(headerPickleTotalSize, to: &out) // sizePickle.value
-        appendLE32(headerPayloadSize, to: &out)     // headerPickle.payloadSize
-        appendLE32(UInt32(jsonData.count), to: &out)// string length
+        out.appendLittleEndian(UInt32(4))              // sizePickle.payloadSize
+        out.appendLittleEndian(headerPickleTotalSize)  // sizePickle.value
+        out.appendLittleEndian(headerPayloadSize)      // headerPickle.payloadSize
+        out.appendLittleEndian(UInt32(jsonData.count)) // string length
         out.append(jsonData)
         if alignedJSON > jsonData.count {
             out.append(Data(repeating: 0, count: alignedJSON - jsonData.count))
@@ -222,6 +215,16 @@ final class AsarTests: XCTestCase {
         }
     }
 
+    /// 区切りは byte で探す。結合文字などと一つの Character になった `/` も区切り。
+    func testEntryNamesWithASeparatorInsideACharacterAreRejected() throws {
+        for name in ["a/b", "a/\u{301}b", "a/\u{FF9E}b", "a/\u{1F3FB}b", "a\u{600}/b", "a\u{0}\u{301}b"] {
+            let archive = try buildAsar(headerJSON: ["files": [name: ["size": 0, "offset": "0"]]], payload: Data())
+            XCTAssertThrowsError(try ArchiveReader.open(data: archive), name) { error in
+                XCTAssertEqual(error as? KaitoError, .malformed("ASAR entry name is invalid"), name)
+            }
+        }
+    }
+
     func testInvalidSizesAndOffsetsAreRejected() throws {
         let payload = Data("payload".utf8)
         let malformed: [(String, [String: Any])] = [
@@ -381,10 +384,10 @@ final class AsarTests: XCTestCase {
     private func buildAsar(json: Data, payload: Data) -> Data {
         let alignedJSON = (json.count + 3) & ~3
         var out = Data()
-        appendLE32(4, to: &out)
-        appendLE32(UInt32(8 + alignedJSON), to: &out)
-        appendLE32(UInt32(4 + alignedJSON), to: &out)
-        appendLE32(UInt32(json.count), to: &out)
+        out.appendLittleEndian(UInt32(4))
+        out.appendLittleEndian(UInt32(8 + alignedJSON))
+        out.appendLittleEndian(UInt32(4 + alignedJSON))
+        out.appendLittleEndian(UInt32(json.count))
         out.append(json)
         if alignedJSON > json.count { out.append(Data(repeating: 0, count: alignedJSON - json.count)) }
         out.append(payload)

@@ -58,9 +58,7 @@ final class RARPasswordCompatibilityTests: XCTestCase {
         try verify("nonbmp-unix-windows-p", password: "key🔑")
     }
     func testNonBMPCompressedSolidRandomAccessAndPasswordReset() throws {
-        let url = ZipTestSupport.repositoryRoot.appendingPathComponent("Tests/Fixtures/rar4/kaito-password-nonbmp-solid.rar.b64")
-        let encoded = try String(contentsOf: url, encoding: .utf8)
-        let data = try XCTUnwrap(Data(base64Encoded: encoded, options: .ignoreUnknownCharacters))
+        let data = try TestFixtures.base64("rar4/kaito-password-nonbmp-solid.rar")
         let reader = try ArchiveReader.open(data: data, options: ReaderOptions(password: "key🔑"))
         for index in [0, 1, 2, 0, 2, 1] {
             let expected = Data(String(repeating: "KaitoKit solid password \(index)\n", count: 128).utf8)
@@ -75,9 +73,7 @@ final class RARPasswordCompatibilityTests: XCTestCase {
     }
 
     func testNonBMPCandidateRetriesAfterDictionaryLimitError() throws {
-        let url = ZipTestSupport.repositoryRoot.appendingPathComponent("Tests/Fixtures/rar4/kaito-password-nonbmp-retry-limit.rar.b64")
-        let encoded = try String(contentsOf: url, encoding: .utf8)
-        let data = try XCTUnwrap(Data(base64Encoded: encoded, options: .ignoreUnknownCharacters))
+        let data = try TestFixtures.base64("rar4/kaito-password-nonbmp-retry-limit.rar")
         var limits = ReadLimits()
         limits.maxDictionarySize = 8 * 1_024 * 1_024
         let reader = try ArchiveReader.open(data: data, options: ReaderOptions(limits: limits, password: "key🔑"))
@@ -87,9 +83,7 @@ final class RARPasswordCompatibilityTests: XCTestCase {
     }
 
     func testEmptyEncryptedMemberDoesNotSelectPasswordEncoding() throws {
-        let url = ZipTestSupport.repositoryRoot.appendingPathComponent("Tests/Fixtures/rar4/kaito-password-nonbmp-p.rar.b64")
-        let encoded = try String(contentsOf: url, encoding: .utf8)
-        let bytes = Array(try XCTUnwrap(Data(base64Encoded: encoded, options: .ignoreUnknownCharacters)))
+        let bytes = Array(try TestFixtures.base64("rar4/kaito-password-nonbmp-p.rar"))
         var offset = 7
         while bytes[offset + 2] != 0x74 {
             offset += Int(bytes[offset + 5]) | Int(bytes[offset + 6]) << 8
@@ -124,9 +118,7 @@ final class RARPasswordCompatibilityTests: XCTestCase {
         try verify("ascii200-hp", password: String(repeating: "d", count: 200))
     }
     private func verify(_ name: String, password: String) throws {
-        let url = ZipTestSupport.repositoryRoot.appendingPathComponent("Tests/Fixtures/rar4/kaito-password-\(name).rar.b64")
-        let encoded = try String(contentsOf: url, encoding: .utf8)
-        let data = try XCTUnwrap(Data(base64Encoded: encoded, options: .ignoreUnknownCharacters))
+        let data = try TestFixtures.base64("rar4/kaito-password-\(name).rar")
         let reader = try ArchiveReader.open(data: data, options: ReaderOptions(password: password))
         XCTAssertEqual(reader.entries.map(\.name), ["payload.txt"])
         let expected = Data(String(repeating: "KaitoKit RAR3 password compatibility\n", count: 4).utf8)

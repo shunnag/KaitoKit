@@ -108,13 +108,7 @@ final class UDIFChunkCache: @unchecked Sendable {
                 if let result { condition.unlock(); return result }
                 let ticket = ticket
                 condition.unlock()
-                // まず Dispatch に譲り、1 poll 待っても未開始の葉だけを lock の外で実行する。
-                if hasWaited, let ticket, pool.runInline(ticket) { continue }
-                condition.lock()
-                if cancelled || result != nil { condition.unlock(); continue }
-                _ = condition.wait(until: Date(timeIntervalSinceNow: 0.05))
-                condition.unlock()
-                hasWaited = true
+                pool.waitOrRunInline(ticket, hasWaited: &hasWaited, on: condition) { cancelled || result != nil }
             }
         }
     }

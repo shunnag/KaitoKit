@@ -9,6 +9,44 @@ struct SevenZipPackRange: Sendable, Equatable {
     let digest: SevenZipDigest
 }
 
+/// 一つの folder の pack stream の範囲。coder の入力番号で引き、`values` は PackInfo の順に並ぶ。
+/// ほとんどの folder は pack stream が一つなので、一つ目は値として持ち、folder ごとの割当てを省く。
+struct SevenZipPackRanges: Sendable, ExpressibleByDictionaryLiteral {
+    private struct Element {
+        let input: Int
+        let range: SevenZipPackRange
+    }
+
+    private var first: Element?
+    private var rest: [Element] = []
+
+    init(dictionaryLiteral elements: (Int, SevenZipPackRange)...) {
+        for (input, range) in elements { append(range, forInput: input) }
+    }
+
+    /// 入力番号の重複は header の解析で拒んでいる。
+    mutating func append(_ range: SevenZipPackRange, forInput input: Int) {
+        let element = Element(input: input, range: range)
+        if first == nil { first = element } else { rest.append(element) }
+    }
+
+    subscript(input: Int) -> SevenZipPackRange? {
+        if let first, first.input == input { return first.range }
+        return rest.first { $0.input == input }?.range
+    }
+
+    var values: Values { Values(ranges: self) }
+
+    struct Values: RandomAccessCollection {
+        fileprivate let ranges: SevenZipPackRanges
+        var startIndex: Int { 0 }
+        var endIndex: Int { ranges.first == nil ? 0 : 1 + ranges.rest.count }
+        subscript(position: Int) -> SevenZipPackRange {
+            position == 0 ? ranges.first!.range : ranges.rest[position - 1].range
+        }
+    }
+}
+
 private struct SevenZipVerifiedPackKey: Hashable {
     let offset: UInt64
     let size: UInt64
@@ -29,7 +67,7 @@ final class SevenZipPackedStreamVerifier: @unchecked Sendable {
         self.source = source
     }
 
-    func verify(_ ranges: [Int: SevenZipPackRange]) throws {
+    func verify(_ ranges: SevenZipPackRanges) throws {
         for range in ranges.values {
             guard let expected = range.digest.value else { continue }
             let key = SevenZipVerifiedPackKey(
@@ -76,14 +114,14 @@ enum SevenZipFolderLayout {
         for streams: SevenZipStreamsInfo,
         sourceLength: UInt64,
         packedDataEnd: UInt64
-    ) throws -> [[Int: SevenZipPackRange]] {
+    ) throws -> [SevenZipPackRanges] {
         var absoluteOffset = try Checked.add(32, streams.packInfo.position)
         var packIndex = 0
-        var result: [[Int: SevenZipPackRange]] = []
+        var result: [SevenZipPackRanges] = []
         result.reserveCapacity(streams.folders.count)
 
         for folder in streams.folders {
-            var folderRanges: [Int: SevenZipPackRange] = [:]
+            var folderRanges: SevenZipPackRanges = [:]
             for inputIndex in folder.packedIndices {
                 guard packIndex < streams.packInfo.sizes.count else {
                     throw KaitoError.malformed("missing 7z packed stream")
@@ -97,11 +135,11 @@ enum SevenZipFolderLayout {
                 let digest = packIndex < streams.packInfo.digests.count
                     ? streams.packInfo.digests[packIndex]
                     : SevenZipDigest(value: nil)
-                folderRanges[inputIndex] = SevenZipPackRange(
+                folderRanges.append(SevenZipPackRange(
                     offset: absoluteOffset,
                     size: size,
                     digest: digest
-                )
+                ), forInput: inputIndex)
                 absoluteOffset = end
                 packIndex += 1
             }
@@ -147,29 +185,8 @@ private enum SevenZipPipelineValue {
             try Checked.size(expectedSize, limit: limits.maxTotalUncompressedSize)
             let count = try Checked.toInt(expectedSize)
             var data = Data(count: count)
-            try data.withUnsafeMutableBytes { storage in
-                var written = 0
-                while written < count {
-                    // written..<count は事前確保した未充填範囲だけを指す。
-                    let destination = UnsafeMutableRawBufferPointer(
-                        rebasing: storage[written..<count]
-                    )
-                    let actual = try stream.read(into: destination)
-                    guard actual > 0, actual <= destination.count else {
-                        throw KaitoError.truncated
-                    }
-                    written += actual
-                }
-            }
-            if !stream.isFinished {
-                var extra: UInt8 = 0
-                let actual = try withUnsafeMutableBytes(of: &extra) {
-                    try stream.read(into: $0)
-                }
-                guard actual == 0, stream.isFinished else {
-                    throw KaitoError.malformed("7z coder output exceeds its declared size")
-                }
-            }
+            try data.withUnsafeMutableBytes { try stream.readExactly(into: $0) }
+            try stream.requireEnd(orThrow: .malformed("7z coder output exceeds its declared size"))
             return SevenZipByteInput(
                 source: DataByteSource(data: data),
                 offset: 0,
@@ -179,56 +196,13 @@ private enum SevenZipPipelineValue {
     }
 }
 
-// reader 内の folder ごとに保持する。直列判定と失敗も保存し、非 solid entry の
-// factory 再作成・coordinator の再開・後方 seek が同じ走査結果を共用する。
-final class SevenZipLZMA2ResetIndexCache {
-    // success(nil) は並列探索の上限内に第 2 の reset がなかった意味で、点がない意味ではない。
-    var index: Result<[LZMA2ResetPoint]?, Error>?
-    // 観測点は offset < coverage の辞書 reset 点をすべて含み、それ以外を含まない。
-    // cache は reader の隔離ドメイン内だけで使うので lock は不要。並列 unit の static
-    // factory は observer を持たず、prefetch の葉はそれぞれ専用 cache を作る。
-    private(set) var observedPoints: [LZMA2ResetPoint] = []
-    private(set) var observedCoverage: UInt64 = 0
-    private(set) var observationFrozen = false
-
-    enum ObservedLookup: Equatable { case uncovered, covered(LZMA2ResetPoint?) }
-
-    func observe(point: LZMA2ResetPoint?, chunkStart: UInt64, chunkEnd: UInt64, maximumPointCount: Int) {
-        guard !observationFrozen, chunkStart <= observedCoverage else { return }
-        if let point, observedPoints.last.map({ point.uncompressedOffset > $0.uncompressedOffset }) ?? true {
-            guard observedPoints.count < maximumPointCount else {
-                observationFrozen = true
-                return
-            }
-            observedPoints.append(point)
-        }
-        observedCoverage = max(observedCoverage, chunkEnd)
-    }
-
-    func observedRestartPoint(atOrBefore target: UInt64) -> ObservedLookup {
-        guard target < observedCoverage else { return .uncovered }
-        var lower = 0, upper = observedPoints.count
-        while lower < upper {
-            let middle = lower + (upper - lower) / 2
-            if observedPoints[middle].uncompressedOffset <= target { lower = middle + 1 }
-            else { upper = middle }
-        }
-        while lower > 0 {
-            lower -= 1
-            if observedPoints[lower].isRestartable { return .covered(observedPoints[lower]) }
-        }
-        return .covered(nil)
-    }
-    var parallelUnits: Result<[ParallelIndependentDecompressor.Unit]?, Error>?
-}
-
 final class SevenZipFolderDecoderFactory {
     let folder: SevenZipFolder
     let isEncrypted: Bool
     let finalSize: UInt64
 
     private let source: any ByteSource
-    private let packedRanges: [Int: SevenZipPackRange]
+    private let packedRanges: SevenZipPackRanges
     private let limits: ReadLimits
     private let password: String?
     private let keyCache: SevenZipAESKeyCache
@@ -240,12 +214,21 @@ final class SevenZipFolderDecoderFactory {
     private(set) var lastBackwardRestartKind: BackwardRestartKind?
     private let workers: Int
     private let parallelDiagnostics: ParallelIndependentDecompressor.Diagnostics?
-    private let resetIndexCache: SevenZipLZMA2ResetIndexCache
+    let resetIndexCache: LZMA2ResetIndexCache
+    /// 並列化する graph は packed LZMA2（直前の AES は任意）と、後続の単純 filter 列だけ。
+    /// filter は outputValue が入力順の stream を包むので、state を共有せず直列に動く。
+    let parallelLZMA2Coder: SevenZipCoder?
+    /// seek は filter state を復元できない。AES は位置指定で読めるので状態の復元は不要。
+    private let restartableLZMA2Coder: SevenZipCoder?
+
+    /// `resetIndexCache` を開き直しをまたいで残す意味があるか。後方 seek と独立 entry への seek は再開できる
+    /// LZMA2 だけが、並列単位は filter の前段の LZMA2 も使う。
+    var usesResetIndex: Bool { parallelLZMA2Coder != nil }
 
     init(
         source: any ByteSource,
         folder: SevenZipFolder,
-        packedRanges: [Int: SevenZipPackRange],
+        packedRanges: SevenZipPackRanges,
         limits: ReadLimits,
         password: String?,
         keyCache: SevenZipAESKeyCache,
@@ -253,7 +236,7 @@ final class SevenZipFolderDecoderFactory {
         packedStreamVerifier: SevenZipPackedStreamVerifier? = nil,
         workers: Int = 1,
         parallelDiagnostics: ParallelIndependentDecompressor.Diagnostics? = nil,
-        resetIndexCache: SevenZipLZMA2ResetIndexCache = SevenZipLZMA2ResetIndexCache(),
+        resetIndexCache: LZMA2ResetIndexCache = LZMA2ResetIndexCache(),
         avoidsHeaderScans: Bool = false,
         scanClock: @escaping @Sendable () -> UInt64 = { DispatchTime.now().uptimeNanoseconds },
         entryKDFBudget: KDFWorkBudget? = nil
@@ -281,6 +264,9 @@ final class SevenZipFolderDecoderFactory {
         self.resetIndexCache = resetIndexCache
         self.finalSize = folder.unpackSizes[folder.finalOutputIndex]
         self.isEncrypted = folder.coders.contains { SevenZipMethod.kind(for: $0.methodID) == .aes }
+        let parallelCoder = Self.parallelLZMA2Coder(in: folder)
+        parallelLZMA2Coder = parallelCoder
+        restartableLZMA2Coder = parallelCoder?.firstOutput == folder.finalOutputIndex ? parallelCoder : nil
     }
 
     func makeDecryptedPackedDecoder(packedInput: Int) throws -> (decoder: any Decompressor, length: UInt64) {
@@ -580,19 +566,19 @@ final class SevenZipFolderDecoderFactory {
         }
     }
 
-    // 並列化する graph は packed LZMA2（直前の AES は任意）と、後続の単純 filter 列だけ。
-    // filter は outputValue が入力順の stream を包むので、state を共有せず直列に動く。
-    private var parallelLZMA2Coder: SevenZipCoder? {
+    private static func parallelLZMA2Coder(in folder: SevenZipFolder) -> SevenZipCoder? {
         guard folder.packedIndices.count == 1 else { return nil }
-        var output = folder.finalOutputIndex, visited = Set<Int>()
-        while let index = folder.coderIndex(containingOutput: output), visited.insert(index).inserted {
+        // 一出力の coder を最終出力から逆に辿る。coder の数より多く辿ったら循環している。
+        var output = folder.finalOutputIndex, visitedCount = 0
+        while visitedCount < folder.coders.count, let index = folder.coderIndex(containingOutput: output) {
+            visitedCount += 1
             let coder = folder.coders[index]
             guard coder.inputCount == 1, coder.outputCount == 1 else { return nil }
             switch SevenZipMethod.kind(for: coder.methodID) {
             case .lzma2:
                 if let bound = folder.boundOutput(forInput: coder.firstInput) {
-                    guard let aesIndex = folder.coderIndex(containingOutput: bound),
-                          visited.insert(aesIndex).inserted else { return nil }
+                    guard let aesIndex = folder.coderIndex(containingOutput: bound) else { return nil }
+                    visitedCount += 1
                     let aes = folder.coders[aesIndex]
                     guard SevenZipMethod.kind(for: aes.methodID) == .aes,
                           aes.inputCount == 1, aes.outputCount == 1, aes.firstOutput == bound,
@@ -601,7 +587,7 @@ final class SevenZipFolderDecoderFactory {
                 } else {
                     guard folder.packedIndices == [coder.firstInput] else { return nil }
                 }
-                guard visited.count == folder.coders.count else { return nil }
+                guard visitedCount == folder.coders.count else { return nil }
                 return coder
             case .branch, .delta, .swap:
                 guard let bound = folder.boundOutput(forInput: coder.firstInput) else { return nil }
@@ -611,12 +597,6 @@ final class SevenZipFolderDecoderFactory {
             }
         }
         return nil
-    }
-
-    // seek は filter state を復元できない。AES は位置指定で読めるので状態の復元は不要。
-    private var restartableLZMA2Coder: SevenZipCoder? {
-        guard let coder = parallelLZMA2Coder, coder.firstOutput == folder.finalOutputIndex else { return nil }
-        return coder
     }
 
     private func resetInput(for coder: SevenZipCoder) throws -> SevenZipByteInput? {
@@ -880,29 +860,9 @@ final class SevenZipFolderDecoderFactory {
         } catch {
             throw translateEncryptedError(error)
         }
-        var written = 0
         do {
-            try result.withUnsafeMutableBytes { storage in
-                while written < count {
-                    let destination = UnsafeMutableRawBufferPointer(
-                        rebasing: storage[written..<count]
-                    )
-                    let actual = try decoder.read(into: destination)
-                    guard actual > 0, actual <= destination.count else {
-                        throw KaitoError.truncated
-                    }
-                    written += actual
-                }
-            }
-            if !decoder.isFinished {
-                var extra: UInt8 = 0
-                let count = try withUnsafeMutableBytes(of: &extra) {
-                    try decoder.read(into: $0)
-                }
-                guard count == 0, decoder.isFinished else {
-                    throw KaitoError.malformed("7z folder output exceeds its declared size")
-                }
-            }
+            try result.withUnsafeMutableBytes { try decoder.readExactly(into: $0) }
+            try decoder.requireEnd(orThrow: .malformed("7z folder output exceeds its declared size"))
             if let expected = folder.digest.value,
                CRC32.checksum(result) != expected {
                 throw KaitoError.checksumMismatch(entry: -1)
@@ -913,22 +873,10 @@ final class SevenZipFolderDecoderFactory {
         }
     }
 
-    /// 暗号化 folder の失敗だけを `wrongPasswordIfStructural` で読み替える。
+    /// 暗号化 folder の失敗だけを `KaitoError.wrongPasswordIfStructural` で読み替える。
     func translateEncryptedError(_ error: Error) -> Error {
         guard isEncrypted else { return error }
-        return Self.wrongPasswordIfStructural(error)
-    }
-
-    /// 暗号化された入力では、構造の破損（malformed・truncated・CRC 不一致）は誤った password と
-    /// 区別できないので `wrongPassword` にする。それ以外の error はそのまま返す。
-    static func wrongPasswordIfStructural(_ error: Error) -> Error {
-        guard let kaito = error as? KaitoError else { return error }
-        switch kaito {
-        case .malformed, .truncated, .checksumMismatch:
-            return KaitoError.wrongPassword
-        default:
-            return kaito
-        }
+        return KaitoError.wrongPasswordIfStructural(error)
     }
 
     private func requireArity(

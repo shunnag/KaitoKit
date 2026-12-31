@@ -20,6 +20,9 @@ struct TarHeaderBlock {
     private static let versionRange = 263..<265
     private static let prefixRange = 345..<500
 
+    private static let posixMagic = Array("ustar\0".utf8)
+    private static let posixVersion = Array("00".utf8)
+
     /// `size` byte ちょうど。呼出側が長さを確かめてから作る。
     let bytes: [UInt8]
 
@@ -33,41 +36,43 @@ struct TarHeaderBlock {
 
     /// 拡張 header では payload 長、member では本文長の宣言。
     func size() throws -> UInt64 {
-        try Self.parseUnsigned(Array(bytes[Self.sizeRange]), fieldName: "size")
+        try Self.parseUnsigned(bytes[Self.sizeRange], fieldName: "size")
     }
 
     func mode() throws -> UInt64 {
-        try Self.parseUnsigned(Array(bytes[Self.modeRange]), fieldName: "mode")
+        try Self.parseUnsigned(bytes[Self.modeRange], fieldName: "mode")
     }
 
     /// uid / gid は pax の値があればそちらを使うので、生の field を返して解釈は呼出側に任せる。
-    var uidField: [UInt8] { Array(bytes[Self.uidRange]) }
-    var gidField: [UInt8] { Array(bytes[Self.gidRange]) }
+    var uidField: ArraySlice<UInt8> { bytes[Self.uidRange] }
+    var gidField: ArraySlice<UInt8> { bytes[Self.gidRange] }
 
     /// 1970 起点の秒。負の値と base-256 も読む。
     func modificationTime() throws -> TimeInterval {
-        try Self.parseTime(Array(bytes[Self.mtimeRange]))
+        try Self.parseTime(bytes[Self.mtimeRange])
     }
 
     /// POSIX ustar の header は prefix と name をつないだ path。old GNU・v7 と S 型は name だけ。
     var path: [UInt8] {
-        let name = Self.nulTerminated(Array(bytes[Self.nameRange]))
-        guard typeFlag != UInt8(ascii: "S") else { return name }
-        let magic = Array(bytes[Self.magicRange])
-        let version = Array(bytes[Self.versionRange])
-        let prefix = Self.nulTerminated(Array(bytes[Self.prefixRange]))
+        let name = Self.nulTerminated(bytes[Self.nameRange])
+        let prefix = Self.nulTerminated(bytes[Self.prefixRange])
         // old GNU の同位置は prefix ではないため、POSIX ustar の完全値だけを認める。
-        guard magic == Array("ustar\0".utf8),
-              version == Array("00".utf8),
-              !prefix.isEmpty else { return name }
-        return prefix + [UInt8(ascii: "/")] + name
+        guard typeFlag != UInt8(ascii: "S"), !prefix.isEmpty,
+              bytes[Self.magicRange].elementsEqual(Self.posixMagic),
+              bytes[Self.versionRange].elementsEqual(Self.posixVersion) else { return Array(name) }
+        var path: [UInt8] = []
+        path.reserveCapacity(prefix.count + 1 + name.count)
+        path += prefix
+        path.append(UInt8(ascii: "/"))
+        path += name
+        return path
     }
 
-    var linkName: [UInt8] { Self.nulTerminated(Array(bytes[Self.linkNameRange])) }
+    var linkName: [UInt8] { Array(Self.nulTerminated(bytes[Self.linkNameRange])) }
 
     /// checksum field を space とみなした全 byte の和。歴史的な writer に合わせ、符号付きの和も認める。
     func validateChecksum() throws {
-        let expected = try Self.parseUnsigned(Array(bytes[Self.checksumRange]), fieldName: "checksum")
+        let expected = try Self.parseUnsigned(bytes[Self.checksumRange], fieldName: "checksum")
         // bytes.count == Self.size（512）。最大和は 512 * 255 = 130,560 で、signed も範囲内。
         let (unsignedSum, signedSum) = bytes.withUnsafeBufferPointer { buffer in
             var unsignedSum: UInt64 = 0
@@ -105,16 +110,16 @@ struct TarHeaderBlock {
         }
     }
 
-    /// octal（NUL / space 終端）または GNU base-256 の符号なし数値 field。
+    /// octal（NUL / space 終端）または GNU base-256 の符号なし数値 field。block の slice をそのまま読む。
     static func parseUnsigned(
-        _ field: [UInt8],
+        _ field: ArraySlice<UInt8>,
         fieldName: String
     ) throws -> UInt64 {
-        guard !field.isEmpty else {
+        guard let first = field.first else {
             throw KaitoError.malformed("empty tar \(fieldName) field")
         }
-        if field[0] & 0x80 != 0 {
-            guard field[0] & 0x40 == 0 else {
+        if first & 0x80 != 0 {
+            guard first & 0x40 == 0 else {
                 throw KaitoError.malformed("negative tar \(fieldName) field")
             }
             var value: UInt64 = 0
@@ -152,10 +157,10 @@ struct TarHeaderBlock {
     }
 
     /// mtime field。octal の先頭に `-` を置いた負の値と、符号付き base-256 も読む。
-    static func parseTime(_ field: [UInt8]) throws -> TimeInterval {
-        guard !field.isEmpty else { throw KaitoError.malformed("empty tar mtime") }
-        if field[0] & 0x80 != 0 {
-            if field[0] & 0x40 == 0 {
+    static func parseTime(_ field: ArraySlice<UInt8>) throws -> TimeInterval {
+        guard let first = field.first else { throw KaitoError.malformed("empty tar mtime") }
+        if first & 0x80 != 0 {
+            if first & 0x40 == 0 {
                 return Double(try parseUnsigned(field, fieldName: "mtime"))
             }
             // 64 bit より上位は全て符号拡張でなければ表現範囲外として拒否する。
@@ -192,7 +197,7 @@ struct TarHeaderBlock {
             return 0
         }
         if field[firstNonSpace] == UInt8(ascii: "-") {
-            let magnitudeField = Array(field[field.index(after: firstNonSpace)...])
+            let magnitudeField = field[field.index(after: firstNonSpace)...]
             let magnitude = try parseUnsigned(magnitudeField, fieldName: "mtime")
             guard magnitudeField.contains(where: {
                 $0 >= UInt8(ascii: "0") && $0 <= UInt8(ascii: "7")
@@ -204,9 +209,8 @@ struct TarHeaderBlock {
         return Double(try parseUnsigned(field, fieldName: "mtime"))
     }
 
-    static func nulTerminated(_ field: [UInt8]) -> [UInt8] {
-        guard let end = field.firstIndex(of: 0) else { return field }
-        return Array(field[..<end])
+    static func nulTerminated(_ field: ArraySlice<UInt8>) -> ArraySlice<UInt8> {
+        field.prefix { $0 != 0 }
     }
 
     static func entryKind(for type: UInt8) -> EntryKind {

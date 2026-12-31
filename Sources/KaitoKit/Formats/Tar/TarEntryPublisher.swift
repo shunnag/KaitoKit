@@ -51,7 +51,7 @@ enum TarEntryPublisher {
                     limit: limits.maxPathComponentCount,
                     label: "tar link component count"
                 )
-                specific["linkPath"] = link
+                specific.add(link, for: "linkPath")
                 if pending.kind == .hardlink,
                    let normalizedTarget = ArchivePath.normalizedExtractionPath(link),
                    let targetIndex = lastEntryByNormalizedPath[normalizedTarget],
@@ -60,7 +60,7 @@ enum TarEntryPublisher {
                     if target.kind == .file ||
                         (target.kind == .hardlink &&
                             target.formatSpecific["hardLinkTargetIndex"] != nil) {
-                        specific["hardLinkTargetIndex"] = String(targetIndex)
+                        specific.add(String(targetIndex), for: "hardLinkTargetIndex")
                     }
                 }
             }
@@ -68,13 +68,13 @@ enum TarEntryPublisher {
             let rawName = RawName(
                 bytes: pending.name.bytes,
                 declaredEncoding: pending.name.declaredEncoding,
-                isDirectoryHint: pending.kind == .directory || resolvedName.hasSuffix("/")
+                isDirectoryHint: pending.kind == .directory || resolvedName.utf8.last == 0x2F
             )
             let entryMetadataSize = try retainedMetadataCost(
                 rawName: pending.name.bytes,
                 resolvedName: resolvedName,
                 pathComponents: pathComponents,
-                formatSpecific: specific
+                formatSpecificByteCount: specific.byteCount
             )
             retainedMetadataSize = try Checked.add(retainedMetadataSize, entryMetadataSize)
             try Checked.size(retainedMetadataSize, limit: limits.maxTotalMetadataSize)
@@ -93,7 +93,7 @@ enum TarEntryPublisher {
                 solidGroup: -1,
                 crc32: nil,
                 methodDescription: pending.storedSize != nil ? "tar (sparse)" : "tar (stored)",
-                formatSpecific: specific,
+                formatSpecific: specific.values,
                 isIncomplete: pending.isIncomplete
             )
             entries.append(entry)
@@ -135,7 +135,7 @@ enum TarEntryPublisher {
         rawName: [UInt8],
         resolvedName: String,
         pathComponents: [String],
-        formatSpecific: [String: String]
+        formatSpecificByteCount: UInt64
     ) throws -> UInt64 {
         // 固定値は ArchiveEntry と配列・辞書の管理領域を保守的に見積もる。
         var size = entryOverhead
@@ -149,10 +149,6 @@ enum TarEntryPublisher {
             UInt64(MemoryLayout<String>.stride)
         )
         size = try Checked.add(size, componentSlots)
-        for (key, value) in formatSpecific {
-            size = try Checked.add(size, UInt64(key.utf8.count))
-            size = try Checked.add(size, UInt64(value.utf8.count))
-        }
-        return size
+        return try Checked.add(size, formatSpecificByteCount)
     }
 }

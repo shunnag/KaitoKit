@@ -37,9 +37,9 @@ final class ZstdTests: XCTestCase {
     }
 
     private func fixture(_ name: String) throws -> Data {
-        let bytes = try Data(contentsOf: root.appendingPathComponent("\(name).b64"))
-        XCTAssertLessThanOrEqual(bytes.count, 40_000, name)
-        return try XCTUnwrap(Data(base64Encoded: bytes, options: .ignoreUnknownCharacters))
+        let url = root.appendingPathComponent("\(name).b64")
+        XCTAssertLessThanOrEqual(try Data(contentsOf: url).count, 40_000, name)
+        return try TestFixtures.base64(contentsOf: url)
     }
 
 

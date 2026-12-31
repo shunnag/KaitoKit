@@ -1,25 +1,15 @@
 import Foundation
 
-/// file の本文を構成する区間。未記録・未割当の extent は #00（4/12）。
-enum UDFDataExtent {
-    case recorded(ByteRange)
-    case zero(UInt64)
-    case inline([UInt8])
-
-    var length: UInt64 {
-        switch self {
-        case .recorded(let section): return section.length
-        case .zero(let count): return count
-        case .inline(let bytes): return UInt64(bytes.count)
-        }
-    }
-}
-
 /// ECMA-167 Part 4 の file 構造: FSD、ICB 階層、directory、named stream を辿って entry を作る。
 /// UDF 専用 image では `UDFReader` が、ISO 9660 との hybrid では `ISOReader` が使う。
-final class UDFFileSystem {
+///
+/// `reopen()` した reader が共有するので、不変の値だけを持つ。可変の `MetadataBudget` を持つ `UDFVolume` は解析の間だけ使う。
+final class UDFFileSystem: Sendable {
+    /// file の本文を構成する区間。未記録・未割当の extent は #00（4/12）。
+    typealias Extent = ByteRunDecompressor.Segment
+
     struct Record {
-        var extents: [UDFDataExtent]
+        var extents: [Extent]
         var length: UInt64
         var unsupported: String?
     }
@@ -43,34 +33,25 @@ final class UDFFileSystem {
 
     static let resourceForkStreamName = "*UDF Macintosh Resource Fork"
 
-    let volume: UDFVolume
     let entries: [ArchiveEntry]
-    private let records: [Record]
-    private let options: ReaderOptions
-    private var budget: MetadataBudget { volume.budget }
-
-    var revisionDescription: String {
-        String(format: "%X.%02X", volume.revision >> 8, volume.revision & 0xFF)
-    }
+    let records: [Record]
+    private let source: any ByteSource
 
     init(source: any ByteSource, options: ReaderOptions) throws {
-        self.options = options
-        volume = try UDFVolume(source: source, limits: options.limits)
+        self.source = source
+        let volume = try UDFVolume(source: source, limits: options.limits)
         let root = try Self.rootDirectory(volume: volume)
         let pending = try Self.walk(root, volume: volume, options: options)
         (entries, records) = try Self.finalize(pending, revision: volume.revision, options: options, budget: volume.budget)
     }
 
     func stream(for entry: ArchiveEntry, limits: ReadLimits) throws -> EntryStream {
-        guard entries.indices.contains(entry.index), entries[entry.index] == entry else {
-            throw KaitoError.notFound("udf entry index \(entry.index)")
-        }
-        let record = records[entry.index]
+        let record = records[try entries.recordIndex(of: entry, label: "udf")]
         if let reason = record.unsupported { throw KaitoError.unsupportedMethod(reason) }
-        if record.extents.count == 1, case .recorded(let section) = record.extents[0] {
-            return try EntryStream(source: volume.source, offset: section.offset, length: section.length, limits: limits)
+        if record.extents.count == 1, case .range(let section) = record.extents[0] {
+            return try EntryStream(source: source, offset: section.offset, length: section.length, limits: limits)
         }
-        return try EntryStream(decompressor: UDFExtentDecompressor(source: volume.source, extents: record.extents),
+        return try EntryStream(decompressor: ByteRunDecompressor(source: source, segments: record.extents),
                                length: record.length, expectedCRC32: nil, entryIndex: entry.index, limits: limits)
     }
 
@@ -115,7 +96,7 @@ final class UDFFileSystem {
             let blocks = max(1, min(Int(current.length) / volume.blockSize, 16))
             var indirect: UDFAllocation?
             for index in 0..<blocks {
-                let block = try UInt32(Checked.add(UInt64(current.block), UInt64(index)))
+                let block = try UDFVolume.block(current.block, advancedBy: UInt64(index), label: "ICB")
                 let b = try volume.readBlock(partition: Int(partition), block: block, charge: UDFVolume.entryCharge)
                 guard let tag = try UDFTag.parse(b, expectedLocation: block, label: "ICB entry") else { break }
                 switch tag.identifier {
@@ -142,9 +123,10 @@ final class UDFFileSystem {
     }
 
     /// FE の allocation descriptor から本文区間と partition 空間の block 列を作る。
-    /// `blocks` は directory の FID 位置検証用（partition 内 block 番号、inline は ICB の block）。
-    private static func extents(of entry: UDFFileEntry, partition reference: Int, icbBlock: UInt32,
-                                volume: UDFVolume, blockTable: Bool = false) throws -> (extents: [UDFDataExtent], blocks: [UInt32], unsupported: String?) {
+    /// `blocks` は directory の FID 位置検証用（partition 内 block 番号、inline は ICB の block）。extent は重なってよいので、宣言した
+    /// 長さには image の大きさの歯止めが無い。表は情報長の block 数までに抑え、上限を越えて読まれない directory では作らない。
+    static func extents(of entry: UDFFileEntry, partition reference: Int, icbBlock: UInt32,
+                        volume: UDFVolume, blockTable: Bool = false) throws -> (extents: [Extent], blocks: [UInt32], unsupported: String?) {
         let length = entry.informationLength
         switch entry.allocationType {
         case 3:
@@ -165,7 +147,12 @@ final class UDFFileSystem {
         let allocations = try volume.allocations(of: entry, partition: partition) { block in
             try volume.readBlock(partition: reference, block: block)
         }
-        var result: [UDFDataExtent] = []
+        let blockSize = UInt64(volume.blockSize)
+        let limits = volume.budget.limits
+        let isWithinLimits = length <= min(limits.maxMetadataSize, limits.maxTotalMetadataSize)
+        // 上限が無ければ情報長は 64 bit の端まであり得るので、block 数は切り上げの加算をせずに求める。
+        let tableCount = blockTable && isWithinLimits ? length / blockSize + (length % blockSize == 0 ? 0 : 1) : 0
+        var result: [Extent] = []
         var blocks: [UInt32] = []
         var remaining = length
         for allocation in allocations where remaining > 0 {
@@ -175,22 +162,25 @@ final class UDFFileSystem {
             let target = Int(allocation.partition ?? UInt16(reference))
             switch allocation.type {
             case 0:
-                let sections = try volume.physicalRanges(partition: target, block: allocation.block, length: bytes)
-                result.append(contentsOf: sections.map { .recorded($0) })
+                let sections = try volume.physicalRanges(partition: target, block: allocation.block, length: bytes,
+                                                         limit: limits.maxMetadataRecordCount - result.count)
+                result.append(contentsOf: sections.map { .range($0) })
                 if blockTable {
-                    let count = (bytes + UInt64(volume.blockSize) - 1) / UInt64(volume.blockSize)
-                    for index in 0..<count { blocks.append(try UInt32(Checked.add(UInt64(allocation.block), index))) }
+                    // 番号は一つずつ増えるので、最後の block の番号が収まれば全て収まる。表に入れない extent でも調べる。
+                    // 長さ 0 の descriptor は `allocations` が列の終わりとして扱うので、`bytes` は 1 以上。
+                    let last = try UDFVolume.block(allocation.block, advancedBy: (bytes - 1) / blockSize, label: "directory")
+                    blocks.append(contentsOf: (allocation.block...last).prefix(Int(tableCount) - blocks.count))
                 }
             case 1, 2:
                 result.append(.zero(bytes))
                 if blockTable {
-                    let count = (bytes + UInt64(volume.blockSize) - 1) / UInt64(volume.blockSize)
-                    for _ in 0..<count { blocks.append(UInt32.max) }
+                    let count = min((bytes - 1) / blockSize + 1, tableCount - UInt64(blocks.count))
+                    blocks.append(contentsOf: repeatElement(UInt32.max, count: Int(count)))
                 }
             default:
                 throw KaitoError.malformed("udf allocation descriptor type \(allocation.type)")
             }
-            guard result.count <= volume.budget.limits.maxMetadataRecordCount else {
+            guard result.count <= limits.maxMetadataRecordCount else {
                 throw KaitoError.limitExceeded("udf extent count")
             }
         }
@@ -211,7 +201,7 @@ final class UDFFileSystem {
             switch extent {
             case .inline(let inline): bytes += inline
             case .zero(let count): bytes += [UInt8](repeating: 0, count: Int(count))
-            case .recorded(let section):
+            case .range(let section):
                 bytes += try readByteRange(source: volume.source, offset: section.offset, count: Int(section.length))
             }
         }
@@ -358,7 +348,7 @@ final class UDFFileSystem {
             switch extent {
             case .inline(let inline): bytes += inline
             case .zero(let count): bytes += [UInt8](repeating: 0, count: Int(count))
-            case .recorded(let section):
+            case .range(let section):
                 try volume.budget.charge(section.length)
                 bytes += try readByteRange(source: volume.source, offset: section.offset, count: Int(section.length))
             }
@@ -403,15 +393,23 @@ final class UDFFileSystem {
 
     private static func finalize(_ pending: [Pending], revision: UInt16, options: ReaderOptions,
                                  budget: MetadataBudget) throws -> ([ArchiveEntry], [Record]) {
-        var paths: [Int: [String]] = [:]
+        /// 公開する entry。`item` は `pending` の添字。
+        struct Kept {
+            let item: Int
+            let components: [String]
+            let path: String
+            var skippedDuplicates = 0
+        }
+        var kept: [Kept] = []
+        // pending の添字 → kept の位置。捨てた entry は nil のままで、その子孫（file の named stream を含む）も捨てる。
+        var positions = [Int?](repeating: nil, count: pending.count)
         var seen: [String: Int] = [:]
-        var duplicates: [Int: Int] = [:]
-        var kept: [Int] = []
         let revisionText = String(format: "%X.%02X", revision >> 8, revision & 0xFF)
         for (index, item) in pending.enumerated() {
             try checkCancellation(every: index)
-            if let parent = item.parent, paths[parent] == nil { continue }
-            var components = item.parent.flatMap { paths[$0] } ?? []
+            let parent = item.parent.flatMap { positions[$0] }
+            if item.parent != nil, parent == nil { continue }
+            var components = parent.map { kept[$0].components } ?? []
             if item.name == "..namedfork/rsrc" {
                 components += ["..namedfork", "rsrc"]
             } else {
@@ -424,81 +422,39 @@ final class UDFFileSystem {
             }
             guard components.count <= options.limits.maxPathComponentCount else { throw KaitoError.limitExceeded("udf path component count") }
             let path = components.joined(separator: "/")
-            if let prior = seen[path] { duplicates[prior, default: 0] += 1; continue }
-            seen[path] = index
+            if let prior = seen[path] { kept[prior].skippedDuplicates += 1; continue }
+            seen[path] = kept.count
             var cost = UInt64(256 + path.utf8.count * 2)
             for (key, value) in item.specific { cost = try Checked.add(cost, UInt64(key.utf8.count + value.utf8.count)) }
             try budget.charge(cost)
-            paths[index] = components
-            kept.append(index)
+            positions[index] = kept.count
+            kept.append(Kept(item: index, components: components, path: path))
         }
         var entries: [ArchiveEntry] = []
         var records: [Record] = []
-        for (position, index) in kept.enumerated() {
+        entries.reserveCapacity(kept.count)
+        records.reserveCapacity(kept.count)
+        for (position, entry) in kept.enumerated() {
             try checkCancellation(every: position)
-            let item = pending[index]
-            let components = paths[index]!
+            let item = pending[entry.item]
             var specific = item.specific
             specific["fileSystem"] = "udf"
             specific["udfRevision"] = revisionText
             specific["nameSource"] = "udf"
-            if let count = duplicates[index] { specific["skippedDuplicates"] = String(count) }
+            if entry.skippedDuplicates > 0 { specific["skippedDuplicates"] = String(entry.skippedDuplicates) }
             if let link = specific["linkPath"] {
-                guard link.split(separator: "/").count <= options.limits.maxPathComponentCount else {
-                    throw KaitoError.limitExceeded("udf link component count")
-                }
+                try ArchivePath.validateComponentCount(of: link, limit: options.limits.maxPathComponentCount, label: "udf link component count")
                 guard !link.utf8.contains(0) else { throw KaitoError.malformed("udf link") }
             }
-            let path = components.joined(separator: "/")
             let size: UInt64? = item.kind == .directory ? 0 : item.record.length
             entries.append(ArchiveEntry(index: entries.count,
-                rawName: RawName(bytes: Array(path.utf8), declaredEncoding: .utf8, isDirectoryHint: item.kind == .directory),
-                name: path, pathComponents: components, kind: item.kind,
+                rawName: RawName(bytes: Array(entry.path.utf8), declaredEncoding: .utf8, isDirectoryHint: item.kind == .directory),
+                name: entry.path, pathComponents: entry.components, kind: item.kind,
                 uncompressedSize: size, compressedSize: size,
                 modificationDate: item.date, posixPermissions: item.permissions, isEncrypted: false, solidGroup: -1,
                 crc32: nil, methodDescription: "UDF (stored)", formatSpecific: specific))
             records.append(item.record)
         }
         return (entries, records)
-    }
-}
-
-/// 記録済み extent、#00 の extent、inline data を順に返す。
-final class UDFExtentDecompressor: Decompressor {
-    private let source: any ByteSource
-    private let extents: [UDFDataExtent]
-    private var index = 0
-    private var current: CopyDecompressor?
-    private var zeroRemaining: UInt64 = 0
-
-    init(source: any ByteSource, extents: [UDFDataExtent]) {
-        self.source = source
-        self.extents = extents.filter { $0.length > 0 }
-    }
-
-    var isFinished: Bool { index == extents.count }
-
-    func read(into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
-        guard !buffer.isEmpty, !isFinished else { return 0 }
-        switch extents[index] {
-        case .recorded(let section):
-            if current == nil {
-                current = try CopyDecompressor(source: source, offset: section.offset, compressedSize: section.length)
-            }
-        case .inline(let bytes):
-            if current == nil {
-                current = try CopyDecompressor(source: DataByteSource(Data(bytes)), offset: 0, compressedSize: UInt64(bytes.count))
-            }
-        case .zero(let count):
-            if zeroRemaining == 0 { zeroRemaining = count }
-            let produced = Int(min(UInt64(buffer.count), zeroRemaining))
-            buffer.baseAddress!.initializeMemory(as: UInt8.self, repeating: 0, count: produced)
-            zeroRemaining -= UInt64(produced)
-            if zeroRemaining == 0 { index += 1 }
-            return produced
-        }
-        let count = try current!.read(into: buffer)
-        if current!.isFinished { current = nil; index += 1 }
-        return count
     }
 }

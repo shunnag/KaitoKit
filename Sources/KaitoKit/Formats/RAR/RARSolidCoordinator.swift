@@ -13,13 +13,10 @@ import Darwin
 
 protocol RARSolidState: AnyObject {
     init(dictionarySize: UInt64) throws
+    /// Window bytes `init(dictionarySize:)` allocates, checked against the
+    /// dictionary limit first. Deliberately without a default: each unpack
+    /// version has its own bounds, and RAR5's 128 KiB minimum is not RAR4's.
     static func allocationSize(for dictionarySize: UInt64) throws -> Int
-}
-
-extension RARSolidState {
-    static func allocationSize(for dictionarySize: UInt64) throws -> Int {
-        try RAR5Decoder.allocationWindowSize(for: Checked.toInt(dictionarySize))
-    }
 }
 
 extension RAR15Decoder.SolidState: RARSolidState {
@@ -28,8 +25,15 @@ extension RAR15Decoder.SolidState: RARSolidState {
 extension RAR20Decoder.SolidState: RARSolidState {
     static func allocationSize(for dictionarySize: UInt64) throws -> Int { RAR20Decoder.windowSize }
 }
-extension RAR29Decoder.SolidState: RARSolidState {}
-extension RAR5Decoder.SolidState: RARSolidState {}
+extension RAR29Decoder.SolidState: RARSolidState {
+    /// The declared size itself, from 64 KiB; `init` requires a power of two.
+    static func allocationSize(for dictionarySize: UInt64) throws -> Int { try Checked.toInt(dictionarySize) }
+}
+extension RAR5Decoder.SolidState: RARSolidState {
+    static func allocationSize(for dictionarySize: UInt64) throws -> Int {
+        try RAR5Decoder.allocationWindowSize(for: Checked.toInt(dictionarySize))
+    }
+}
 
 /// Advances a solid group in archive order and publishes generation-checked
 /// ranges. Forward seeks drain and verify predecessors while retaining state;

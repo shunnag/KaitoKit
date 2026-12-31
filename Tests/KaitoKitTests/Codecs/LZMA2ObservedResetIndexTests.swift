@@ -4,7 +4,7 @@ import XCTest
 
 final class LZMA2ObservedResetIndexTests: XCTestCase {
     typealias RawSource = SevenZipLZMA2ResetIndexTests.RawSource
-    private func decoder(_ source: any ByteSource, size: UInt64, cache: SevenZipLZMA2ResetIndexCache,
+    private func decoder(_ source: any ByteSource, size: UInt64, cache: LZMA2ResetIndexCache,
                          limit: Int = 1000, point: LZMA2ResetPoint? = nil) throws -> LZMA2Decoder {
         let value: LZMA2Decoder
         if let point {
@@ -35,7 +35,7 @@ final class LZMA2ObservedResetIndexTests: XCTestCase {
         for (source, size) in vectors {
             let expected = try LZMA2Decoder.makeDictionaryResetIndex(source: source, offset: 0,
                 compressedSize: source.length, expectedSize: size, maximumPointCount: 1000)
-            let cache = SevenZipLZMA2ResetIndexCache()
+            let cache = LZMA2ResetIndexCache()
             try drain(decoder(source, size: size, cache: cache))
             XCTAssertEqual(cache.observedPoints, expected)
             XCTAssertEqual(cache.observedCoverage, size)
@@ -44,14 +44,14 @@ final class LZMA2ObservedResetIndexTests: XCTestCase {
         let first = try Hex.data("e00011000800003099abddc0cb0700")
         let tail = try Hex.data("c00011000800003099abddc0cb070000")
         let bytes = first + Data([1, 0, 2, 97, 98, 99]) + tail
-        let source = DataByteSource(bytes), cache = SevenZipLZMA2ResetIndexCache()
+        let source = DataByteSource(bytes), cache = LZMA2ResetIndexCache()
         try drain(decoder(source, size: 39, cache: cache))
         XCTAssertEqual(cache.observedPoints, try LZMA2Decoder.makeDictionaryResetIndex(source: source, offset: 0,
             compressedSize: source.length, expectedSize: 39, maximumPointCount: 100))
         XCTAssertEqual(cache.observedPoints.last?.lzmaProperties, 0)
     }
     func testPartialCoverage() throws {
-        let raw = RawSource(chunks: 4, resetChunks: [0, 2]), cache = SevenZipLZMA2ResetIndexCache()
+        let raw = RawSource(chunks: 4, resetChunks: [0, 2]), cache = LZMA2ResetIndexCache()
         try drain(decoder(raw, size: raw.outputSize, cache: cache), bytes: 3 * 65536)
         let points = try LZMA2Decoder.makeDictionaryResetIndex(source: raw, offset: 0,
             compressedSize: raw.length, expectedSize: raw.outputSize)
@@ -68,7 +68,7 @@ final class LZMA2ObservedResetIndexTests: XCTestCase {
         var first = Array(try Hex.data("e00011000800003099abddc0cb070000")); first.removeLast()
         var stateOnly = first; stateOnly.remove(at: 5); stateOnly[0] = 0xa0
         let stream = Data(first + [2, 0, 0, 120] + stateOnly + [0])
-        let source = DataByteSource(stream), cache = SevenZipLZMA2ResetIndexCache()
+        let source = DataByteSource(stream), cache = LZMA2ResetIndexCache()
         try drain(decoder(source, size: 37, cache: cache))
         XCTAssertEqual(cache.observedPoints.count, 1)
         XCTAssertEqual(cache.observedCoverage, 37)
@@ -104,7 +104,7 @@ final class LZMA2ObservedResetIndexTests: XCTestCase {
             }
         }
         XCTAssertTrue(controls.contains { (0x80..<0xa0).contains($0) })
-        let observed = SevenZipLZMA2ResetIndexCache()
+        let observed = LZMA2ResetIndexCache()
         try drain(decoder(packed, size: UInt64(payload.count), cache: observed))
         XCTAssertEqual(observed.observedPoints, try LZMA2Decoder.makeDictionaryResetIndex(source: packed, offset: 0,
             compressedSize: packed.length, expectedSize: UInt64(payload.count)))
@@ -112,13 +112,13 @@ final class LZMA2ObservedResetIndexTests: XCTestCase {
     }
 
     func testRestartExtendsCoverageWithoutDuplicatesOrGaps() throws {
-        let raw = RawSource(chunks: 4, resetChunks: [0, 1, 3]), cache = SevenZipLZMA2ResetIndexCache()
+        let raw = RawSource(chunks: 4, resetChunks: [0, 1, 3]), cache = LZMA2ResetIndexCache()
         try drain(decoder(raw, size: raw.outputSize, cache: cache), bytes: 131072)
         let point = try XCTUnwrap(cache.observedPoints.last)
         try drain(decoder(raw, size: raw.outputSize, cache: cache, point: point))
         XCTAssertEqual(cache.observedCoverage, raw.outputSize)
         XCTAssertEqual(cache.observedPoints.count, 3)
-        let empty = SevenZipLZMA2ResetIndexCache()
+        let empty = LZMA2ResetIndexCache()
         try drain(decoder(raw, size: raw.outputSize, cache: empty, point: point))
         XCTAssertEqual(empty.observedCoverage, 0)
         XCTAssertTrue(empty.observedPoints.isEmpty)
@@ -127,14 +127,14 @@ final class LZMA2ObservedResetIndexTests: XCTestCase {
         for (bytes, size): ([UInt8], UInt64) in [([1, 0, 2, 1, 2, 3, 0], 2),
             ([1, 0, 3, 1], 4), ([0xe0, 0, 2, 0, 20, 0x5d, 0], 3),
             ([0xe0, 0, 2, 0, 20, 0x5d, 0], 2)] {
-            let source = DataByteSource(data: Data(bytes)), cache = SevenZipLZMA2ResetIndexCache()
+            let source = DataByteSource(data: Data(bytes)), cache = LZMA2ResetIndexCache()
             XCTAssertThrowsError(try drain(decoder(source, size: size, cache: cache)))
             XCTAssertTrue(cache.observedPoints.isEmpty)
             XCTAssertEqual(cache.observedCoverage, 0)
         }
     }
     func testPointLimitFreezesAtThirdReset() throws {
-        let raw = RawSource(chunks: 4, resetChunks: [0, 1, 2, 3]), cache = SevenZipLZMA2ResetIndexCache()
+        let raw = RawSource(chunks: 4, resetChunks: [0, 1, 2, 3]), cache = LZMA2ResetIndexCache()
         try drain(decoder(raw, size: raw.outputSize, cache: cache, limit: 2))
         XCTAssertTrue(cache.observationFrozen)
         XCTAssertEqual(cache.observedCoverage, 2 * 65536)

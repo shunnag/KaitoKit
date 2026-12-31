@@ -86,27 +86,23 @@ enum ZipDirectoryLocationResolver {
                 source: source, locatorOffset: locatorOffset, limits: limits)
         }
         let fixed = try readByteRange(source: source, offset: recordOffset, count: ZipRecordSize.zip64EndFixed)
-        var record = ZipByteCursor(fixed)
-        guard try record.readUInt32LE() == ZipSignature.zip64End else {
+        guard let record = ZipEndRecords.ZIP64EndFields(fixed: fixed) else {
             throw KaitoError.malformed("invalid ZIP64 end record")
         }
-        let payloadSize = try record.readUInt64LE()
-        guard payloadSize >= UInt64(ZipRecordSize.zip64EndMinimumPayload) else {
+        guard record.payloadSize >= UInt64(ZipRecordSize.zip64EndMinimumPayload) else {
             throw KaitoError.malformed("undersized ZIP64 end record")
         }
-        let fullRecordSize = try Checked.add(payloadSize, UInt64(ZipRecordSize.zip64EndLeadingFields))
+        let fullRecordSize = try Checked.add(record.payloadSize, UInt64(ZipRecordSize.zip64EndLeadingFields))
         try Checked.size(fullRecordSize, limit: limits.maxMetadataSize)
         guard try Checked.add(recordOffset, fullRecordSize) == locatorOffset else {
             throw KaitoError.malformed("ZIP64 end-record length is inconsistent")
         }
-        _ = try record.readUInt16LE() // 作成元バージョン
-        _ = try record.readUInt16LE() // 展開に必要なバージョン
-        let disk = try record.readUInt32LE()
-        let centralDisk = try record.readUInt32LE()
-        let entriesOnDisk = try record.readUInt64LE()
-        let totalEntries = try record.readUInt64LE()
-        let directorySize = try record.readUInt64LE()
-        let relativeDirectoryOffset = try record.readUInt64LE()
+        let disk = record.diskNumber
+        let centralDisk = record.centralDirectoryDisk
+        let entriesOnDisk = record.entriesOnDisk
+        let totalEntries = record.totalEntries
+        let directorySize = record.centralDirectorySize
+        let relativeDirectoryOffset = record.centralDirectoryOffset
         if let diskLayout {
             guard UInt64(disk) == diskLayout.lastDiskIndex,
                   UInt64(centralDisk) <= diskLayout.lastDiskIndex,

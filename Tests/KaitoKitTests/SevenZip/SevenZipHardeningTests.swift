@@ -1111,8 +1111,8 @@ final class SevenZipHardeningTests: XCTestCase {
 
     private func nextHeaderRange(in bytes: [UInt8]) throws -> Range<Int> {
         guard bytes.count >= 32 else { throw KaitoError.truncated }
-        let offset = try Checked.toInt(littleUInt64(bytes, at: 12))
-        let size = try Checked.toInt(littleUInt64(bytes, at: 20))
+        let offset = try Checked.toInt(bytes.littleEndian(at: 12, as: UInt64.self))
+        let size = try Checked.toInt(bytes.littleEndian(at: 20, as: UInt64.self))
         let start = 32 + offset
         guard start >= 32, start <= bytes.count, size <= bytes.count - start else {
             throw KaitoError.truncated
@@ -1125,28 +1125,8 @@ final class SevenZipHardeningTests: XCTestCase {
         nextHeaderRange: Range<Int>
     ) {
         let nextCRC = CRC32.checksum(Array(bytes[nextHeaderRange]))
-        writeLittleEndian(nextCRC, to: &bytes, at: 28)
+        bytes.putLittleEndian(nextCRC, at: 28)
         let startCRC = CRC32.checksum(Array(bytes[12..<32]))
-        writeLittleEndian(startCRC, to: &bytes, at: 8)
-    }
-
-    private func littleUInt64(_ bytes: [UInt8], at offset: Int) -> UInt64 {
-        var value: UInt64 = 0
-        for index in 0..<8 {
-            value |= UInt64(bytes[offset + index]) << UInt64(index * 8)
-        }
-        return value
-    }
-
-    private func writeLittleEndian(
-        _ value: UInt32,
-        to bytes: inout [UInt8],
-        at offset: Int
-    ) {
-        for index in 0..<4 {
-            bytes[offset + index] = UInt8(
-                truncatingIfNeeded: value >> UInt32(index * 8)
-            )
-        }
+        bytes.putLittleEndian(startCRC, at: 8)
     }
 }

@@ -23,7 +23,8 @@ enum ConstantTime { static func equals(_ a: UInt8, _ b: UInt8) -> Bool { a == b 
 env = dict(os.environ, CLANG_MODULE_CACHE_PATH='/tmp/kaito-wave2-module-cache')
 command = ['swiftc', '-O', '-module-cache-path', env['CLANG_MODULE_CACHE_PATH'],
            '-I', str(root / 'Sources/CBzip2'), str(source / 'Blake2.swift'),
-           str(source / 'CRC64.swift'), str(output / 'ZipCryptoKeys.swift'),
+           str(source / 'CRC64.swift'), str(root / 'Sources/KaitoKit/Core/CPUFeatures.swift'),
+           str(output / 'ZipCryptoKeys.swift'),
            str(root / 'Tests/Measurement/wave2/HotLoopBench.swift'),
            '-o', str(output / 'bench')]
 print(' '.join(command), flush=True)

@@ -36,7 +36,7 @@ enum NameEncodingScorer {
             "cp855": 0.15, "x-mac-ukrainian": 0.05, "x-mac-thai": 0.05,
             "cp861": 0.15, "viscii": 0.15, "tcvn3": 0.15,
         ]
-        /// 採点で読む先頭の scalar 数（1 byte 候補では byte 数）。EncodingDetector の日本語経路の上限と同じ値。
+        /// 採点で読む先頭の scalar 数（1 byte 候補では byte 数）。日本語の二候補の採点と、近い候補を語や文字の並びで見分ける規則も同じ上限を使う。
         static let scoringScalarLimit = 256
     }
 
@@ -238,27 +238,37 @@ enum NameEncodingScorer {
     // 言語名の解決は一度だけ。BMP の所属マスクは候補をまたいで共有する（Documentation/verification/2026-09-14-name-encoding-multilingual.md）。
     static let exemplarLanguages = exemplars.keys.sorted()
     static let exemplarSets = exemplarLanguages.map { exemplars[$0]! }
-    static let basicTraits: [Traits] = (0...0xFFFF).map { makeTraits(UInt32($0)) }
+    static let basicTraits: [Traits] = makeBasicTraits()
     static func traits(_ value: UInt32) -> Traits {
         value <= 0xFFFF ? basicTraits[Int(value)] : makeTraits(value)
     }
-    private static func makeTraits(_ value: UInt32) -> Traits {
-        if (0xD800...0xDFFF).contains(value) {
-            return Traits(scalar: value, category: .surrogate, mainMask: 0, auxiliaryMask: 0, script: .other, letter: false, number: false, mark: false, upper: false, lower: false, vowel: false, bad: true, acute: false, alphabetFlags: [])
-        }
-        let scalar = Unicode.Scalar(value)!
-        let p = scalar.properties
-        let category = ScalarCategory(p.generalCategory)
-        let bad = category == .control || category == .privateUse || category == .unassigned || category == .surrogate
-        let letter = category == .uppercaseLetter || category == .lowercaseLetter || category == .titlecaseLetter || category == .otherLetter || category == .modifierLetter
-        var vowel = vowels.contains(value)
-        if !vowel, script(value) == .latin || script(value) == .greek {
-            if let base = String(scalar).decomposedStringWithCanonicalMapping.unicodeScalars.first {
-                vowel = vowels.contains(base.value)
+    /// 0...0xFFFF の makeTraits を並べた表。所属は scalar ごとに全言語の区間を探さず、各区間を一度だけたどって加える。
+    private static func makeBasicTraits() -> [Traits] {
+        // makeTraits と同じ互換綴りと序数標識。照合する test が違いを見つけられるように、makeTraits とは別に持つ。
+        let compatibleMain: [String: [UInt32]] = [
+            "fa": [0x64A, 0x643], "ro": [0x15E, 0x15F, 0x162, 0x163], "es": [0xAA, 0xBA], "pt": [0xAA, 0xBA],
+        ]
+        var mainMasks = [UInt64](repeating: 0, count: 0x10000)
+        var auxiliaryMasks = mainMasks
+        func insert(_ bit: UInt64, ranges: [UInt32], into masks: inout [UInt64]) {
+            for i in stride(from: 0, to: ranges.count, by: 2) where ranges[i] <= 0xFFFF {
+                for value in ranges[i]...min(ranges[i + 1], 0xFFFF) { masks[Int(value)] |= bit }
             }
         }
-        let number = category == .decimalNumber
-        let mark = category == .nonspacingMark || category == .spacingMark || category == .enclosingMark
+        for (i, set) in exemplarSets.enumerated() {
+            let bit = UInt64(1) << i
+            insert(bit, ranges: set.main, into: &mainMasks)
+            insert(bit, ranges: set.auxiliary, into: &auxiliaryMasks)
+            for value in compatibleMain[exemplarLanguages[i], default: []] { mainMasks[Int(value)] |= bit }
+        }
+        // vowels・acuteVowels・専用字の集合の最大値。これより上の scalar では集合を引かずに済む。
+        let lastListedLetter = vowels.union(acuteVowels).union(southSlavicLetters).union(eastSlavicLetters).max()!
+        return (0...0xFFFF).map {
+            makeTraits(UInt32($0), mainMask: mainMasks[$0], auxiliaryMask: auxiliaryMasks[$0], lastListedLetter: lastListedLetter)
+        }
+    }
+    // NameEncodingTraitsTableTests が basicTraits の全要素をこの定義と照合する。表を速く作るための省略はここでは使わない。
+    static func makeTraits(_ value: UInt32) -> Traits {
         var mainMask: UInt64 = 0
         var auxiliaryMask: UInt64 = 0
         for (i, set) in exemplarSets.enumerated() {
@@ -269,15 +279,39 @@ enum NameEncodingScorer {
             if compatible || contains(value, ranges: set.main) { mainMask |= 1 << i }
             if contains(value, ranges: set.auxiliary) { auxiliaryMask |= 1 << i }
         }
+        return makeTraits(value, mainMask: mainMask, auxiliaryMask: auxiliaryMask, lastListedLetter: .max)
+    }
+    /// 所属の mask を受け取り、残りの field を決める。表と makeTraits が共有するので、OS の Unicode の版によって両者がずれることはない。
+    /// vowels・acuteVowels・専用字の集合は、lastListedLetter より上の scalar では引かない。makeTraits は .max を渡して必ず引く。
+    private static func makeTraits(_ value: UInt32, mainMask: UInt64, auxiliaryMask: UInt64, lastListedLetter: UInt32) -> Traits {
+        if (0xD800...0xDFFF).contains(value) {
+            return Traits(scalar: value, category: .surrogate, mainMask: 0, auxiliaryMask: 0, script: .other, letter: false, number: false, mark: false, upper: false, lower: false, vowel: false, bad: true, acute: false, alphabetFlags: [])
+        }
+        let scalar = Unicode.Scalar(value)!
+        let p = scalar.properties
+        let category = ScalarCategory(p.generalCategory)
+        let bad = category == .control || category == .privateUse || category == .unassigned || category == .surrogate
+        let letter = category == .uppercaseLetter || category == .lowercaseLetter || category == .titlecaseLetter || category == .otherLetter || category == .modifierLetter
+        let listed = value <= lastListedLetter
+        var vowel = listed && vowels.contains(value)
+        if !vowel, script(value) == .latin || script(value) == .greek {
+            if let base = String(scalar).decomposedStringWithCanonicalMapping.unicodeScalars.first {
+                vowel = vowels.contains(base.value)
+            }
+        }
+        let number = category == .decimalNumber
+        let mark = category == .nonspacingMark || category == .spacingMark || category == .enclosingMark
         return Traits(scalar: value, category: category, mainMask: mainMask, auxiliaryMask: auxiliaryMask, script: script(value), letter: letter, number: number, mark: mark,
                       upper: p.isUppercase, lower: p.isLowercase, vowel: vowel, bad: bad,
-                      acute: acuteVowels.contains(value),
-                      alphabetFlags: alphabetFlags(value))
+                      acute: listed && acuteVowels.contains(value),
+                      alphabetFlags: alphabetFlags(value, lastListedLetter: lastListedLetter))
     }
-    private static func alphabetFlags(_ value: UInt32) -> AlphabetFlags {
+    private static func alphabetFlags(_ value: UInt32, lastListedLetter: UInt32) -> AlphabetFlags {
         var flags: AlphabetFlags = []
-        if southSlavicLetters.contains(value) { flags.insert(.southSlavic) }
-        if eastSlavicLetters.contains(value) { flags.insert(.eastSlavic) }
+        if value <= lastListedLetter {
+            if southSlavicLetters.contains(value) { flags.insert(.southSlavic) }
+            if eastSlavicLetters.contains(value) { flags.insert(.eastSlavic) }
+        }
         switch value {
         case 0x44A, 0x42A: flags.insert(.hardSign)
         case 0x449, 0x429: flags.insert(.shcha)
@@ -358,7 +392,7 @@ enum NameEncodingScorer {
         var cp950Decoded = false
         for index in NameEncodingCandidates.all.indices {
             let candidate = NameEncodingCandidates.all[index]
-            if candidate.name == "big5-hkscs", cp950Decoded, !includeHKSCS { continue }
+            if index == NameEncodingCandidates.hkscsIndex, cp950Decoded, !includeHKSCS { continue }
             // 256 bit の存在集合と未定義集合の交差で、復号・採点より先に候補を落とす。
             if candidate.form == .single, (candidate.undefinedBytes & byteEvidence.present) != .zero { continue }
             let text: String
@@ -369,7 +403,7 @@ enum NameEncodingScorer {
                 guard let decoded = candidate.decode(bytes) else { continue }
                 text = decoded
             }
-            if candidate.name == "cp950" { cp950Decoded = true }
+            if index == NameEncodingCandidates.cp950Index { cp950Decoded = true }
             if let previous = equivalentTables[index].first(where: {
                 ($0.differences & byteEvidence.present) == .zero && byCandidate[$0.candidateIndex] >= 0
             }) {
@@ -795,7 +829,7 @@ enum NameEncodingScorer {
 
     static func prior(for candidate: Candidate) -> Double {
         // 候補を追加するときは family 内の順序を明示し、種別だけの既定値で同点にしない。
-        Tuning.priors[candidate.name]!
+        candidate.prior
     }
     // Six CP1254 letters share their bytes with the Icelandic ÐÝÞ/ðýþ in CP1252.
     static func containsTurkishIcelandicAmbiguity(_ bytes: [UInt8]) -> Bool {
@@ -827,21 +861,20 @@ enum NameEncodingScorer {
         _ ranked: [Result], language: String?, samples: () -> [[UInt8]]
     ) -> Int? {
         guard let top = ranked.first else { return nil }
-        let topName = NameEncodingCandidates.all[top.candidateIndex].name
-        let otherName: String
-        switch topName {
-        case "x-mac-cyrillic": otherName = "windows-1251"
-        case "windows-1251": otherName = "x-mac-cyrillic"
+        let otherIndex: Int
+        switch top.candidateIndex {
+        case NameEncodingCandidates.macCyrillicIndex: otherIndex = NameEncodingCandidates.windows1251Index
+        case NameEncodingCandidates.windows1251Index: otherIndex = NameEncodingCandidates.macCyrillicIndex
         default: return nil
         }
-        guard let index = ranked.firstIndex(where: { NameEncodingCandidates.all[$0.candidateIndex].name == otherName }),
+        guard let index = ranked.firstIndex(where: { $0.candidateIndex == otherIndex }),
               top.score - ranked[index].score < Tuning.cyrillicAlphabetTieThreshold else { return nil }
         let hintedAlphabet = language.flatMap { cyrillicExemplarMasks[$0] }
         let mask = hintedAlphabet ?? allCyrillicExemplars
         var commonAlphabet = mask
         let previous = singleByteTraits[top.candidateIndex]
         let preferred = singleByteTraits[ranked[index].candidateIndex]
-        let openings = otherName == "x-mac-cyrillic" ? macCyrillicOpenings : windowsCyrillicOpenings
+        let openings = otherIndex == NameEncodingCandidates.macCyrillicIndex ? macCyrillicOpenings : windowsCyrillicOpenings
         var foundEvidence = false
         for name in samples() {
             guard name.count <= Tuning.scoringScalarLimit else { return nil }
@@ -914,9 +947,9 @@ enum NameEncodingScorer {
         // prior. A language hint or stronger spelling evidence still wins.
         if turkishIcelandicAmbiguity, let top = sorted.first, top.byteCount <= 3 {
             let western = NameEncodingCandidates.all[top.candidateIndex]
-            if ["windows-1252", "iso-8859-15"].contains(western.name),
+            if top.candidateIndex == NameEncodingCandidates.windows1252Index || top.candidateIndex == NameEncodingCandidates.latin9Index,
                lang.map({ !western.languages.contains($0) && $0 != "tr" }) ?? true,
-               let index = sorted.firstIndex(where: { NameEncodingCandidates.all[$0.candidateIndex].name == "windows-1254" }) {
+               let index = sorted.firstIndex(where: { $0.candidateIndex == NameEncodingCandidates.windows1254Index }) {
                 let turkish = NameEncodingCandidates.all[sorted[index].candidateIndex]
                 let difference = Tuning.priorWeight * (prior(for: western) - prior(for: turkish))
                     / (Double(top.byteCount) + Tuning.priorWeight)

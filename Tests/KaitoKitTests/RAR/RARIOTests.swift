@@ -9,14 +9,14 @@ final class RARIOTests: XCTestCase {
         ["stored", "compressed", "solid", "encrypted", "encrypted-compressed", "headers"]
             + (version == 5 ? ["hashed", "encrypted-no-check"] : [])
     }
-    private var baseline: Bool { ProcessInfo.processInfo.environment["RAR_IO_BASELINE"] == "1" }
+    private var baseline: Bool { TestEnvironment.flag("RAR_IO_BASELINE") }
 
     private static func makeFixtures() throws -> URL {
-        let executable = ProcessInfo.processInfo.environment["KAITOKIT_RAR4_EXECUTABLE"]
+        let executable = TestEnvironment.value("KAITOKIT_RAR4_EXECUTABLE")
             ?? "/Users/nagash/.local/opt/rar-6.24/rar"
         try ExternalTool.requireExecutable(executable, requireVariable: nil,
                                           reason: "RAR 6.x is needed to generate -ma4 IO fixtures")
-        let directory = try ProcessInfo.processInfo.environment["RAR_IO_FIXTURES"].map {
+        let directory = try TestEnvironment.value("RAR_IO_FIXTURES").map {
             URL(fileURLWithPath: $0, isDirectory: true)
         } ?? ZipTestSupport.temporaryDirectory(label: "rar-io")
         if FileManager.default.fileExists(atPath: directory.appendingPathComponent("ready-v3").path) {
@@ -228,18 +228,17 @@ final class RARIOTests: XCTestCase {
                 }
             }
         }
-        let environment = ProcessInfo.processInfo.environment
         for (key, value) in records {
             var fields = key.split(separator: "/").map(String.init)
             fields[4] = "false"
             if fields[0] != "headers" { fields[6] = "memory" }
             XCTAssertEqual(value, records[fields.joined(separator: "/")], key)
         }
-        if let path = environment["RAR_IO_RECORD"] {
+        if let path = TestEnvironment.value("RAR_IO_RECORD") {
             try JSONSerialization.data(withJSONObject: records, options: [.sortedKeys, .prettyPrinted])
                 .write(to: URL(fileURLWithPath: path))
         }
-        if let path = environment["RAR_IO_EXPECT"] {
+        if let path = TestEnvironment.value("RAR_IO_EXPECT") {
             let expected = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: URL(fileURLWithPath: path)))
             XCTAssertEqual(Set(records.keys), Set(expected.keys))
             for (key, value) in records { XCTAssertEqual(value, expected[key], key) }

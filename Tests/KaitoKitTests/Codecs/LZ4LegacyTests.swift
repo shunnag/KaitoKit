@@ -8,25 +8,17 @@ final class LZ4LegacyTests: XCTestCase {
     private let blockSize = 8 * 1_024 * 1_024
     private func fixture(_ name: String) throws -> Data { try TestFixtures.base64("lz4-frame/" + name + ".lz4") }
     private func word(_ value: UInt32) -> Data {
-        Data((0..<4).map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) })
+        Data(value.littleEndianBytes)
     }
     private func decode(_ bytes: Data, limits: ReadLimits = ReadLimits()) throws -> Data {
         let decoder = try LZ4FrameDecompressor(source: DataByteSource(bytes), limits: limits)
-        var output = Data(), buffer = [UInt8](repeating: 0, count: 8191)
-        while true {
-            let count = try buffer.withUnsafeMutableBytes { try decoder.read(into: $0) }
-            if count == 0 { break }
-            output.append(contentsOf: buffer.prefix(count))
-        }
+        let output = try drain(decoder, bufferSize: 8191, until: .zeroRead)
         XCTAssertTrue(decoder.isFinished)
         return output
     }
     private func lz4() throws -> String {
-        guard let path = ["/opt/homebrew/bin/lz4", "/usr/local/bin/lz4", "/usr/bin/lz4"]
-            .first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
-            throw XCTSkip("The independent LZ4 CLI is required for this comparison")
-        }
-        return path
+        try ExternalTool.lz4.require(reason: "The independent LZ4 CLI is required for this comparison")
+        return ExternalTool.lz4.path
     }
 
     func testLegacyAndModernConcatenationWithEverySkippableMagic() throws {

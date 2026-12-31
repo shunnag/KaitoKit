@@ -1,6 +1,7 @@
 import Foundation
 
 /// Portable metadata associated with an archive entry.
+@available(*, deprecated, message: "KaitoKit never returns this type. Read the metadata from ArchiveEntry.")
 public struct EntryAttributes: Sendable, Equatable {
     /// Entry modification time, when present.
     public var modificationDate: Date?

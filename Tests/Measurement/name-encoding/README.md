@@ -11,7 +11,7 @@
 | report-name-rule-firing.py | names.tsv・`inbox/name-corpus/raw`・発火の TSV | 発火率の Markdown |
 | report-name-encoding-c.py | `.build` に残した report / runs | 検証記録の比較表 |
 | compare-name-scoring-sharing.py | 共有 ON の report.json と共有 OFF の kaito | 固定の 8 コマンドの stdout が byte 一致するか |
-| profile-name-scoring.py | Text/ の 8 ファイル（計測用のコピーをコンパイル） | `--out-dir/profile`（関数別の時間） |
+| profile-name-scoring.py | Text/ の判定のファイル（計測用のコピーをコンパイル） | `--out-dir/profile`（関数別の時間） |
 | make-name-encoding-fuzz-seeds.py | `Tests/Fixtures/encoding/names-multilingual.tsv` | `Scripts/fuzz/run-mutants.sh` へ渡す seed の ZIP |
 | test-name-corpus.py・test-name-measurement.py | 上の生成器と測定器 | unittest（手で実行する） |
 

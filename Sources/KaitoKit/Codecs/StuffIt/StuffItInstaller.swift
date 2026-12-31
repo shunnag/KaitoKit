@@ -13,12 +13,15 @@ final class StuffItInstaller: Decompressor {
     private var pending = 0
     private var copyDistance = 0
     static let maximumTreeDepth = 16
+    private static let windowMask = 262_143
+    private static func treeCapacity(_ symbols: Int) -> Int { symbols * 38 + 1 }
     var isFinished: Bool { remaining == 0 }
 
     init(input: StuffItPackedInput, size: UInt64, limits: ReadLimits) throws {
         // 主木・距離木・入れ子の meta 木が同時に生存する最大領域を計上する。
-        let nodes = (308 + 75 + Self.maximumTreeDepth * 32) * 38 + 2 + Self.maximumTreeDepth
-        try Checked.size(UInt64(262_144 + nodes * 3 * MemoryLayout<Int>.stride), limit: limits.maxDictionarySize)
+        let trees = StuffItPrefixTree.budget(capacity: Self.treeCapacity(308)) + StuffItPrefixTree.budget(capacity: Self.treeCapacity(75))
+            + UInt64(Self.maximumTreeDepth) * StuffItPrefixTree.budget(capacity: Self.treeCapacity(32))
+        try Checked.size(262_144 + trees, limit: limits.maxDictionarySize)
         self.input = input; remaining = size
         blocks = try input.bits(16, lsb: true)
         history = .allocate(capacity: 262_144); history.initialize(repeating: 0, count: 262_144)
@@ -65,7 +68,7 @@ final class StuffItInstaller: Decompressor {
             } else { lengths.append(absent && value == maximum - 1 ? 0 : value + bias) }
         }
         input.alignToByte()
-        let result = StuffItPrefixTree(capacity: count * 38 + 1)
+        let result = StuffItPrefixTree(capacity: treeCapacity(count))
         var code: UInt64 = 0, previousLength = 0
         for symbol in orderedSymbols(lengths) where lengths[symbol] > 0 {
             let length = lengths[symbol]
@@ -90,35 +93,54 @@ final class StuffItInstaller: Decompressor {
         }
     }
 
+    // 記号が表す最小値。それより前の記号が受け持つ範囲の大きさを順に足した値で、記号の数は木の大きさで決まる。
+    static let lengthBases = bases(count: 308 - 256, first: 4, threshold: 4)
+    static let distanceBases = bases(count: 75, first: 1, threshold: 3)
+    private static func bases(count: Int, first: Int, threshold: Int) -> [Int] {
+        var result = [first]
+        for symbol in 0..<count - 1 { result.append(result[symbol] + 1 << extraBits(symbol, threshold: threshold)) }
+        return result
+    }
+    @inline(__always) private static func extraBits(_ symbol: Int, threshold: Int) -> Int {
+        symbol < threshold ? 0 : (symbol - threshold) / 4
+    }
+
     private func value(_ symbol: Int, distance: Bool) throws -> Int {
-        let threshold = distance ? 3 : 4
-        var base = distance ? 1 : 4
-        for i in 0..<symbol { base += 1 << (i < threshold ? 0 : (i - threshold) / 4) }
-        let extra = symbol < threshold ? 0 : (symbol - threshold) / 4
-        return try base + input.bits(extra, lsb: true)
+        let base = distance ? Self.distanceBases[symbol] : Self.lengthBases[symbol]
+        return try base + input.bits(Self.extraBits(symbol, threshold: distance ? 3 : 4), lsb: true)
     }
 
     func read(into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
         let count = Int(min(UInt64(buffer.count), remaining))
         guard count > 0, let base = buffer.baseAddress else { return 0 }
         let destination = base.assumingMemoryBound(to: UInt8.self)
-        for i in 0..<count {
-            let byte: UInt8
+        var written = 0
+        // 窓には read の終わりにまとめて書く。誤りで抜けるときも、それまでに出力した分だけを残す。
+        defer {
+            appendLZHistory(window: history, windowMask: Self.windowMask, windowPosition: &position,
+                            output: destination, count: written)
+        }
+        while written < count {
             if pending == 0 {
                 if blockRemaining == 0 { try startBlock() }
                 guard let literals, let distances else { throw KaitoError.malformed("StuffIt installer missing trees") }
                 let token = try literals.decode(input, lsb: true)
-                if token < 256 { byte = UInt8(token) }
-                else {
-                    pending = try value(token - 256, distance: false)
-                    copyDistance = try value(distances.decode(input, lsb: true), distance: true)
-                    guard UInt64(pending) <= blockRemaining else { throw KaitoError.malformed("StuffIt installer match extent") }
-                    byte = history[(position - copyDistance) & 262_143]; pending -= 1
+                if token < 256 {
+                    destination[written] = UInt8(token)
+                    written += 1; remaining -= 1; blockRemaining -= 1
+                    continue
                 }
-            } else { byte = history[(position - copyDistance) & 262_143]; pending -= 1 }
-            destination[i] = byte; history[position] = byte; position = (position + 1) & 262_143
-            remaining -= 1; blockRemaining -= 1
+                pending = try value(token - 256, distance: false)
+                copyDistance = try value(distances.decode(input, lsb: true), distance: true)
+                guard UInt64(pending) <= blockRemaining else { throw KaitoError.malformed("StuffIt installer match extent") }
+            }
+            let n = min(pending, count - written)
+            // 距離の記号は窓より大きい値も表す。窓は一周で同じ位置に戻るので、窓の大きさ以下へ折り返しても同じ byte を指す。
+            copyLZMatch(window: history, windowMask: Self.windowMask, windowPosition: position,
+                        distance: ((copyDistance - 1) & Self.windowMask) + 1,
+                        output: destination, outputPosition: written, count: n)
+            written += n; pending -= n; remaining -= UInt64(n); blockRemaining -= UInt64(n)
         }
-        return count
+        return written
     }
 }

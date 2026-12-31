@@ -43,7 +43,10 @@ final class CabReader: FormatReader {
             }
         }
         try cursor.validateRecords(count: header.folderCount, stride: Checked.add(8, folderReserve))
-        var fileCursor = CabCursor(source: source, end: header.cabinetSize, offset: header.filesOffset)
+        // 名前の終端は 4 KiB ずつ先読みして探す。続く CFFILE と同じ窓を通し、同じ範囲を読み直さない。
+        let window = HeaderWindowByteSource(base: source, planner: HeaderReadPlanner(.fixed(16 << 10)),
+                                            maximumReadSize: max(1, Int(clamping: limits.maxMetadataSize)))
+        var fileCursor = CabCursor(source: window, end: header.cabinetSize, offset: header.filesOffset)
         try fileCursor.validateRecords(count: header.fileCount, stride: 17)
         try budget.array(count: header.folderCount, stride: 128)
         try budget.array(count: header.fileCount, stride: 256)
@@ -107,11 +110,11 @@ final class CabReader: FormatReader {
             try checkCancellation(every: index)
             let declared: String.Encoding? = file.attributes & 0x80 != 0 ? .utf8 : nil
             let resolved = declared == .utf8 ? String(decoding: file.name, as: UTF8.self) : names.resolve(file.name)
-            let name = resolved.replacingOccurrences(of: "\\", with: "/")
+            let name = ArchivePath.replacingBackslashes(in: resolved)
             let parts = try ArchivePath.components(of: name, limit: limits.maxPathComponentCount, label: "cab path component count")
             try budget.charge(Checked.mul(UInt64(parts.count), UInt64(MemoryLayout<String>.stride)))
             try budget.charge(Checked.mul(UInt64(name.utf8.count), 2))
-            var specific = ["folder": String(file.folderIndex), "attributes": String(format: "%04x", file.attributes),
+            var specific = ["folder": String(file.folderIndex), "attributes": HexEncoding.lowercase(file.attributes, minimumWidth: 4),
                 "setID": String(header.setID), "cabinetIndex": String(header.cabinetIndex)]
             if let continued = file.continued { specific["continued"] = continued }
             // 継続 sentinel は先頭/末尾 folder に対応するが、単独 cabinet では抽出しない。
@@ -131,6 +134,24 @@ final class CabReader: FormatReader {
         self.entries = entries; self.folders = folders; self.files = files
         self.blocks = blocks; self.folderSizes = folderSizes; nameCodec = names.archiveEncoding
         hasNextCabinet = header.flags & 2 != 0
+    }
+
+    private init(source: any ByteSource, entries: [ArchiveEntry], nameCodec: ArchiveNameEncoding?, folders: [CabFolder], files: [CabFile],
+                 blocks: [[CabDataBlock]], folderSizes: [UInt64], hasNextCabinet: Bool) {
+        self.source = source
+        self.entries = entries
+        self.nameCodec = nameCodec
+        self.folders = folders
+        self.files = files
+        self.blocks = blocks
+        self.folderSizes = folderSizes
+        self.hasNextCabinet = hasNextCabinet
+    }
+
+    func reopened(options: ReaderOptions) -> sending (any FormatReader)? {
+        // 一覧と block の位置は不変。folder の復号器は reader ごとに持つ。
+        CabReader(source: source, entries: entries, nameCodec: nameCodec, folders: folders, files: files,
+                  blocks: blocks, folderSizes: folderSizes, hasNextCabinet: hasNextCabinet)
     }
 
     func stream(for entry: ArchiveEntry, limits: ReadLimits) throws -> EntryStream {
@@ -176,7 +197,7 @@ final class CabReader: FormatReader {
         private let folder: CabFolder
         private let outputSize, dictionarySizeLimit: UInt64
         private let folderContinues: Bool
-        private var decoder: (any CabFolderDecoder)?
+        private var decoder: CabFrameWalker?
         private var generation: UInt64 = 0
 
         init(source: any ByteSource, blocks: [CabDataBlock], folder: CabFolder,
@@ -198,16 +219,20 @@ final class CabReader: FormatReader {
             if length > 0, decoder == nil || offset < decoder!.position {
                 // 新しい辞書の確保前に旧辞書を解放する。初期化が失敗すればこの呼出しも失敗し、次回は再構築する。
                 decoder = nil
-                if folder.method == 3 {
-                    decoder = try LZXFolderDecompressor(source: source, blocks: blocks, windowBits: folder.windowBits,
-                        outputSize: outputSize, dictionarySizeLimit: dictionarySizeLimit, folderContinues: folderContinues)
-                } else {
-                    let quantum = folder.method == 2 ? try QuantumDecoder(windowBits: folder.windowBits) : nil
-                    decoder = CabBlockDecompressor(source: source, blocks: blocks, stored: folder.method == 0, quantum: quantum)
-                }
+                decoder = CabFrameWalker(source: source, blocks: blocks, codec: try makeCodec())
             }
             return SolidRangeDecompressor(coordinator: self, generation: generation,
                 offset: offset, end: end, entryIndex: entryIndex)
+        }
+
+        private func makeCodec() throws -> any CabFrameCodec {
+            switch folder.method {
+            case 0: return CabStoredCodec()
+            case 2: return try CabQuantumCodec(windowBits: folder.windowBits)
+            case 3: return try CabLZXCodec(windowBits: folder.windowBits, outputSize: outputSize,
+                                           dictionarySizeLimit: dictionarySizeLimit, folderContinues: folderContinues)
+            default: return CabMSZIPCodec()
+            }
         }
 
         func read(generation expected: UInt64, offset: inout UInt64, end: UInt64,

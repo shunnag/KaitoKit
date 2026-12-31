@@ -164,7 +164,7 @@ final class ZipParallelSafetyTests: XCTestCase {
     }
 
     func testReviewerXZBombWhenProvided() throws {
-        guard let path = ProcessInfo.processInfo.environment["KAITO_KE2_XZ_BOMB"] else {
+        guard let path = TestEnvironment.value("KAITO_KE2_XZ_BOMB") else {
             throw XCTSkip("Set KAITO_KE2_XZ_BOMB to run the external 2 GiB decoded XZ probe")
         }
         let bytes = try Data(contentsOf: URL(fileURLWithPath: path))

@@ -10,15 +10,15 @@ struct SevenZipEditState: Sendable {
     var filePropertyOrder: [UInt8] = []
     var unrepresentedReason: SevenZipEditUnrepresentedReason?
 
+    /// next header の種類。main streams と file の数に依らず求まる。
+    var header: SevenZipEditHeader {
+        guard let encodedStreams else { return .plain }
+        return .encoded(folders: Self.folders(encodedStreams),
+                        packRanges: Self.packs(encodedStreams).map(\.range))
+    }
+
     func snapshot(streams: SevenZipStreamsInfo?) -> SevenZipEditingSnapshot {
         let packs = Self.packs(streams)
-        let header: SevenZipEditHeader
-        if let encodedStreams {
-            header = .encoded(folders: Self.folders(encodedStreams),
-                              packRanges: Self.packs(encodedStreams).map(\.range))
-        } else {
-            header = .plain
-        }
         return SevenZipEditingSnapshot(
             baseOffset: baseOffset, versionMajor: versionMajor, versionMinor: versionMinor,
             nextHeaderRange: nextHeaderRange, header: header, plainHeaderLength: plainHeaderLength,

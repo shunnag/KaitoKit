@@ -42,13 +42,7 @@ final class ZipReader: FormatReader {
         }
 
         static func asWrongPassword(_ error: Error) -> Error {
-            guard let kaito = error as? KaitoError else { return error }
-            switch kaito {
-            case .malformed, .truncated, .checksumMismatch:
-                return KaitoError.wrongPassword
-            default:
-                return error
-            }
+            KaitoError.wrongPasswordIfStructural(error)
         }
     }
 
@@ -76,6 +70,7 @@ final class ZipReader: FormatReader {
     // 通常の読取は payload 終端まで検証する。descriptor を含む検証の進捗は分離する。
     private var validatedRawRangePosition = -1
     private var password: String?
+    /// HMAC の検証を通った鍵。salt は entry ごとに違うので件数は制限しない。鍵の数は、reader が record を既に持つ entry の数で抑えられる。
     private var aesDerivedKeyCache: [WinZipAESKeyCacheKey: WinZipAESDerivedKeys] = [:]
     private var aesKeyLookAhead: ZipAESKeyLookAhead?
     private var lastStreamIndex = -1
@@ -172,20 +167,16 @@ final class ZipReader: FormatReader {
             aesKeyLookAhead?.reset()
             aesKeyLookAhead = nil
             lastStreamIndex = -1
+            // 以前の password から導出した鍵は残さない。
+            aesDerivedKeyCache.removeAll(keepingCapacity: false)
         }
         self.password = password
     }
 
     func stream(for entry: ArchiveEntry, limits: ReadLimits) throws -> EntryStream {
-        guard entry.index >= 0,
-              entry.index < records.count,
-              entries[entry.index] == entry else {
-            throw KaitoError.notFound("zip entry index \(entry.index)")
-        }
-
+        let record = records[try recordIndex(of: entry, label: "zip")]
         let sequential = entry.index == lastStreamIndex + 1
         if !sequential { aesKeyLookAhead?.reset() }
-        let record = records[entry.index]
         let local = try localRecord(at: entry.index, limits: limits)
         let stream = try makeStream(record: record, entry: entry, local: local, limits: limits,
                                     aesKey: nil, storedOnly: false)
@@ -322,11 +313,7 @@ final class ZipReader: FormatReader {
     }
 
     func rawRecord(for entry: ArchiveEntry, limits: ReadLimits) throws -> RawEntryRecord? {
-        guard entry.index >= 0,
-              entry.index < records.count,
-              entries[entry.index] == entry else {
-            throw KaitoError.notFound("zip entry index \(entry.index)")
-        }
+        try recordIndex(of: entry, label: "zip")
         guard !entry.isIncomplete else { return nil }
         let (record, local, end) = try validatedRawRecord(at: entry.index, limits: limits)
         var specific = entry.formatSpecific

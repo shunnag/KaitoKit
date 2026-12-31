@@ -133,12 +133,12 @@ streaming 検証契約:
 
 | directory | 規則 |
 |---|---|
-| `Core/` | 形式を知らない基盤。`ByteSource` とその view、`Checked` 算術、`ReadLimits`、`KaitoError`、bit reader、固定幅 field(`ByteFields`)、日時(`Timestamps`)、metadata 予算、path の分割、ASCII 数字、CRC・XXH・Blake2・CommonCrypto の境界、AES-CBC の random access 復号(`AESCBCRandomAccess`)、C library wrapper の入力補充(`ChunkedSourceInput`)、cancel 確認の間隔 |
+| `Core/` | 形式を知らない基盤。`ByteSource` とその view、`Checked` 算術、`ReadLimits`、`KaitoError`、bit reader、固定幅 field(`ByteFields`)、日時(`Timestamps`)、metadata 予算、path の分割、ASCII 数字、CRC・XXH・Blake2・CommonCrypto の境界、AES-CBC の random access 復号(`AESCBCRandomAccess`)、C library wrapper の入力補充(`ChunkedSourceInput`)、cancel 確認の間隔、header の窓(`HeaderWindowByteSource`、3.3)、並列復号の実行枠と予算(`LeafDecodePool`・`ParallelDecodeMemoryBudget`、「並列 decoder の予約と葉の実行枠」)、16 進表記(`HexEncoding`)、少数の値を覚える `BoundedFIFOCache`、CPU 命令の判定(`CPUFeatures`) |
 | `Model/` | 公開の値型と `@_spi` の snapshot(`ArchiveEntry`、`ArchiveFormat`、`RawEntryRecord`、`ZipRawRecordLayout`、`TarEditingSnapshot`、`SevenZipEditingSnapshot`、`LHARawLayout`) |
 | `Reader/` | façade と巻の組み立て。`ArchiveReader`(entry 操作と再オープン)、`FormatReaderFactory`(検出・reader 生成・圧縮 container staging)、`OpenedArchiveInput`(byte・名前ヒント・実巻 identity)、`EntryStream`、`Extractor` と dirfd API、`ReaderOptions`、巻 set、`TarSplice/`(圧縮 tar の splice 検証) |
-| `Text/` | 名前の文字コード判定。`EncodingDetector`、`JapaneseNameEncodingResolver`、`NameEncodingScorer` とその extension file `NameEncodingScorer+LetterRules` / `NameEncodingScorer+NameOrthography`、`PathComponentSplitter`。`LanguageExemplars.swift` は `Scripts/generate/` が生成する表 |
-| `Formats/<形式>/` | container の reader。`Reader` / `Structures` / `Parser` / `Publisher` / `Coordinator` / `Crypto` の語を形式をまたいで同じ意味で使う。`FormatDetector` は順序、`<形式>SignatureScanner` は署名走査。`MacEnvelope/`(MacBinary・AppleSingle・BinHex の封筒)、`AppleDouble/`、`HFSPlus/`、`Cab/` の folder decoder もここ。`RAR/RARSolidCoordinator` は RAR4・RAR5 共通の generic な solid coordinator、`SingleFile/CompressedNaming` は圧縮単一 file の接尾辞の表 |
-| `Codecs/<方式>/` | `Decompressor` に適合する復号器と、その bit reader・表。hot path。命名・comment・定数以外は触らない(2026-09-29: C library の wrapper は chunk ごとの入力補充を `Core/ChunkedSourceInput` に任せる。復号 loop は不変)。`LZWindowCopy.swift` は LHA・RAR が共有する窓コピー、`OkumuraLZSSSeeds.swift` は LArc・LZHUF・StuffIt LZAH が共有する初期化値、`SevenZipFilters/` は 7z 専用の filter、`PPMd/VariantH/`（PPMd7 = var.H、7z・RAR の range decoder を含む）と `PPMd/VariantI/` は二つの PPMd 変種 |
+| `Text/` | 名前の文字コード判定。`EncodingDetector`、`JapaneseNameEncodingResolver`、`NameEncodingScorer` とその extension file `NameEncodingScorer+LetterRules` / `NameEncodingScorer+NameOrthography`。`PathComponentSplitter` は ZIP と 7z の名前を component に分ける。`LanguageExemplars.swift` は `Scripts/generate/` が生成する表 |
+| `Formats/<形式>/` | container の reader。`Reader` / `Structures` / `Parser` / `Publisher` / `Coordinator` / `Crypto` の語を形式をまたいで同じ意味で使う。`FormatDetector` は順序、`<形式>SignatureScanner` は署名走査。`MacEnvelope/`(MacBinary・AppleSingle・BinHex の封筒)、`AppleDouble/`、`HFSPlus/`、`Cab/` の `CabFrameWalker`(CFDATA 列の読み取り)と `CabFrameCodec`(方式ごとの展開)もここ。`RAR/RARSolidCoordinator` は RAR4・RAR5 共通の generic な solid coordinator、`RAR/RAR4SolidDecoding` は RAR4 の unpack version ごとの solid decoder を同じ手順で扱う型、`SingleFile/CompressedNaming` は圧縮単一 file の接尾辞の表 |
+| `Codecs/<方式>/` | `Decompressor` に適合する復号器と、その bit reader・表。hot path。命名・comment・定数以外は触らない(2026-09-29: C library の wrapper は chunk ごとの入力補充を `Core/ChunkedSourceInput` に任せる。復号 loop は不変)。`LZWindowCopy.swift` は LHA・RAR が共有する窓コピー、`OkumuraLZSSSeeds.swift` は LArc・LZHUF・StuffIt LZAH が共有する初期化値、`ByteRunDecompressor` は ISO 9660・UDF・HFS+・CFB の不連続な byte 範囲をつなぐ読み取り、`SevenZipFilters/` は 7z 専用の filter、`PPMd/VariantH/`（PPMd7 = var.H、7z・RAR の range decoder を含む）と `PPMd/VariantI/` は二つの PPMd 変種 |
 | `KaitoKitCompat/` | XADMaster 形の façade `KaitoArchive` と、複写器・hard link 展開の型 |
 | `kaito/` | CLI。`Commands/` に command ごとの file、`ArgumentCursor` が引数を読む |
 
@@ -153,7 +153,21 @@ LHA と tar も RAR の Parser / Publisher と同じ役割に合わせる。
 書庫全体の名前判定後に公開値を作る。pending を一件ずつ解放し、匿名 member の物理位置と公開 index は別々に保つ。
 `TarParser` は pax / GNU / sparse と本文境界を読み、`TarEntryPublisher` が名前・link・metadata 上限と
 過去の hard link 参照を検証する。編集 snapshot の header 復元は `TarEditingLayoutRestorer` が担当する。
-`TarReader` は保持済みの record から stream を開く。`reopen()` は entries・record・layout の不変値を共有し、再解析しない。
+`TarReader` は保持済みの record から stream を開く。
+
+`reopen()` は entries・record・layout の不変値を共有し、再解析しない。対象は ZIP、7z、tar、LHA、ARJ、RAR4、RAR5、CAB、CHM、
+WIM、xar、cpio、ar、ISO 9660、UDF、ASAR、Apple Archive、RPM、CFB、MacBinary / AppleSingle / BinHex、中身が HFS+ の DMG。
+StuffIt、StuffIt X、RAR 1.3、単一 file の圧縮、中身が ISO 9660 / UDF の DMG は source から開き直す。
+復号の途中の状態と stream は共有しない。共有する形式ごとの違いは次のとおり。
+
+- 圧縮された Apple Archive を除き、`reopen()` は source を読まない。最初の open の後に source が切り詰められたり読めなくなったりした
+  場合、エラーは `reopen()` ではなく、その範囲を読んだ時に出る。既定の `.persistent` は file の大きさや更新時刻を照合しないので、
+  内容だけの書き換えは、構造や checksum の検査に掛からなければ検出されない。`.bounded` は、手放した handle を開き直す時に
+  これらを照合し、違えば `io(ESTALE)` にする。
+- RPM の payload と BinHex の fork は、開いた時に展開・復号した byte 列を共有する。開いた後に source が変わっても読み直さない。
+- DMG は chunk の cache を空から始める。WIM は開き直しで渡した `decodeThreads` を使う。
+- 圧縮された Apple Archive は復号 stream を開き直し、長さが違えば
+  `malformed("Apple Archive stream length changed on reopen")` にする。
 
 `FormatReaderFactory` は初回 open の形式選択と staging だけを担当する。`ArchiveReader` が独立して持つ
 password・出力合算枠・展開先の inode 記録は共有しない。圧縮 tar / cpio の展開済み source は
@@ -166,6 +180,25 @@ LHA の DOS drive / root を取り除く表示名の規則とは別物なので�
 LHA level 0 / 1 の DOS 日時も parse 単位の `DOSTimestampDecoder` を使い、不正な値は従来どおり nil にする。
 復号 hot loop・定数表・公開 API は変更しない。検証と計測は
 [reader 責務整理の記録](verification/2026-09-30-reader-responsibilities.md) にまとめる。
+
+### 3.3 header の窓（2026-12-30）
+
+書庫の中に散らばる header を順に読む parser は、`HeaderWindowByteSource` を通して source を読む。窓に入っている header には
+新しい読み出しを発行しない。LHA、ARJ、RAR4、RAR5、cpio、ar、CAB の file 表（CFFILE）と、入力の遅延が `.high` の tar が使う。
+窓は open の間だけ持ち、entry の本文は通さない。
+
+- 遅延が `.high` でない時は 16 KiB 固定。CAB は遅延に依らずこの大きさ。
+- 遅延が `.high` の時、最初の窓は source が 1 MiB 以下なら全体、それより大きければ 16 KiB（tar は 4 KiB）。以後は直近 4 個の
+  header の間隔の中央値（tar は 8 個を見た後の最大値）が 64 KiB 以下（RAR4 は 256 KiB 以下）の時だけ、
+  間隔の 64 倍を 256 KiB〜1 MiB に収めた大きさに広げる。
+- RAR4 以外は、base への一回の要求を `maxMetadataSize` 以下に抑える（tar の下限は 4 KiB）。投機的な窓もこの大きさを超えない。
+
+窓は parser が求めていない byte も読むので、その失敗は報告しない。読めた分が求めを覆えばそれを窓にし、覆わなければ求められた byte
+だけを読み直して、その結果かエラーを返す。失敗した範囲の終わりまでは先読みをせず、同じ範囲を header ごとに読み直さない。
+取消しはそのまま伝える。parser 自身が大きく求める読み取り（RAR5 の 16 KiB、tar の 4 KiB、ARJ の先頭の探索）の失敗は、そのまま失敗になる。
+
+本文が 16 KiB より大きい member では、header だけを読むより多くの byte を読む。隣の header が窓に入らない書庫では、読み出しの回数が
+減らないまま一回が大きくなり、遅くなる場合がある。計測は[読み取りと復号の見直しの記録](verification/2026-12-30-refactoring.md)に置く。
 
 ## 4. 性能の目標値(Scripts/bench results-2026-08-27、M4 Max、XADMaster final)
 
@@ -531,8 +564,8 @@ encoding style と checksum style は大小文字を区別せず照合する(同
 xar は hard link の実体を参照より後ろに置くため、`Extractor` と compat 層にあった
 「target は自分より前の index」という前提を外した。安全性は index の前後ではなく、
 `trustedTargets` にこの reader が同じ root へ展開した inode があることで担保する。
-前方参照の遅延は 1 entry 単位の `ArchiveReader.extract` を呼ぶ側の責務とし、
-doc comment に明記した。`linkPath` と `hardLinkTargetIndex` は同じ entry を指す。
+1 entry 単位の `ArchiveReader.extract` を呼ぶ側は `ArchiveReader.extractionOrder()` の順に渡す。
+この順は、実体が後ろにある hard link を、resource fork と directory 以外の entry の後に置く。`linkPath` と `hardLinkTargetIndex` は同じ entry を指す。
 検証値・再実行手順は [xar 検証記録](verification/2026-09-09-xar.md)。
 
 追補(2026-09-09): `mtime` の解析は二段構えにした。`yyyy-MM-ddTHH:mm:ss`(+ 任意の `Z`)の
@@ -693,7 +726,7 @@ cabextract バイナリは生成器の入力と展開後のバイト列を照合
 11. block size 0、folder 残量を超える宣言、block サイズ総和との不一致、途中で尽きた入力、
     frame 終端に余る完全な圧縮 word は truncated / malformed とする。
 
-`CabFolderDecoder` が既存 MSZIP と `LZXFolderDecompressor` の interface を共通化する。
+`CabFrameWalker` が CFDATA 列の読み込み・checksum・読み飛ばしを受け持ち、方式ごとの展開は `CabFrameCodec`（stored・MSZIP・Quantum・LZX）が持つ。
 LZX は先行 frame を復号して辞書を再構築するが、checksum の検査範囲は従来どおり
 当該 entry が消費する CFDATA のみ。空 entry は復号を起動せず、folder の切替時は直前の辞書を解放する。
 
@@ -1053,7 +1086,7 @@ RAR 関連 source file ごとの実装入力は次のとおり。表の「black-
 | source file | 参照した仕様・挙動 |
 |---|---|
 | `Sources/KaitoKit/Formats/FormatDetector.swift`・`Formats/RAR/RARSignatureScanner.swift` | RAR4 signature は bitplane/rar-research、RAR5 signature は RARLab technote。SFX の探索上限は task 要件 |
-| `Sources/KaitoKit/Formats/RAR/RAR4Reader.swift`・`RAR4VolumeParser.swift`・`RAR4EntryPublisher.swift`・`RAR4Structures.swift`・`RARSolidCoordinator.swift`(2026-09-29 に RAR5 版を generic 化し RAR4 と共有) | bitplane/rar-research の RAR 1.5-4.x note、BSD-2 libarchive `archive_read_support_format_rar.c` の header traversal / optional-field order / Unicode name / timestamp の挙動だけ、RAR 7.23 black-box |
+| `Sources/KaitoKit/Formats/RAR/RAR4Reader.swift`・`RAR4VolumeParser.swift`・`RAR4EntryPublisher.swift`・`RAR4Structures.swift`・`RARSolidCoordinator.swift`(2026-09-29 に RAR5 版を generic 化し RAR4 と共有)・`RAR4SolidDecoding.swift`(`RAR4Reader.swift` から分離) | bitplane/rar-research の RAR 1.5-4.x note、BSD-2 libarchive `archive_read_support_format_rar.c` の header traversal / optional-field order / Unicode name / timestamp の挙動だけ、RAR 7.23 black-box |
 | `Sources/KaitoKit/Formats/RAR/RAR13Reader.swift`・`RAR13Crypto.swift`・`RAR13VolumeLocator.swift` | bitplane/rar-research の RAR13_FORMAT_SPECIFICATION、RAR 1.402 実書庫と UNRAR 7.23 展開の black-box vector。main header のみの solid 指定、旧暗号、packed / stored comment、`RSFX` と MZ 画像サイズによる SFX 検出、old `.r00` の payload 連結も実書庫で確認 |
 | `Sources/KaitoKit/Codecs/RAR/RAR15Decoder.swift` | bitplane/rar-research の RAR13_FORMAT_SPECIFICATION §6、RAR 1.54 実書庫と UNRAR 7.23 展開の black-box vector、独自 encoder が生成し UNRAR で検証した fixture。第三者 decoder source は不使用 |
 | `Sources/KaitoKit/Codecs/RAR/RAR29Decoder.swift`・`RAR3FilterToken.swift` | bitplane/rar-research §§18-20、同 libarchive RAR4 file の block/table transition・match・RAR3 standard-filter 挙動だけ、RAR 3.00 生成物と RAR 7.23 展開の black-box vector |
@@ -1189,7 +1222,7 @@ Apple Archive の CKS・DAT の共有・上限・検出）は書き直した。�
   `openat(O_CREAT|O_EXCL|O_NOFOLLOW)` で空 data ファイルを作る。symlink / directory は拒否し、
   上書き禁止時は `O_TRUNC` 前に fork の `fstat.st_size` を検査する。属性と抽出 provenance は
   data inode に帰属させ、通常ファイルの検証後 `renameat` は変更しない。
-  CLI は data / hardlink → resource → 深い directory の順に展開する。
+  CLI は `extractionOrder()` の順（data / hardlink → resource → 深い directory）に展開する。
   classic / SIT5 の `name` は reader で `pathComponents` を結合した完全な相対パスとし、
   一覧・Compat・展開へ同じ親階層を渡す。Extractor に書庫形式ごとの path 分岐は持たせない。
   書庫の判定が Shift_JIS で CP932 から単名 fallback へ落ちた名だけ CoreFoundation の
@@ -1756,7 +1789,7 @@ header の KDF 予算と StuffIt X の既定値は据え置く。StuffIt 5 の�
 
 - パスの構成要素と包含判定は UTF-8 の `/` byte で扱う。Swift の grapheme 境界による
   `String.split` / prefix 判定では slash に続く結合文字を分離できないため、すべての reader と
-  展開層で byte 境界を使用する。dirfd の一回の `openat` に separator / NUL を含む成分を渡さない。
+  展開層で byte 境界を使用する。`\` から `/` への変換、directory を表す末尾の `/`、旧形式の区切り（`|`・`:`）も byte で探す。dirfd の一回の `openat` に separator / NUL を含む成分を渡さない。
   互換 API の hard-link staging / relocation も同じ byte 境界を使う。
 - symlink target は link の親を基準に各段階の深さを検査し、root を一度でも越える場合は拒否する。
   `a/..` は字句的に消さず、既存の `a` が symlink なら `O_NOFOLLOW` で拒否する。
@@ -1961,8 +1994,8 @@ NFC 正規化し、内容は展開木の全ファイルの SHA-256 で比較す�
   同じ先読みを再利用する。先読み容量は `min(16 KiB, options.limits.maxMetadataSize)`。
   メタデータ上限 0 でも元のヘッダ検証エラーを返すため、scalar 読取り用の最小 1 byte は
   保持する。書庫の申告サイズに基づく新たな確保はない。public `ByteReader` の容量と
-  API は従来どおり。公開時に必要な formatSpecific の hex 文字列は、同じ値を Swift の
-  radix 変換で作り、Foundation の `String(format:)` を避けた。
+  API は従来どおり。公開時に必要な formatSpecific の hex 文字列は Swift の radix 変換か
+  `HexEncoding` で作り、Foundation の `String(format:)` を使わない。
 - ゼロ埋めの特定: `sample <pid> 5 1` は環境のプロセス検査制限で失敗したため、一時的な
   dyld interpose 計測ライブラリで malloc / calloc / bzero のサイズ別回数と backtrace、
   pread の回数・要求 byte 数を採取した（計測コードは配布物に含めない）。100 回の open で
@@ -2074,7 +2107,7 @@ CRC は `(B XOR c) * x^-n mod Q` となる。
 `Sources/CBzip2/CRC16Folding.h` は既存の private C module を介して命令 intrinsic を使うための
 header-only helper。`shim.h` に include を 1 行追加し、Package.swift / product / binary target
 を変えない。arm64 は PMULL feature、x86_64 は CPUID leaf 1 ECX bit 1 を実行時に判定し、
-Swift の immutable static で一度だけキャッシュする。arm64 の照会失敗・未対応値は false。
+`Core/CPUFeatures.swift` の immutable static が process で一度だけ評価して保持する。arm64 の照会失敗・未対応値は false。
 対象命令を使う helper にだけ `target("aes")` / `target("pclmul")` と `noinline` を指定し、
 未対応 CPU で呼ばれない境界を保つ。x86 は AVX を要求しない legacy PCLMULQDQ を使用する。
 64 bytes 未満、および対象命令が無い場合は現行 slice-by-eight にフォールバックする。
@@ -2174,6 +2207,8 @@ dispatch の固定費は残り、16 bytes は 2.179 → 1.983 GB/s（約 0.73 ns
 header の符号化、開始 header の version と範囲を記録する。名前の byte 配列は公開 entry と共有する。
 folder graph は既存の解析結果を使い、`sevenZipEditingSnapshot()` を呼んだ時に SPI 値へ写す。
 snapshot は Sendable の値で source を持たず、accessor は読取り・password 要求・取消し検査を行わない。
+`sevenZipHeaderIsEncrypted()` は `sevenZipEditingSnapshot()?.header.isEncrypted` と同じ値を、main streams と file の値を作らずに返す。
+snapshot が nil になる条件では、これも nil。
 `reopen()` は生値の記録を共有し、source の再読や記述子の追加を行わない。
 
 全範囲は 7z 署名を原点とし、SFX の prefix は `baseOffset` に分離する。
@@ -2190,7 +2225,7 @@ packed input を直接読む 1 入力・1 出力の AES coder に限り、その
 直接 AES に入らない input は `malformed`、password が無ければ `passwordRequired`。
 展開と出力 CRC の照合は行わず、誤った password を検出しない。
 
-SPI の型と accessor は P5 §0.2 の宣言だけを追加し、公開 API とその init は維持する。
+公開 API とその init は SPI の追加で変えない。
 凍結した 33 fixture と変更前の公開値 golden、構造・AES の独立した期待値、release の 10 万件計測は
 [検証記録](verification/2026-09-26-sevenzip-edit-layout.md)を参照。
 
@@ -2251,11 +2286,11 @@ span が `min(4 KiB, 実効容量)` 以下の record だけをまとめる。SFX
 `ByteSource.read(into:at:)` のみを使い、短い read は繰り返す。throw / 0 以下 / 残りを超える返り値では
 この reader の先読みを止め、従来の exact read が返す値・エラーを採る。reopen は方針だけを引き継ぎ、窓と可変 cache は空から始める。
 
-CD 解析ごとの 8 枠 FIFO cache が `formatSpecific` を COW で共有する。key は実方式、versionMadeBy、flags、
+CD 解析ごとの 8 枠 FIFO cache（`BoundedFIFOCache`。hit しても順は変わらない）が `formatSpecific` を COW で共有する。key は実方式、versionMadeBy、flags、
 暗号種別、AES strength、symlink の有無。論理 metadata の費用は共有時も全 entry に従来どおり課金する。
 rawRecord と AppleDouble が辞書を追加編集しても、共有元の公開値は変わらない。
 
-pathComponents は連続した UTF-8 storage を一回走査し、直前と同じ directory prefix の配列を再利用する。
+pathComponents は `PathComponentSplitter`（7z と共有）が作る。連続した UTF-8 storage を一回走査し、直前と同じ directory prefix の配列を再利用する。
 prefix は長さと byte 列で比べ、NFC / NFD を同一視する String の等価比較は使わない。
 連続 storage がない bridged String は従来の split 式を使う。空の要素を省く規則と path component の上限は維持する。
 
@@ -2364,6 +2399,7 @@ libbz2 は bit 位置から再開できないので、復帰は失敗した run 
 
 投入数 W は要求並列数と、予約予算から走査分（圧縮上限 × 4 + 1 MiB + 10 byte）を引いて
 1 job の圧縮・出力上限の和（最大 24 MiB）で割った値の小さい方。W < 2 では直列で処理する。
+予約は、走査分と W 個の job の分まで縮めて残りをすぐ返す。
 RLE により 1 block の出力は level × 100,000 byte を超え得る。予約上限を変えず、出力は 256 KiB ずつ必要な分だけ確保する。
 内部の Diagnostics で worker 数と領域予約を計数する。
 待機は 50 ms ごとに既存と同じ CancellationError を検査する。deinit / 取消しは放棄を通知し、worker は
@@ -2371,17 +2407,22 @@ RLE により 1 block の出力は level × 100,000 byte を超え得る。予�
 
 圧縮 tar / cpio の xz staging も並列化する（2026-09-29、`ParallelXZDecompressor`）。仕事の表は走査ではなく `XZResourceValidator` が
 検証した block の表（`XZStreamLayout`）から作るので、偽の境界も直列への「復帰」もない。job は連続した block の run で、出力の合計が
-16 MiB を超えない範囲でまとめる（それより大きい block は単独）。GyoshukuKit が大きな member の前に置く 512 byte の header だけの block は
+下記の目標を超えない範囲でまとめる。GyoshukuKit が大きな member の前に置く 512 byte の header だけの block は
 こうして隣の block と同じ job になる。worker は run を stream header + block の byte 範囲 + 合成した Index / footer
-（`XZSyntheticStream`、継ぎの検証と共有）の独立した stream として従来の直列 `XZDecompressor` に渡し、期待 size + 1 byte の領域に復号して
-size と終端が一致したときだけ成功とする。合成した Index では元の Index の CRC32 が検査されないので、最後の job が元の Index の CRC32 を確かめる。
-job ごとの保持量 = 出力 + 圧縮 byte とし、W = clamp(512 MiB / 保持量 − 2, 1, min(8, activeProcessorCount))。W < 2、block が 1 つ、
-連結 stream のときは従来の `XZDecompressor` にそのまま渡す（`xz -T1` の出力や `xz -9 -T0` の 192 MiB block はここに落ちる）。
+（`XZSyntheticStream`、継ぎの検証と共有）の独立した stream に組み直した時と同じ結果を返す。LZMA2 だけの chain は KaitoKit の LZMA2 decoder で
+期待 size の領域へ直接復号し、失敗した job とほかの filter を含む chain は、組み直した stream を `XZDecompressor`（Compression）で復号して
+その結果を採る。size と終端が一致したときだけ成功とする。最後の job が元の Index の CRC32 を確かめる。
+job ごとの保持量 = 出力 + 圧縮 byte。job の出力の目標は、最大の block・1 MiB・「16 MiB と、全体の出力 ÷ (要求並列数 × 2) の小さい方」のうち最大の値。
+W は要求並列数、job の数、予約 ÷ 保持量 − 2 の最小の値で、予約は (W + 2) × 保持量まで縮める。W < 2、block が 1 つ、
+連結 stream のときは直列で復号する（`xz -T1` の出力はここに落ちる）。RISC-V filter を含む stream は常に KaitoKit の decoder の直列で、
+それ以外の直列は LZMA2 だけなら KaitoKit の decoder、ほかは Compression（展開後の合計が `maxEntrySize` を超えるか、container の宣言と違う stream も Compression）。
 保持する領域は (W + 2) × job の保持量以下。出力は job の順に 256 KiB ずつ返し、worker の失敗はその job の番が来たときに表に出す
-（エラー前に返せる byte 数が分け方で変わりうるのは bzip2 と同じ）。tar の区切りの地図は、計画時に recorder なしで表を作り、
-並列化するときだけ recorder 付きで再度走査して `beginXZ` / `appendXZ` / `endXZ` を従来どおり出し、各 block の圧縮範囲全体を
-出力の順に `consumeXZ` へ渡すので、直列経路と byte 単位で同じ地図になる。単独の `.xz` の entry stream、pbzx、UDIF、ZIP method 95、
-xar、継ぎの検証は従来の直列経路のまま。
+（エラー前に返せる byte 数が分け方で変わりうるのは bzip2 と同じ）。枠の走査は開く時の一回だけで、tar の区切りの地図は、
+その配置（`XZStreamLayout`）を `replay(into:)` で recorder に渡して `beginXZ` / `appendXZ` / `endXZ` を出し、各 block の圧縮範囲全体を
+出力の順に `consumeXZ` へ渡すので、直列経路と byte 単位で同じ地図になる。単独の `.xz` の entry stream もこの decoder を通る。
+ZIP method 95 は、暗号化が無く、展開後の長さが分かり、入力の遅延が `.high` でなく、`decodeThreads` が 2 以上の時に使い、それ以外は `XZDecompressor` で復号する。
+pbzx の chunk、xar、継ぎの検証も `XZDecompressor`（RISC-V 以外は Compression）。UDIF の XZ chunk は `XZDecompressor.makeSerial` が
+同じ規則で直列の decoder を選ぶ。
 
 TarEditLayout は 0.x の間は追加だけとし、削除・改名・型変更が必要なら GK と同時に release して依存下限を上げる。
 公開 swiftinterface には出さない。全公開値の frozen golden、各段の回帰・差分 fuzz、TSan / ASan、Release と
@@ -2394,7 +2435,8 @@ TarEditLayout は 0.x の間は追加だけとし、削除・改名・型変更�
 最大 `workers` lane が独立にサイズを求め、順序どおり結果を回収する。小 block は出力 256 KiB を目標に集約するが、
 結果が一つしかないときは集約しない。サイズ検証では失敗を atomic に全 lane へ共有し、呼出側 task の cancellation も
 block ごとに確認して未開始の検証を省く。未確定の結果欄は読まず直列経路へ戻す。worker の失敗は block 単位の直列再実行で再現し、
-部分出力・失敗時 buffer・checksum の error 順を維持する。dependent・legacy・連結 frame・単一 block・解析できない入力は従来の直列経路のまま。
+部分出力・失敗時 buffer・checksum の error 順を維持する。計画は圧縮入力の全体を持つので、予約の半分（最大 256 MiB）を超える入力は計画しない。
+計画できても、残りの予約で二つの単位を動かせなければ、読んだ計画を捨てて直列で復号する。dependent・legacy・連結 frame・単一 block・解析できない入力は従来の直列経路のまま。
 
 LZS だけ owner が保証する入力の raw pointer と UInt64 reservoir を持つ bit cursor を使う。実消費 bit が足りない
 場合は従来どおり overrun とする。lz5 には専用の inline emit を使い、他方式には拡大しない。RAR20 は 10 bit の
@@ -2414,7 +2456,7 @@ epoch の周回時に消去するのは先頭の mask のみ。arm64 で検査�
 先頭の 1 周期だけを、呼出開始時のリングと出力済み部分から順に読む。残りは生成済みの周期を倍々に複製する。
 既に出力済みで重なりのない 2…16 byte は先頭と末尾だけを 2/4/8 byte 幅で転送する。終了・エラー以外は
 `appendLZHistory` で末尾の最大 1 周分を 1 回の read ごとに保存し、出力先への参照を持ち越さない。
-従来の `copyLZMatchThroughWindow` を使う方式ではその都度リングを更新する。
+その都度リングを更新する `copyLZMatchThroughWindow` は、比較試験の基準としてだけ残す。
 `consumePeeked` は `peek` 済みの幅以下でのみ使い、実ビット数の検査は消費時に行う。
 通常位置の下位ビット数は LHX でも 19 以下。上位 1 bit と重ならないため OR で合成する。
 
@@ -2448,3 +2490,34 @@ BinHex・MacBinary・UDF の CRC-16/XMODEM は非反転の専用8表を使い、
 いずれも CPU と OS の既存 framework だけを使い、Metal / Core ML の本番依存は追加しない。両機の速度、出力・error の
 照合、ASan、0.22.0 の全 2,100 tests と 0.22.1 の全 2,102 tests、Compat 34 tests、却下した候補は
 [性能・安定性検証](verification/2026-11-05-codec-performance.md) と KaitoAccelLab に記録する。
+
+### 並列 decoder の予約と葉の実行枠（2026-12-30）
+
+並列 decoder は `ReadLimits.parallelDecodeMemory`（省略時は物理 memory の半分）を上限に memory を予約する。
+`ParallelDecodeMemoryBudget.active` を共有している時は、その残りだけを受け取る。worker の数が決まったら、その worker が使える量まで予約を
+縮め（`shrunk(to:)`）、差をすぐ予算へ戻す。残した分は、仕事が終わるか放棄され、予約の最後の写しが無くなった時に戻る。残す量は四通り。
+
+| decoder | worker の数の上限 | 残す量 |
+|---|---|---|
+| 独立した単位（zstd・LZ4・lzip・pbzx・7z の LZMA2・WIM。`ParallelIndependentDecompressor`） | (予約 − 保持する入力) ÷ 最大の単位 − 1 | (worker + 1) × 最大の単位 + 保持する入力 |
+| XZ の block | 予約 ÷ 最大の job − 2 | (worker + 2) × 最大の job |
+| bzip2 の block | (予約 − 走査の領域) ÷ 1 job の上限 | 走査の領域 + worker × 1 job の上限 |
+| RAR5 の block pipeline | – | 辞書と入力 + min(32 MiB, 残り) |
+
+worker の数は要求並列数を超えず、独立した単位と XZ では仕事の数も、独立した単位では実行枠の数も超えない。上の三つは worker を二つ動かせなければ、
+RAR5 は辞書と入力の分を予約できなければ、直列に復号する。直列の復号はこの予算に数えない。
+LZ4・7z の LZMA2・WIM は、単位の表を作る間は受け取った全量を持つ。同じ瞬間に始めた二つ目の reader は残りが無く、直列になる（計測した 21 回のすべて）。
+単位が大きく全量に近い予約が要る書庫では、縮めても残りが足りず、二つ目は直列のままになる。
+
+葉は process 全体で一つの `LeafDecodePool` が実行する。Dispatch で同時に動く葉は active な論理 CPU の数までで、葉同士は待たない。
+待つ側が自分の thread で実行する葉は、この数に入れない。
+
+- 枠が空いている時だけ Dispatch に渡す。枠を待つ葉は、葉を終えた worker が同じ thread で続けて実行する。
+- 結果を待つ側は、自分の葉が枠を待っていれば、すぐ自分の thread で実行する。枠を得てまだ始まっていない葉は一度だけ（50 ms まで）待ち、
+  それでも始まっていなければ自分で実行する。待つ thread が CPU の数以上あっても止まらない。
+- pool の容量は予算を確保する前に読む。process で最初に容量を読む時は時間がかかり、全量を持ったまま待つと別の decoder に予算が残らないため。
+
+WIM の resource は、chunk が 16 個以上あれば 256 KiB 分の chunk を一つの単位にして並列に展開する。共有の予算を等分した reader だけで
+worker が埋まる時（予算の容量 ÷ `parallelDecodeMemory` が worker の数以上）は、単位の数が worker の数以下の resource を直列で展開する。
+多数の reader が同時に読むと葉に分けても受渡しの分だけ遅くなり、一方で大きな resource を直列にすると、ほかの reader が
+終わった後に一つの core だけで進むため。計測は[読み取りと復号の見直しの記録](verification/2026-12-30-refactoring.md)に置く。

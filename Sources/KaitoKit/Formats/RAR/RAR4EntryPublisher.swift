@@ -253,6 +253,7 @@ enum RAR4EntryPublisher {
                 formatSpecific: specific
             ),
             RAR4EntryRecord(
+                headerOffset: firstRecord.headerOffset,
                 packedSegments: firstRecord.packedSegments
                     + continuationRecord.packedSegments,
                 packedPartCRC32: firstRecord.packedPartCRC32
@@ -341,7 +342,7 @@ enum RAR4EntryPublisher {
                     archiveEncoding: archiveEncoding,
                     fromWindows: true
                 ).string
-            let name = decoded.replacingOccurrences(of: "\\", with: "/")
+            let name = ArchivePath.replacingBackslashes(in: decoded)
             guard !name.isEmpty, !name.utf8.contains(0) else {
                 throw KaitoError.malformed("RAR4 entry name cannot be decoded safely")
             }
@@ -352,6 +353,8 @@ enum RAR4EntryPublisher {
                 throw KaitoError.limitExceeded("RAR4 path component count")
             }
 
+            var formatSpecific = pending.formatSpecific
+            formatSpecific["nameSource"] = unresolved ? "legacy" : "unicode"
             entries.append(ArchiveEntry(
                 index: index,
                 rawName: RawName(
@@ -370,10 +373,7 @@ enum RAR4EntryPublisher {
                 solidGroup: solidGroups[index],
                 crc32: pending.crc32,
                 methodDescription: pending.methodDescription,
-                formatSpecific: pending.formatSpecific.merging(
-                    ["nameSource": unresolved ? "legacy" : "unicode"],
-                    uniquingKeysWith: { current, _ in current }
-                )
+                formatSpecific: formatSpecific
             ))
         }
         return RAR4ParsedArchive(

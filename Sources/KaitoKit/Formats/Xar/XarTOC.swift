@@ -51,6 +51,9 @@ final class XarTOC {
         let offset: UInt64
         let size: UInt64
     }
+    private static let fileTags: Set<String> = ["name", "type", "link", "data", "mode", "mtime", "uid", "gid", "user", "group"]
+    private static let dataTags: Set<String> = ["offset", "length", "size", "encoding", "extracted-checksum"]
+
     private(set) var files: [XarFileNode] = []
     private(set) var checksum: Checksum?
     private(set) var metadataSize: UInt64 = 0
@@ -75,7 +78,7 @@ final class XarTOC {
                     } else { try self.parser.skip() }
                 }
                 guard foundTOC else { throw KaitoError.malformed("xar missing toc") }
-            case .text: break
+            case .text, .whitespace: break
             case .end: throw KaitoError.malformed("xar toc root")
             }
         }
@@ -91,6 +94,7 @@ final class XarTOC {
             switch event {
             case .start(let tag, let attrs): try body(tag, attrs)
             case .end: return
+            case .whitespace: break
             case .text(let text):
                 guard text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     throw KaitoError.malformed("xar toc unexpected text")
@@ -137,8 +141,7 @@ final class XarTOC {
                 try self.readFile(parent: index, attributes: attrs)
                 return
             }
-            let known = ["name", "type", "link", "data", "mode", "mtime", "uid", "gid", "user", "group"]
-            guard known.contains(tag) else { try self.parser.skip(); return }
+            guard Self.fileTags.contains(tag) else { try self.parser.skip(); return }
             guard seen.insert(tag).inserted else { throw KaitoError.malformed("xar duplicate file field") }
             if tag == "data" { node.data = try self.readData(); return }
             let text = try self.parser.text()
@@ -166,7 +169,7 @@ final class XarTOC {
         var data = XarData()
         var seen = Set<String>()
         try children { tag, attrs in
-            guard ["offset", "length", "size", "encoding", "extracted-checksum"].contains(tag) else {
+            guard Self.dataTags.contains(tag) else {
                 try self.parser.skip(); return
             }
             guard seen.insert(tag).inserted else { throw KaitoError.malformed("xar duplicate data field") }

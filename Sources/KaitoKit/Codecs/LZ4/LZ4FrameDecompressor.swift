@@ -243,9 +243,11 @@ final class ParallelLZ4FrameDecompressor: Decompressor {
     private(set) var isFinished = false
 
     init?(units: [ParallelIndependentDecompressor.Unit], contentChecksum: UInt32?,
-          limits: ReadLimits, workers: Int, reservation: ParallelDecodeMemoryReservation, retainedInputBytes: Int) {
+          limits: ReadLimits, workers: Int, diagnostics: ParallelIndependentDecompressor.Diagnostics? = nil,
+          reservation: ParallelDecodeMemoryReservation, retainedInputBytes: Int) {
         guard let decoder = ParallelIndependentDecompressor(
-            units: units, limits: limits, workers: workers, reservation: reservation, retainedInputBytes: retainedInputBytes
+            units: units, limits: limits, workers: workers, diagnostics: diagnostics,
+            reservation: reservation, retainedInputBytes: retainedInputBytes
         ) else { return nil }
         self.decoder = decoder
         expectedChecksum = contentChecksum
@@ -385,11 +387,13 @@ private struct LZ4ParallelFramePlan {
 extension LZ4FrameDecompressor {
     @TaskLocal static var testingParallelSizeValidation: (@Sendable (Int, Bool) -> Void)?
 
-    static func parallel(source: any ByteSource, limits: ReadLimits, workers: Int) throws -> any Decompressor {
+    /// `diagnostics` は観測値の記録先。本番の呼出元は渡さない。
+    static func parallel(source: any ByteSource, limits: ReadLimits, workers: Int,
+                         diagnostics: ParallelIndependentDecompressor.Diagnostics? = nil) throws -> any Decompressor {
         if workers > 1, let plan = try? parallelPlan(source: source, limits: limits, workers: workers),
            let decoder = ParallelLZ4FrameDecompressor(
                units: plan.units, contentChecksum: plan.contentChecksum, limits: limits, workers: workers,
-               reservation: plan.memoryReservation, retainedInputBytes: Int(source.length)
+               diagnostics: diagnostics, reservation: plan.memoryReservation, retainedInputBytes: Int(source.length)
            ) {
             return decoder
         }

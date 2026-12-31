@@ -109,7 +109,7 @@ final class Deflate64DifferentialTests: XCTestCase {
     // Opt-in, release-only micro-measurement; fixtures are generated in a temporary
     // directory by the available 7zz binary, without depending on its source code.
     func testDeflate64ThroughputMeasurement() throws {
-        guard ProcessInfo.processInfo.environment["M1B_DEFLATE64_BENCHMARK"] == "1" else {
+        guard TestEnvironment.flag("M1B_DEFLATE64_BENCHMARK") else {
             throw XCTSkip("set M1B_DEFLATE64_BENCHMARK=1 for the 64 MiB release measurement")
         }
         let temporary = try ZipTestSupport.temporaryDirectory(label: "deflate64-throughput")
@@ -124,8 +124,8 @@ final class Deflate64DifferentialTests: XCTestCase {
         try ZipTestSupport.makeSevenZip(sourceDirectory: temporary, paths: ["text.txt"],
                                        archiveURL: archive, method: "Deflate64")
         let zip = try Data(contentsOf: archive)
-        func u16(_ offset: Int) -> Int { Int(zip[offset]) | Int(zip[offset + 1]) << 8 }
-        func u32(_ offset: Int) -> Int { u16(offset) | u16(offset + 2) << 16 }
+        func u16(_ offset: Int) -> Int { Int(zip.littleEndian(at: offset, as: UInt16.self)) }
+        func u32(_ offset: Int) -> Int { Int(zip.littleEndian(at: offset, as: UInt32.self)) }
         XCTAssertEqual(u16(8), 9)
         let start = 30 + u16(26) + u16(28)
         let compressed = Data(zip[start..<(start + u32(18))])
@@ -212,8 +212,7 @@ final class Deflate64DifferentialTests: XCTestCase {
         let root = TestFixtures.url("sevenzip-deflate64")
         let manifest = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: root.appendingPathComponent("manifest.json")))
         return try manifest.fixtures.flatMap { fixture in
-            let encoded = try Data(contentsOf: root.appendingPathComponent(fixture.file))
-            let archive = try XCTUnwrap(Data(base64Encoded: encoded, options: .ignoreUnknownCharacters))
+            let archive = try TestFixtures.base64(contentsOf: root.appendingPathComponent(fixture.file))
             return fixture.packedStreams.map {
                 Stream(bytes: Data(archive[$0.offset..<($0.offset + $0.size)]), size: $0.unpackedSize)
             }

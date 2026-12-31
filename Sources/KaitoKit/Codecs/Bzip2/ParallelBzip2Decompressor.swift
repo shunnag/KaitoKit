@@ -12,36 +12,13 @@ final class ParallelBzip2Decompressor: Decompressor {
     private static let maximumIntervalOutputSize = 16 * 1_048_576
     /// 一回の `read(into:)` で返す byte 数の上限。
     private static let outputChunkSize = 256 * 1_024
-    /// worker の完了を待つ間に Task の取消を確かめる間隔（秒）。
-    private static let resultPollInterval: TimeInterval = 0.05
 
-    /// Test hook: worker 数、保持 byte 数、直列への切替回数を観測する。本番の呼出元は渡さない。
-    final class Diagnostics: @unchecked Sendable {
-        private let lock = NSLock()
-        private var live = 0, peak = 0, held = 0, peakHeld = 0, fallbacks = 0, decodedRuns = 0
-        var liveWorkers: Int { lock.withLock { live } }
-        var peakWorkers: Int { lock.withLock { peak } }
-        var peakHeldBytes: Int { lock.withLock { peakHeld } }
-        var fallbackCount: Int { lock.withLock { fallbacks } }
-        var decodedRunCount: Int { lock.withLock { decodedRuns } }
-        fileprivate func worker(_ delta: Int) { lock.withLock { live += delta; peak = max(peak, live) } }
-        fileprivate func bytes(_ delta: Int) { lock.withLock { held += delta; peakHeld = max(peakHeld, held) } }
-        fileprivate func decoded() { lock.withLock { decodedRuns += 1 } }
-        fileprivate func fallback() { lock.withLock { fallbacks += 1 } }
-    }
+    typealias Diagnostics = LeafDecodeDiagnostics
 
-    private final class Reservation: Sendable {
-        let size: Int
-        let diagnostics: Diagnostics?
-        init(_ size: Int, diagnostics: Diagnostics?) {
-            self.size = size; self.diagnostics = diagnostics; diagnostics?.bytes(size)
-        }
-        deinit { diagnostics?.bytes(-size) }
-    }
     private struct Decoded: Sendable {
         let chunks: [Data]
         let count: Int
-        let reservation: Reservation
+        let reservation: HeldBytesReservation
     }
     private enum Outcome: Sendable {
         case decoded(Decoded)
@@ -50,74 +27,47 @@ final class ParallelBzip2Decompressor: Decompressor {
     /// queue の入力を結果公開前に解放する。可変値に触れるのは実行された leaf 一つだけ。
     private final class PendingInput: @unchecked Sendable {
         var bytes: Data
-        var reservation: Reservation?
+        var reservation: HeldBytesReservation?
         init(_ bytes: Data, diagnostics: Diagnostics?) {
             self.bytes = bytes
-            reservation = Reservation(bytes.count, diagnostics: diagnostics)
+            reservation = HeldBytesReservation(bytes.count, diagnostics: diagnostics)
         }
         func release() { bytes = Data(); reservation = nil }
     }
-    private final class Workers: @unchecked Sendable {
-        private let condition = NSCondition()
-        private let group = LeafDecodePool.Group()
-        private var abandoned = false
-        private var tickets: [Int: LeafDecodePool.Ticket] = [:]
-        private var results: [Int: Outcome] = [:]
-        let diagnostics: Diagnostics?
-        let outputLimit: Int
+    /// 一つの run を復号する葉。結果の受渡し・放棄・予算の保持は OrderedLeafResults が受け持つ。
+    private struct Workers: Sendable {
+        private let diagnostics: Diagnostics?
+        private let outputLimit: Int
+        private let leaves: OrderedLeafResults<Outcome>
 
-        private let reservation: ParallelDecodeMemoryReservation
         init(outputLimit: Int, diagnostics: Diagnostics?, reservation: ParallelDecodeMemoryReservation) {
-            self.reservation = reservation
             self.outputLimit = outputLimit; self.diagnostics = diagnostics
+            leaves = OrderedLeafResults(diagnostics: diagnostics, reservation: reservation)
         }
-        var isAbandoned: Bool {
-            condition.lock(); defer { condition.unlock() }; return abandoned
-        }
-        func abandon() {
-            condition.lock(); abandoned = true; results.removeAll(); tickets.removeAll(); condition.broadcast(); condition.unlock()
-            LeafDecodePool.shared.cancel(group: group)
-        }
+        var isAbandoned: Bool { leaves.isAbandoned }
+        func abandon() { leaves.abandon() }
         func submit(_ bytes: Data, id: Int) {
             let input = PendingInput(bytes, diagnostics: diagnostics)
-            let ticket = LeafDecodePool.shared.submit(group: group) { [self] in
-                guard !isAbandoned else { return }
-                diagnostics?.worker(1)
-                defer { diagnostics?.worker(-1) }
-                var result: Outcome? = decode(input.bytes).map(Outcome.decoded) ?? .invalid
+            leaves.submit(id: id) { [self] in
+                let outcome: Outcome = decode(input.bytes).map(Outcome.decoded) ?? .invalid
                 input.release()
-                condition.lock()
-                if !abandoned { results[id] = result }
-                result = nil
-                condition.broadcast(); condition.unlock()
+                return outcome
             }
-            condition.withLock { if !abandoned { tickets[id] = ticket } }
         }
+        /// 放棄は、取消しでなければ検証できない run と同じに扱い、呼出元が直列で再生する。
         func take(_ id: Int) throws -> Outcome {
-            var hasWaited = false
-            while true {
+            guard let outcome = try leaves.take(id) else {
                 try Task.checkCancellation()
-                condition.lock()
-                if let result = results.removeValue(forKey: id) { tickets.removeValue(forKey: id); condition.unlock(); return result }
-                if abandoned { condition.unlock(); return .invalid }
-                let ticket = tickets[id]
-                condition.unlock()
-                // まず Dispatch に譲り、1 poll 待っても未開始の葉だけを lock の外で実行する。
-                if hasWaited, let ticket, LeafDecodePool.shared.runInline(ticket) { continue }
-                condition.lock()
-                if results[id] != nil || abandoned { condition.unlock(); continue }
-                _ = condition.wait(until: Date(timeIntervalSinceNow: ParallelBzip2Decompressor.resultPollInterval))
-                condition.unlock()
-                hasWaited = true
-                try Task.checkCancellation()
+                return .invalid
             }
+            return outcome
         }
 
         private func decode(_ bytes: Data) -> Decoded? {
             var stream = bz_stream()
             guard BZ2_bzDecompressInit(&stream, 0, 0) == BZ_OK else { return nil }
             defer { BZ2_bzDecompressEnd(&stream) }
-            let reservation = Reservation(outputLimit, diagnostics: diagnostics)
+            let reservation = HeldBytesReservation(outputLimit, diagnostics: diagnostics)
             var chunks: [Data] = []
             let produced: Int? = bytes.withUnsafeBytes { input in
                 stream.next_in = UnsafeMutablePointer(mutating: input.bindMemory(to: CChar.self).baseAddress)
@@ -169,7 +119,7 @@ final class ParallelBzip2Decompressor: Decompressor {
     private let workerCount: Int
     private var workers: Workers?
     private let diagnostics: Diagnostics?
-    private var scannerReservation: Reservation?
+    private var scannerReservation: HeldBytesReservation?
     private var scanner: Bzip2BlockScanner?
     private var jobs: [Job] = []
     private var nextJob = 0
@@ -206,14 +156,16 @@ final class ParallelBzip2Decompressor: Decompressor {
                                      Int(clamping: limits.maxEntrySize)))
         let scannerBytes = 4 * compressedLimit + Bzip2BlockScanner.readSize + Bzip2StreamLayout.headerLength
         let perJobBytes = compressedLimit + outputLimit
-        let reservation = limits.reserveParallelDecodeMemory()
+        let granted = limits.reserveParallelDecodeMemory()
         outputBufferLimit = outputLimit
-        self.workerCount = max(1, min(max(1, workers), max(0, reservation.amount - scannerBytes) / perJobBytes))
+        self.workerCount = max(1, min(max(1, workers), max(0, granted.amount - scannerBytes) / perJobBytes))
         self.diagnostics = diagnostics
         if workerCount < 2 { try fallBack(at: 0); return }
+        // 前の区間を手放してから投入するので、同時に持つのは走査の領域と workerCount 個までの区間。残りはすぐ返す。
+        let reservation = granted.shrunk(to: scannerBytes + workerCount * perJobBytes)
         self.workers = Workers(outputLimit: outputLimit, diagnostics: diagnostics, reservation: reservation)
         // 窓、再 framing の一時コピー、候補配列、読み込み領域を含む予約。
-        self.scannerReservation = Reservation(scannerBytes, diagnostics: diagnostics)
+        self.scannerReservation = HeldBytesReservation(scannerBytes, diagnostics: diagnostics)
         self.scanner = try Bzip2BlockScanner(source: source, compressedLimit: compressedLimit,
                                             recordsChecksum: recorder != nil, injectedCandidates: injectedCandidates,
                                             injectedBitCandidates: injectedBitCandidates, concatenatedStreams: concatenatedStreams)
@@ -253,7 +205,7 @@ final class ParallelBzip2Decompressor: Decompressor {
                 let job = jobs.removeFirst()
                 switch try workers.take(job.id) {
                 case .decoded(let output):
-                    diagnostics?.decoded()
+                    diagnostics?.decodedRun()
                     if outputStreamStart != job.streamStart { outputStreamStart = job.streamStart; streamOutput = 0 }
                     if let end = job.end {
                         let total = try Checked.add(streamOutput, UInt64(output.count))
@@ -273,7 +225,7 @@ final class ParallelBzip2Decompressor: Decompressor {
     }
 
     private func fallBack(at offset: UInt64) throws {
-        workers?.abandon(); workers = nil; diagnostics?.fallback()
+        workers?.abandon(); workers = nil; diagnostics?.fallBack()
         jobs = []; scanner = nil; scannerReservation = nil; current = nil; scanningError = nil
         serialSkip = outputStreamStart == offset ? streamOutput : 0
         serial = try Bzip2Decompressor(source: source, offset: offset, compressedSize: Checked.sub(source.length, offset),

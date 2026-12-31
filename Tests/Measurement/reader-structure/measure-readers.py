@@ -1,5 +1,5 @@
 from pathlib import Path
-import argparse, gzip, io, json, statistics, struct, subprocess, tarfile, zipfile
+import argparse, gzip, io, json, statistics, struct, subprocess, tarfile, zipfile, zlib
 
 def crc16(data):
     value=0
@@ -37,6 +37,44 @@ def make_inputs(root):
     for compression,name in [(zipfile.ZIP_STORED,'stored'),(zipfile.ZIP_DEFLATED,'deflate')]:
         with zipfile.ZipFile(root/f'zip-{name}.zip','w',compression=compression) as archive:
             for i in range(200):archive.writestr(f'page-{i:03d}.jpg',page)
+    make_sequential_inputs(root,'10000x64',[(f'page-{i:05d}.jpg',payload) for i in range(10000)])
+    make_sequential_inputs(root,'200x64k',[(f'page-{i:05d}.jpg',page) for i in range(200)])
+    (root/'cpio-crc-1x64m.cpio').write_bytes(cpio_new([('large.bin',page*1024)],b'070702'))
+
+def cpio_new(members,magic):
+    def record(name,data,mode,inode):
+        check=sum(data)&0xffffffff if magic==b'070702' else 0
+        fields=[inode,mode,501,20,1,1709164800 if inode else 0,len(data),0,0,0,0,len(name)+1,check]
+        head=magic+b''.join(b'%08X'%field for field in fields)+name+b'\0'
+        return head+bytes(-len(head)%4)+data+bytes(-len(data)%4)
+    archive=bytearray()
+    for i,(name,data) in enumerate(members):archive.extend(record(name.encode(),data,0o100644,i+1))
+    archive.extend(record(b'TRAILER!!!',b'',0,0))
+    return bytes(archive)+bytes(-len(archive)%512)
+
+def ar_archive(members,extended):
+    archive=bytearray(b'!<arch>\n')
+    for name,data in members:
+        name=name.encode();inline=name+bytes(-len(name)%4) if extended else b''
+        field=b'#1/%d'%len(inline) if extended else name+b'/'
+        archive.extend(b'%-16s%-12d%-6d%-6d%-8o%-10d`\n'%(field,1709164800,501,20,0o100644,len(inline)+len(data)))
+        archive.extend(inline+data+b'\n'*((len(inline)+len(data))%2))
+    return bytes(archive)
+
+def arj_header(name,file_type,data):
+    date=((2024-1980)<<25)|(2<<21)|(29<<16)|(12<<11)
+    basic=struct.pack('<8BIIIIHHH',30,11,1,0,0x10,0,file_type,0,date,len(data),len(data),zlib.crc32(data),0,0,0)+name+b'\0\0'
+    return b'\x60\xea'+struct.pack('<H',len(basic))+basic+struct.pack('<IH',zlib.crc32(basic),0)
+
+def make_sequential_inputs(root,label,members):
+    # header と本文が交互に並ぶ形式。10000x64 は窓一つに多数の header が入り、200x64k は一つしか入らない。
+    (root/f'cpio-newc-{label}.cpio').write_bytes(cpio_new(members,b'070701'))
+    (root/f'cpio-crc-{label}.cpio').write_bytes(cpio_new(members,b'070702'))
+    (root/f'ar-gnu-{label}.a').write_bytes(ar_archive(members,False))
+    (root/f'ar-bsd-{label}.a').write_bytes(ar_archive(members,True))
+    archive=bytearray(arj_header(b'measure.arj',2,b''))
+    for name,data in members:archive.extend(arj_header(name.encode(),0,data)+data)
+    (root/f'arj-{label}.arj').write_bytes(bytes(archive)+b'\x60\xea\0\0')
 
 def bench(before,after,inputs,output):
     report={'before':before,'after':after,'cases':[]}

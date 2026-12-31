@@ -61,14 +61,7 @@ final class BrotliDecompressor: Decompressor {
     static let chunkSize = 256 * 1_024
 
     private var input: ChunkedSourceInput
-    private var stream = compression_stream(
-        dst_ptr: UnsafeMutablePointer<UInt8>(bitPattern: 1)!,
-        dst_size: 0,
-        src_ptr: UnsafePointer<UInt8>(bitPattern: 1)!,
-        src_size: 0,
-        state: nil
-    )
-    private var streamWasInitialized = false
+    private let stream: AppleCompressionStream
     private var finished = false
 
     /// 試し復号で確保を許す window の上限。これを超える window は header だけで形式を認め、
@@ -95,42 +88,27 @@ final class BrotliDecompressor: Decompressor {
         guard header.windowSize <= min(limits.maxDictionarySize, maximumProbeWindowSize) else { return true }
         let probeSize = Int(min(UInt64(64 * 1_024), source.length))
         guard let input = try? readByteRange(source: source, offset: 0, count: probeSize) else { return false }
-        var stream = compression_stream(
-            dst_ptr: UnsafeMutablePointer<UInt8>(bitPattern: 1)!, dst_size: 0,
-            src_ptr: UnsafePointer<UInt8>(bitPattern: 1)!, src_size: 0, state: nil
-        )
-        guard compression_stream_init(&stream, COMPRESSION_STREAM_DECODE, COMPRESSION_BROTLI)
-            != COMPRESSION_STATUS_ERROR else { return false }
-        defer { compression_stream_destroy(&stream) }
+        guard let stream = AppleCompressionStream(decoding: COMPRESSION_BROTLI) else { return false }
         let outputCapacity = 64 * 1_024
         let output = UnsafeMutableRawBufferPointer.allocate(byteCount: outputCapacity, alignment: 1)
         defer { output.deallocate() }
         var consumedTotal = 0
         var iterations = 0
         // 全体が 64 KiB 以下なら FINALIZE を立て、切り詰めた stream を END で誤認しない。
-        let flags = UInt64(probeSize) == source.length ? Int32(COMPRESSION_STREAM_FINALIZE.rawValue) : 0
+        let finalize = UInt64(probeSize) == source.length
         while consumedTotal < input.count, iterations < 64 {
             iterations += 1
-            let status: compression_status = input.withUnsafeBytes { inputBytes in
-                stream.src_ptr = inputBytes.baseAddress!.assumingMemoryBound(to: UInt8.self).advanced(by: consumedTotal)
-                stream.src_size = input.count - consumedTotal
-                stream.dst_ptr = output.baseAddress!.assumingMemoryBound(to: UInt8.self)
-                stream.dst_size = outputCapacity
-                defer {
-                    stream.src_ptr = UnsafePointer<UInt8>(bitPattern: 1)!
-                    stream.dst_ptr = UnsafeMutablePointer<UInt8>(bitPattern: 1)!
-                }
-                return compression_stream_process(&stream, flags)
+            let result = input.withUnsafeBytes { inputBytes in
+                stream.process(UnsafeRawBufferPointer(rebasing: inputBytes[consumedTotal...]), into: output, finalize: finalize)
             }
-            let consumed = (input.count - consumedTotal) - stream.src_size
-            let produced = outputCapacity - stream.dst_size
-            consumedTotal += consumed
-            switch status {
+            guard let step = result else { return false }
+            consumedTotal += step.consumed
+            switch step.status {
             case COMPRESSION_STATUS_END:
                 // END の後に入力が残れば末尾ゴミなので stream として受理しない。
                 return consumedTotal == input.count
             case COMPRESSION_STATUS_OK:
-                if consumed == 0, produced == 0 { return false }
+                if step.consumed == 0, step.produced == 0 { return false }
             default:
                 return false
             }
@@ -147,17 +125,10 @@ final class BrotliDecompressor: Decompressor {
             source: source, offset: offset, endOffset: end, chunkSize: Self.chunkSize
         )
         _ = try Self.validateHeader(source: source, offset: offset, limits: limits)
-        let status = compression_stream_init(&stream, COMPRESSION_STREAM_DECODE, COMPRESSION_BROTLI)
-        guard status != COMPRESSION_STATUS_ERROR else {
+        guard let stream = AppleCompressionStream(decoding: COMPRESSION_BROTLI) else {
             throw KaitoError.malformed("Compression could not initialize brotli decoding")
         }
-        streamWasInitialized = true
-    }
-
-    deinit {
-        if streamWasInitialized {
-            compression_stream_destroy(&stream)
-        }
+        self.stream = stream
     }
 
     var isFinished: Bool { finished }
@@ -176,35 +147,23 @@ final class BrotliDecompressor: Decompressor {
             // Apple の decoder は入力を全部消費してから出力を小分けに返すことがある。
             // 入力が尽きていても FINALIZE 付きで呼び続け、END が来るまで出力を引き出す。
             guard availableInput > 0 || inputExhausted else { throw KaitoError.truncated }
-            let availableOutput = outputCapacity - totalProduced
-            let flags = inputExhausted ? Int32(COMPRESSION_STREAM_FINALIZE.rawValue) : 0
 
-            let status: compression_status = try input.withUnsafeBytes { inputBytes in
-                guard let inputBase = inputBytes.baseAddress,
-                      let outputBase = buffer.baseAddress else {
+            let result = try input.withUnsafeBytes { inputBytes in
+                guard inputBytes.baseAddress != nil, buffer.baseAddress != nil else {
                     throw KaitoError.malformed("brotli buffer has no storage")
                 }
-                stream.src_ptr = inputBase.assumingMemoryBound(to: UInt8.self)
-                stream.src_size = availableInput
-                stream.dst_ptr = outputBase.assumingMemoryBound(to: UInt8.self).advanced(by: totalProduced)
-                stream.dst_size = availableOutput
-                defer {
-                    stream.src_ptr = UnsafePointer<UInt8>(bitPattern: 1)!
-                    stream.dst_ptr = UnsafeMutablePointer<UInt8>(bitPattern: 1)!
-                }
-                return compression_stream_process(&stream, flags)
+                return stream.process(
+                    inputBytes, into: UnsafeMutableRawBufferPointer(rebasing: buffer[totalProduced..<outputCapacity]),
+                    finalize: inputExhausted
+                )
             }
-
-            guard stream.src_size <= availableInput,
-                  stream.dst_size <= availableOutput else {
+            guard let step = result else {
                 throw KaitoError.malformed("Compression returned invalid brotli buffer accounting")
             }
-            let consumed = availableInput - stream.src_size
-            let produced = availableOutput - stream.dst_size
-            input.consume(consumed)
-            totalProduced += produced
+            input.consume(step.consumed)
+            totalProduced += step.produced
 
-            switch status {
+            switch step.status {
             case COMPRESSION_STATUS_END:
                 // brotli に連結や padding の規定は無い。END 時点で未消費の入力があれば末尾ゴミ。
                 let consumedEnd = try input.consumedSourceOffset
@@ -216,7 +175,7 @@ final class BrotliDecompressor: Decompressor {
 
             case COMPRESSION_STATUS_OK:
                 if totalProduced > 0 { return totalProduced }
-                if consumed == 0 {
+                if step.consumed == 0 {
                     // 入力も出力も進まない: 入力が尽きていれば stream の途中で切れている。
                     throw inputExhausted ? KaitoError.truncated : KaitoError.malformed("brotli stream made no progress")
                 }

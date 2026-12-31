@@ -9,8 +9,6 @@ import Foundation
 enum JapaneseNameEncodingResolver {
     typealias Metrics = EncodingDetector.ArchiveEncodingDetectionMetrics
 
-    private static let maximumJapaneseScoringScalarCount = 256
-
     /// 書庫の未宣言名の CP932 / EUC-JP の票。
     ///
     /// 一方の構造検査だけを通る名前は即座にその票、両方を通る名前は未解決票として数える。未解決票は
@@ -336,7 +334,7 @@ enum JapaneseNameEncodingResolver {
         var kana = 0
         var nonASCII = 0
         var inspected = 0
-        for scalar in string.unicodeScalars.prefix(maximumJapaneseScoringScalarCount) {
+        for scalar in string.unicodeScalars.prefix(NameEncodingScorer.Tuning.scoringScalarLimit) {
             inspected += 1
             if scalar.value > 0x7F { nonASCII += 1 }
             if (0xFF61...0xFF9F).contains(scalar.value) { kana += 1 }
@@ -351,7 +349,7 @@ enum JapaneseNameEncodingResolver {
     ) -> Double {
         var score = 0.0
         var count = 0.0
-        for scalar in string.unicodeScalars.prefix(maximumJapaneseScoringScalarCount) {
+        for scalar in string.unicodeScalars.prefix(NameEncodingScorer.Tuning.scoringScalarLimit) {
             count += 1.0
             switch scalar.value {
             case 0x3040...0x30FF: // ひらがな・カタカナ
@@ -378,10 +376,10 @@ enum JapaneseNameEncodingResolver {
     ) -> Bool {
         var sawKana = false
         var sampledScalars: [Unicode.Scalar] = []
-        sampledScalars.reserveCapacity(maximumJapaneseScoringScalarCount)
+        sampledScalars.reserveCapacity(NameEncodingScorer.Tuning.scoringScalarLimit)
         var inspectedScalarCount = 0
         defer { metrics?.halfWidthScalarCount += inspectedScalarCount }
-        for scalar in string.unicodeScalars.prefix(maximumJapaneseScoringScalarCount) {
+        for scalar in string.unicodeScalars.prefix(NameEncodingScorer.Tuning.scoringScalarLimit) {
             inspectedScalarCount += 1
             if (0xFF61...0xFF9F).contains(scalar.value) {
                 sawKana = true

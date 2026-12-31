@@ -15,7 +15,7 @@ final class RAR4SFXTests: XCTestCase {
         try RAR5TestSupport.requireRAR()
 
         let source = try FileByteSource(url: archive)
-        let match = try XCTUnwrap(FormatDetector.findRARSignature(source: source))
+        let match = try XCTUnwrap(RARSignatureScanner.find(source: source))
         XCTAssertEqual(match.offset, 98_816)
         XCTAssertEqual(match.version, .rar4)
         XCTAssertEqual(
@@ -43,10 +43,10 @@ final class RAR4SFXTests: XCTestCase {
     }
 
     func testMarkerBeyondMaximumSFXPrefixIsNotDetected() throws {
-        let count = try Checked.toInt(FormatDetector.maximumRARSFXSize + 1)
+        let count = try Checked.toInt(RARSignatureScanner.maximumSFXSize + 1)
         var bytes = [UInt8](repeating: 0, count: count)
         bytes.append(contentsOf: RAR4Reader.signature)
         let source = DataByteSource(data: Data(bytes))
-        XCTAssertNil(try FormatDetector.findRARSignature(source: source))
+        XCTAssertNil(try RARSignatureScanner.find(source: source))
     }
 }

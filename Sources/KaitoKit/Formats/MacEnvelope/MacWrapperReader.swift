@@ -34,8 +34,11 @@ final class MacWrapperReader: FormatReader {
             rawName = Array(resolved.utf8)
             encoding = .foundation(.utf8)
         }
-        // Mac の名前は `/` を含みうる（HFS の区切りは `:`）。path として安全な形に写す。
-        resolved = resolved.replacingOccurrences(of: "/", with: ":")
+        // Mac の名前は `/` を含みうる（HFS の区切りは `:`）。path として安全な形に写す。`replacingOccurrences` は
+        // 結合文字などと一つの Character になった `/` を見落とすので、byte で替える。
+        if resolved.utf8.contains(0x2F) {
+            resolved = String(decoding: resolved.utf8.map { $0 == 0x2F ? 0x3A : $0 }, as: UTF8.self)
+        }
         guard !resolved.isEmpty, resolved != ".", resolved != "..", !resolved.utf8.contains(0) else {
             throw KaitoError.malformed("\(format.rawValue) file name")
         }
@@ -72,6 +75,18 @@ final class MacWrapperReader: FormatReader {
         }
         guard result.count <= options.limits.maxEntryCount else { throw KaitoError.limitExceeded("mac wrapper entry count") }
         entries = result
+    }
+
+    private init(envelope: MacEnvelope, format: ArchiveFormat, entries: [ArchiveEntry], nameCodec: ArchiveNameEncoding?) {
+        self.envelope = envelope
+        self.format = format
+        self.entries = entries
+        self.nameCodec = nameCodec
+    }
+
+    func reopened(options: ReaderOptions) -> sending (any FormatReader)? {
+        // 一覧と二つの fork の範囲は不変。BinHex の fork は復号済みの byte 列を指すので、復号と CRC の照合をやり直さない。
+        MacWrapperReader(envelope: envelope, format: format, entries: entries, nameCodec: nameCodec)
     }
 
     private static func fallbackName(_ fileName: String?, kind: MacWrapperInfo.Kind) -> String {

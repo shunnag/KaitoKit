@@ -9,7 +9,7 @@
 #define KK_CRC32C_FOLD __attribute__((target("aes,crc")))
 #define KK_CRC32C_WORD __crc32cd
 #define KK_CRC32C_BYTE __crc32cb
-static inline int kk_crc32c_supported(void) { return kk_zipcrypto_has_crc32(); }
+static inline int kk_crc32c_supported(void) { return kk_cpu_has_crc32(); }
 #elif defined(__x86_64__)
 #define KK_CRC32C_TARGET __attribute__((target("sse4.2")))
 #define KK_CRC32C_FOLD __attribute__((target("pclmul,sse4.2")))

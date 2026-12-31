@@ -35,6 +35,7 @@ def main():
     sources = []
     for filename in ['ArchiveNameEncoding.swift', 'EncodingPolicy.swift', 'EncodingDetector.swift', 'JapaneseNameEncodingResolver.swift', 'NameEncodingCandidates.swift',
                      'NameEncodingScorer.swift', 'NameEncodingScorer+LetterRules.swift', 'NameEncodingScorer+NameOrthography.swift',
+                     'NameEncodingScorer+ThaiPairs.swift', 'ThaiAnnotationPairs.swift', 'HanNameWordBoundaries.swift',
                      'NameEncodingHebrewLanguageModel.swift', 'NameEncodingHebrewLanguageModelData.swift', 'LanguageExemplars.swift']:
         original = ROOT / 'Sources/KaitoKit/Text' / filename
         if filename not in FUNCTIONS:

@@ -131,6 +131,31 @@ final class CabReaderTests: XCTestCase {
         assertError(["truncated"]) { _ = try ArchiveReader.open(data: damaged) }
     }
 
+    /// CFFILE の表は、どこで切れても一覧を返さない。
+    func testFileTableCutAtEveryByteIsRejected() throws {
+        for variant in ["mszip", "utf8"] {
+            let original = try fixture(variant), files = le(original, 16), count = le(original, 28, 2)
+            var end = files, cutsInsideName: Set<Int> = []
+            for _ in 0..<count {
+                let name = end + 16
+                let terminator = try XCTUnwrap(original[name...].firstIndex(of: 0))
+                cutsInsideName.formUnion(name...terminator)
+                end = terminator + 1
+            }
+            XCTAssertLessThanOrEqual(end, le(original, 36), variant)
+            for length in files..<end {
+                var cut = Data(original.prefix(length))
+                assertError(["truncated"]) { _ = try ArchiveReader.open(data: cut) }
+                // 書庫の長さと folder のデータ位置も短い側に合わせ、CFFILE を順に読むところまで進ませる。
+                // 残りが最小の record（固定部 16 byte と名前の終端）の件数分に足りなければ、読む前に拒む。
+                write(length, &cut, 8)
+                write(36, &cut, 36)
+                let reachesName = length >= files + count * 17 && cutsInsideName.contains(length)
+                assertError([reachesName ? "malformed" : "truncated"]) { _ = try ArchiveReader.open(data: cut) }
+            }
+        }
+    }
+
     func testConsumedBlockChecksumsAndEmptyFilesAndZeroIsSkipped() throws {
         var bytes = try fixture("stored")
         let block = le(bytes, 36)

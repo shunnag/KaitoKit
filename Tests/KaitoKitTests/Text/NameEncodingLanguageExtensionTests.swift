@@ -154,9 +154,7 @@ final class NameEncodingLanguageExtensionTests: XCTestCase {
 
     func testPersianNamesUseTheSameDecodedTextWithAutomaticAndFixedPolicies() throws {
         // کتاب پژوهش。ک を含むため CF の厳密復号は失敗する。
-        let hex = "98cac7c820818ee6e5d4" // 自作の短い表検査名。
-        let chars = Array(hex)
-        let bytes = stride(from: 0, to: chars.count, by: 2).map { UInt8(String(chars[$0...($0 + 1)]), radix: 16)! }
+        let bytes = try Hex.bytes("98cac7c820818ee6e5d4") // 自作の短い表検査名。
         let candidate = try XCTUnwrap(NameEncodingCandidates.all.first { $0.name == "windows-1256" })
         XCTAssertEqual(EncodingDetector.decode(bytes: bytes, using: candidate.nameEncoding), "کتاب پژوهش")
         let automatic = EncodingDetector.detect(bytes: bytes, policy: .automatic(likelyLanguage: "fa"))

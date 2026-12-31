@@ -1,10 +1,25 @@
 import Darwin
 import Foundation
 
-struct ExtractedFileIdentity: Equatable {
+struct ExtractedFileIdentity: Hashable {
     let device: dev_t
     let inode: ino_t
     let generation: UInt32
+}
+
+/// 展開した file の identity の集合。hard link と resource fork の entry は data file と inode を共有するので、
+/// 入れた回数を数え、同じ回数だけ外すまで含まれ続ける。
+struct ExtractedFileIdentitySet {
+    private var counts: [ExtractedFileIdentity: Int] = [:]
+
+    func contains(_ identity: ExtractedFileIdentity) -> Bool { counts[identity] != nil }
+
+    mutating func insert(_ identity: ExtractedFileIdentity) { counts[identity, default: 0] += 1 }
+
+    mutating func remove(_ identity: ExtractedFileIdentity) {
+        guard let count = counts[identity] else { return }
+        counts[identity] = count > 1 ? count - 1 : nil
+    }
 }
 
 struct ExtractionResult {
@@ -35,27 +50,25 @@ package enum Extractor {
         }
     }
 
+    /// `trustedTargets` は同じ reader が同じ root へ展開した file を entry の index で引く。`trustedIdentities` はその値の集合で、
+    /// 省けば `trustedTargets` を線形に調べる。`standardizedRoot` は呼出側が求めた `directory.standardizedFileURL`。
     static func extract(
         _ entry: ArchiveEntry,
         from reader: ArchiveReader,
         to directory: URL,
+        standardizedRoot: URL? = nil,
         options: ExtractionOptions,
         directoryCache: ExtractionDirectoryCache = ExtractionDirectoryCache(),
-        trustedTargets: [Int: ExtractedFileIdentity]
+        trustedTargets: [Int: ExtractedFileIdentity],
+        trustedIdentities: ExtractedFileIdentitySet? = nil
     ) throws -> ExtractionResult {
         let fileManager = FileManager.default
-        let root = directory.standardizedFileURL
+        let root = standardizedRoot ?? directory.standardizedFileURL
         let components = try safeComponents(
             for: entry.name,
             allowArchiveRoot: entry.kind == .directory
         )
-        let destination = components.reduce(root) { partial, component in
-            partial.appendingPathComponent(component, isDirectory: false)
-        }.standardizedFileURL
-        guard destination.path == root.path || isDescendant(destination, of: root),
-              destination.path != root.path || entry.kind == .directory else {
-            throw KaitoError.malformed("entry path escapes the extraction directory")
-        }
+        let destination = try destination(of: entry, components: components, below: root)
 
         if entry.kind == .directory {
             // 暗号化ディレクトリも password / HMAC / CRC 検証を省略しない。
@@ -89,7 +102,7 @@ package enum Extractor {
                     from: reader,
                     options: options,
                     directoryCache: directoryCache,
-                    trustedTargets: trustedTargets
+                    isTrusted: { trustedIdentities?.contains($0) ?? trustedTargets.values.contains($0) }
                 )
             } else {
                 extractedIdentity = try extractRegularFile(
@@ -132,6 +145,18 @@ package enum Extractor {
         }
         try rootDirectory.restoreMode()
         return ExtractionResult(url: destination, fileIdentity: extractedIdentity)
+    }
+
+    /// 標準化済みの `root` に検査済みの成分を継いだ URL。root の外、または directory 以外が root 自身を指せば malformed。
+    static func destination(of entry: ArchiveEntry, components: [String], below root: URL) throws -> URL {
+        let destination = components.reduce(root) { partial, component in
+            partial.appendingPathComponent(component, isDirectory: false)
+        }.standardizedFileURL
+        guard destination.path == root.path || isDescendant(destination, of: root),
+              destination.path != root.path || entry.kind == .directory else {
+            throw KaitoError.malformed("entry path escapes the extraction directory")
+        }
+        return destination
     }
 
     private static func extractDirectory(
@@ -323,7 +348,7 @@ package enum Extractor {
         from reader: ArchiveReader,
         options: ExtractionOptions,
         directoryCache: ExtractionDirectoryCache,
-        trustedTargets: [Int: ExtractedFileIdentity]
+        isTrusted: (ExtractedFileIdentity) -> Bool
     ) throws -> ExtractedFileIdentity? {
         guard let leaf = components.last else {
             throw KaitoError.malformed("resource fork has no data file")
@@ -361,7 +386,7 @@ package enum Extractor {
             if createsDataInode && !completed { _ = Darwin.unlinkat(parent.descriptor, leaf, 0) }
         }
         let extractedIdentity = try regularIdentity(descriptor: dataDescriptor)
-        let ownsDataInode = createsDataInode || trustedTargets.values.contains(extractedIdentity)
+        let ownsDataInode = createsDataInode || isTrusted(extractedIdentity)
         // leaf は検査済みの通常ファイル。呼出側は展開ルートを排他的に所有する。
         let forkPath = "\(leaf)/..namedfork/rsrc"
         if !options.overwriteExisting {
@@ -582,25 +607,23 @@ package enum Extractor {
 
     private static func write(_ stream: EntryStream, to descriptor: Int32, reserve: UInt64?, maximum: UInt64?) throws {
         var remainingFileBytes = maximum
-        let capacity = Int(max(1, min(UInt64(copyBufferSize), stream.remaining)))
-        let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: capacity, alignment: 8)
-        defer { buffer.deallocate() }
-        while true {
-            try Task.checkCancellation()
-            let count = try stream.read(into: buffer)
-            try Task.checkCancellation()
-            if count == 0 { break }
+        try readChunks(of: stream) { chunk in
+            let count = UInt64(chunk.count)
             if let remaining = remainingFileBytes {
-                guard UInt64(count) <= remaining else { throw KaitoError.io(EFBIG) }
-                remainingFileBytes = remaining - UInt64(count)
+                guard count <= remaining else { throw KaitoError.io(EFBIG) }
+                remainingFileBytes = remaining - count
             }
-            try checkSpace(on: descriptor, for: UInt64(count), reserve: reserve)
-            // Only bytes initialized by the immediately preceding read are written.
-            try writeAll(UnsafeRawBufferPointer(rebasing: buffer[..<count]), to: descriptor)
+            try checkSpace(on: descriptor, for: count, reserve: reserve)
+            try writeAll(chunk, to: descriptor)
         }
     }
 
     private static func drain(_ stream: EntryStream) throws {
+        try readChunks(of: stream) { _ in }
+    }
+
+    /// stream を終端まで `copyBufferSize` 以下の塊で読み、読めた分を `consume` へ渡す。取消しは read の前後で調べる。
+    private static func readChunks(of stream: EntryStream, _ consume: (UnsafeRawBufferPointer) throws -> Void) throws {
         let capacity = Int(max(1, min(UInt64(copyBufferSize), stream.remaining)))
         let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: capacity, alignment: 8)
         defer { buffer.deallocate() }
@@ -609,6 +632,8 @@ package enum Extractor {
             let count = try stream.read(into: buffer)
             try Task.checkCancellation()
             if count == 0 { break }
+            // Only bytes initialized by the immediately preceding read are passed on.
+            try consume(UnsafeRawBufferPointer(rebasing: buffer[..<count]))
         }
     }
 

@@ -7,13 +7,22 @@ import Foundation
 /// A streaming decoder for UNIX compress (`.Z`) data.
 final class LZWDecoder: Decompressor {
     private static let clearCode = 256
+    private static let windowSize = 64 * 1_024
 
+    /// code の一組（最大 8 個、幅と同じ byte 数）ずつ進む入力。
     private struct CodeReader {
         let source: any ByteSource
+        /// file と memory は窓の全体を読む。どこかが読めなければ、その窓の組は一つも渡さない。
+        let readsWholeWindow: Bool
         let endOffset: UInt64
+        /// `LZWDecoder` が持つ固定長の窓。`read(into:)` は CodeReader を local に写すので、領域そのものは持たない。
+        let window: UnsafeMutableBufferPointer<UInt8>
+        /// 次の組の位置。窓の `groupEnd` に対応する。
         var sourceOffset: UInt64
+        var windowCount = 0
+        /// ここより前では先読みしない。先読みの範囲に読めない byte があったときに、その範囲の終わりを置く。
+        var readAheadResumes: UInt64 = 0
         var width: Int = 9
-        var block: [UInt8] = []
         var groupEnd = 0
         var bitOffset = 0
 
@@ -29,15 +38,65 @@ final class LZWDecoder: Decompressor {
             guard sourceOffset < endOffset else { return false }
             let remaining = try Checked.toInt(try Checked.sub(endOffset, sourceOffset))
             let count = min(width, remaining)
-            if block.count - groupEnd < count {
-                let capacity = source is FileByteSource || source is DataByteSource ? 64 * 1024 : count
-                block = try readByteRange(source: source, offset: sourceOffset, count: min(remaining, capacity))
-                groupEnd = 0
-            }
+            if windowCount - groupEnd < count { try refill(count: count, remaining: remaining) }
             bitOffset = groupEnd * 8
             groupEnd += count
             sourceOffset = try Checked.add(sourceOffset, UInt64(count))
             return count * 8 >= width
+        }
+
+        /// 使い終えた組を捨て、窓に少なくとも次の一組の `count` byte を入れる。
+        ///
+        /// file と memory 以外の source（分割巻、container の中の範囲など）では、先読みした範囲の失敗を、そこまでの
+        /// 組の出力より先に報告してはならない。先読みが失敗したら一組だけを読み直し、その結果に従う。同じ範囲を
+        /// 何度も先読みしないよう、範囲を抜けるまで続ける。
+        private mutating func refill(count: Int, remaining: Int) throws {
+            if readsWholeWindow { return try refillWholeWindow(remaining: remaining) }
+            let base = window.baseAddress!
+            let kept = windowCount - groupEnd
+            if kept > 0 { memmove(base, base + groupEnd, kept) }
+            windowCount = kept
+            groupEnd = 0
+            let limit = min(remaining, window.count)
+            while windowCount < count {
+                let offset = try Checked.add(sourceOffset, UInt64(windowCount))
+                if limit > count, offset >= readAheadResumes {
+                    let room = limit - windowCount
+                    let actual = (try? source.read(
+                        into: UnsafeMutableRawBufferPointer(start: base + windowCount, count: room), at: offset
+                    )) ?? 0
+                    if actual > 0, actual <= room {
+                        windowCount += actual
+                        continue
+                    }
+                    readAheadResumes = try Checked.add(offset, UInt64(room))
+                }
+                let missing = count - windowCount
+                let actual = try source.read(
+                    into: UnsafeMutableRawBufferPointer(start: base + windowCount, count: missing), at: offset
+                )
+                guard actual > 0, actual <= missing else { throw KaitoError.truncated }
+                windowCount += actual
+            }
+        }
+
+        /// 次の組の位置から窓の大きさまでを、`readByteRange` と同じ続け方と誤りで読む。
+        private mutating func refillWholeWindow(remaining: Int) throws {
+            // 失敗した後にもう一度呼ばれたら、途中まで入った窓を使わず、同じ範囲を初めから読む。
+            windowCount = 0
+            groupEnd = 0
+            let limit = min(remaining, window.count)
+            var filled = 0
+            while filled < limit {
+                let room = limit - filled
+                let actual = try source.read(
+                    into: UnsafeMutableRawBufferPointer(start: window.baseAddress! + filled, count: room),
+                    at: try Checked.add(sourceOffset, UInt64(filled))
+                )
+                guard actual > 0, actual <= room else { throw KaitoError.truncated }
+                filled += actual
+            }
+            windowCount = limit
         }
 
         mutating func nextCode() throws -> Int? {
@@ -46,8 +105,8 @@ final class LZWDecoder: Decompressor {
             }
             let index = bitOffset >> 3
             let shift = bitOffset & 7
-            var bits = Int(block[index]) | (Int(block[index + 1]) << 8)
-            if shift + width > 16 { bits |= Int(block[index + 2]) << 16 }
+            var bits = Int(window[index]) | (Int(window[index + 1]) << 8)
+            if shift + width > 16 { bits |= Int(window[index + 2]) << 16 }
             bitOffset += width
             return (bits >> shift) & ((1 << width) - 1)
         }
@@ -64,6 +123,7 @@ final class LZWDecoder: Decompressor {
     private let maximumCodeCount: Int
     private let blockMode: Bool
     private let firstDictionaryCode: Int
+    private let window: UnsafeMutableBufferPointer<UInt8>
     private var codeReader: CodeReader
     private var phrases: [Phrase]
     private var nextDictionaryCode: Int
@@ -104,14 +164,21 @@ final class LZWDecoder: Decompressor {
         self.maximumCodeCount = maximumCodeCount
         self.blockMode = blockMode
         self.firstDictionaryCode = firstDictionaryCode
+        let codesOffset = try Checked.add(offset, 3)
+        // 窓は圧縮範囲の終わりを越えて読まない。
+        self.window = .allocate(capacity: Int(min(UInt64(Self.windowSize), max(1, end - codesOffset))))
         self.codeReader = CodeReader(
             source: source,
+            readsWholeWindow: source is FileByteSource || source is DataByteSource,
             endOffset: end,
-            sourceOffset: try Checked.add(offset, 3)
+            window: window,
+            sourceOffset: codesOffset
         )
         self.phrases = Array(repeating: Phrase(prefix: 0, length: 0, first: 0, last: 0), count: maximumCodeCount)
         self.nextDictionaryCode = firstDictionaryCode
     }
+
+    deinit { window.deallocate() }
 
     var isFinished: Bool { finished }
 

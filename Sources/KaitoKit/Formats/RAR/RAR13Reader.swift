@@ -108,6 +108,7 @@ final class RAR13Reader: FormatReader {
         var metadata = UInt64(mainSize)
         try Checked.size(metadata, limit: limits.maxTotalMetadataSize)
 
+        let timestamps = LenientDOSTimestampDecoder()
         var records: [Record] = []
         var rawNames: [[UInt8]] = []
         var solidGroups: [Int] = []
@@ -226,7 +227,7 @@ final class RAR13Reader: FormatReader {
                     packedSize: packedSize, unpackedSize: unpackedSize,
                     checksum: LittleEndian.uint16(header, at: 8), method: method,
                     unpackVersion: rawVersion, isSolid: isSolid, kind: kind,
-                    modificationDate: ARJReader.dosDate(LittleEndian.uint32(header, at: 12)),
+                    modificationDate: timestamps.modificationDate(packed: LittleEndian.uint32(header, at: 12)),
                     attributes: header[16], comment: comment, firstFlags: flags, lastFlags: flags
                 ))
                 rawNames.append(rawName)
@@ -256,6 +257,16 @@ final class RAR13Reader: FormatReader {
             fromWindows: true, maximumBatchByteCount: batchLimit
         )
         nameCodec = archiveEncoding
+        // The same comment is published with every entry.
+        let archiveComment: String?
+        if let archiveCommentBytes {
+            archiveComment = EncodingDetector.resolveUndeclaredName(
+                bytes: archiveCommentBytes, policy: options.encodingPolicy,
+                archiveEncoding: archiveEncoding, fromWindows: true
+            ).string
+        } else {
+            archiveComment = nil
+        }
         var entries: [ArchiveEntry] = []
         entries.reserveCapacity(records.count)
         for (index, record) in records.enumerated() {
@@ -264,11 +275,13 @@ final class RAR13Reader: FormatReader {
                 bytes: rawNames[index], policy: options.encodingPolicy,
                 archiveEncoding: archiveEncoding, fromWindows: true
             ).string
-            let name = decoded.replacingOccurrences(of: "\\", with: "/")
+            let name = ArchivePath.replacingBackslashes(in: decoded)
             guard !name.isEmpty, !name.utf8.contains(0) else {
                 throw KaitoError.malformed("RAR1.3 entry name cannot be decoded safely")
             }
-            let components = name.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+            let components = name
+                .utf8.split(separator: 0x2F, omittingEmptySubsequences: true)
+                .map { String(decoding: $0, as: UTF8.self) }
             guard !components.isEmpty, components.count <= limits.maxPathComponentCount,
                   !components.contains(where: { $0 == "." || $0 == ".." }) else {
                 throw KaitoError.malformed("RAR1.3 entry path")
@@ -280,12 +293,7 @@ final class RAR13Reader: FormatReader {
                 "unpackVersion": String(record.unpackVersion),
                 "crc16": String(format: "%04x", record.checksum),
             ]
-            if let archiveCommentBytes {
-                specific["archiveComment"] = EncodingDetector.resolveUndeclaredName(
-                    bytes: archiveCommentBytes, policy: options.encodingPolicy,
-                    archiveEncoding: archiveEncoding, fromWindows: true
-                ).string
-            }
+            if let archiveComment { specific["archiveComment"] = archiveComment }
             if record.hasComment {
                 specific["comment"] = EncodingDetector.resolveUndeclaredName(
                     bytes: record.comment, policy: options.encodingPolicy,

@@ -9,56 +9,53 @@ import Foundation
 /// per file, and publishes them as `ArchiveEntry` values with the matching
 /// `RAR5EntryRecord` read plans (solid groups, redirections, file copies).
 enum RAR5EntryPublisher {
-    /// Eight FIFO slots per parse; published entries share the dictionary via COW.
-    private struct FormatSpecificCache {
-        private struct Key: Equatable {
-            let compression: RAR5CompressionInfo
-            let hostOS: UInt64
-            let attributes: UInt64
-            let splitBefore: Bool
-            let splitAfter: Bool
-            let multiVolume: Bool
-            let segmentCount: Int
-            let sizeUnknown: Bool
-            let encrypted: Bool
-            let hashType: UInt64?
-        }
-        private var slots: [(key: Key, value: [String: String])] = []
-        private var nextReplacement = 0
-        init() { slots.reserveCapacity(8) }
+    /// Everything that decides the published fields which most entries of an archive share.
+    private struct FormatSpecificKey: Equatable {
+        let compression: RAR5CompressionInfo
+        let hostOS: UInt64
+        let attributes: UInt64
+        let splitBefore: Bool
+        let splitAfter: Bool
+        let multiVolume: Bool
+        let segmentCount: Int
+        let sizeUnknown: Bool
+        let encrypted: Bool
+        let hashType: UInt64?
 
-        mutating func value(for item: RAR5PendingEntry) -> [String: String] {
-            let key = Key(compression: item.compression, hostOS: item.hostOS, attributes: item.attributes,
-                          splitBefore: item.splitBefore, splitAfter: item.splitAfter,
-                          multiVolume: item.isMultiVolume, segmentCount: item.packedSegments.count,
-                          sizeUnknown: item.unpackedSize == nil, encrypted: item.extras.encryption != nil,
-                          hashType: item.extras.hash?.type)
-            if let cached = slots.first(where: { $0.key == key }) { return cached.value }
-            var value: [String: String] = [
-                "rarVersion": item.compression.version == 0 ? "5" : "7",
-                "compressionInfo": "0x" + String(item.compression.rawValue, radix: 16),
-                "method": String(item.compression.method),
-                "dictionarySize": String(item.compression.dictionarySize),
-                "hostOS": String(item.hostOS),
-                "attributes": "0x" + String(item.attributes, radix: 16),
-                "solid": item.compression.isSolid ? "true" : "false",
-                "splitBefore": item.splitBefore ? "true" : "false",
-                "splitAfter": item.splitAfter ? "true" : "false",
-                "multiVolume": item.isMultiVolume ? "true" : "false",
-                "volumeSegmentCount": String(item.packedSegments.count),
-                "unpackedSizeUnknown": item.unpackedSize == nil ? "true" : "false",
-                "encryption": item.extras.encryption == nil ? "none" : "RAR5 AES-256",
-            ]
-            if let hashType = key.hashType {
-                value["hashType"] = hashType == 0 ? "BLAKE2sp" : String(hashType)
-            }
-            if slots.count < 8 { slots.append((key, value)) }
-            else {
-                slots[nextReplacement] = (key, value)
-                nextReplacement = (nextReplacement + 1) % 8
-            }
-            return value
+        init(_ item: RAR5PendingEntry) {
+            compression = item.compression
+            hostOS = item.hostOS
+            attributes = item.attributes
+            splitBefore = item.splitBefore
+            splitAfter = item.splitAfter
+            multiVolume = item.isMultiVolume
+            segmentCount = item.packedSegments.count
+            sizeUnknown = item.unpackedSize == nil
+            encrypted = item.extras.encryption != nil
+            hashType = item.extras.hash?.type
         }
+    }
+
+    private static func formatSpecific(of item: RAR5PendingEntry) -> [String: String] {
+        var value: [String: String] = [
+            "rarVersion": item.compression.version == 0 ? "5" : "7",
+            "compressionInfo": "0x" + String(item.compression.rawValue, radix: 16),
+            "method": String(item.compression.method),
+            "dictionarySize": String(item.compression.dictionarySize),
+            "hostOS": String(item.hostOS),
+            "attributes": "0x" + String(item.attributes, radix: 16),
+            "solid": item.compression.isSolid ? "true" : "false",
+            "splitBefore": item.splitBefore ? "true" : "false",
+            "splitAfter": item.splitAfter ? "true" : "false",
+            "multiVolume": item.isMultiVolume ? "true" : "false",
+            "volumeSegmentCount": String(item.packedSegments.count),
+            "unpackedSizeUnknown": item.unpackedSize == nil ? "true" : "false",
+            "encryption": item.extras.encryption == nil ? "none" : "RAR5 AES-256",
+        ]
+        if let hashType = item.extras.hash?.type {
+            value["hashType"] = hashType == 0 ? "BLAKE2sp" : String(hashType)
+        }
+        return value
     }
 
     private struct QuickOpenPublicationError: Error {}
@@ -127,16 +124,7 @@ enum RAR5EntryPublisher {
             headerKDFBudget: &headerKDFBudget,
             quickOpenVerification: quickOpenVerification
         )
-        guard first.volumeNumber == 0 else {
-            throw KaitoError.malformed(
-                "RAR5 volume number \(first.volumeNumber) does not match expected 0"
-            )
-        }
-        if first.archiveFlags.contains(RAR5ArchiveFlags.volumeNumber), first.volumeNumber == 0 {
-            throw KaitoError.malformed(
-                "RAR5 first volume has an explicit volume number"
-            )
-        }
+        // parseVolume has rejected a first volume that carries a volume number, on every path.
 
         // A missing volume is not a truncated single archive: split entries are
         // never recovered.
@@ -489,7 +477,7 @@ enum RAR5EntryPublisher {
             var entries: [ArchiveEntry] = []
             var records: [RAR5EntryRecord] = []
             var lastEntryByNormalizedPath: [String: Int] = [:]
-            var specificCache = FormatSpecificCache()
+            var specificCache = BoundedFIFOCache<FormatSpecificKey, [String: String]>()
             entries.reserveCapacity(pending.count)
             records.reserveCapacity(pending.count)
 
@@ -515,13 +503,8 @@ enum RAR5EntryPublisher {
                     ? item.unpackedSize
                     : (zeroBodyRedirection ? 0 : item.unpackedSize)
                 let publishedPackedSize = zeroBodyRedirection ? 0 : item.packedSize
-                var specific = specificCache.value(for: item)
-                if let hash = item.extras.hash {
-                    specific["hash"] = hash.digest.map {
-                        let digits = String($0, radix: 16)
-                        return $0 < 16 ? "0" + digits : digits
-                    }.joined()
-                }
+                var specific = specificCache.value(for: FormatSpecificKey(item)) { formatSpecific(of: item) }
+                if let hash = item.extras.hash { specific["hash"] = HexEncoding.lowercase(hash.digest) }
                 if let version = item.extras.version { specific["fileVersion"] = String(version) }
                 if let redirection = item.extras.redirection {
                     specific["linkPath"] = redirection.target

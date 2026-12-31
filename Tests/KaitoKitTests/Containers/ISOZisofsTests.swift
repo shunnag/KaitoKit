@@ -21,13 +21,7 @@ final class ISOZisofsTests: XCTestCase {
 
 
     private func read(_ stream: EntryStream, chunk: Int) throws -> Data {
-        var output = Data(), buffer = [UInt8](repeating: 0, count: chunk)
-        while stream.remaining > 0 {
-            let count = try buffer.withUnsafeMutableBytes { try stream.read(into: $0) }
-            guard count > 0 else { throw KaitoError.truncated }
-            output.append(contentsOf: buffer.prefix(count))
-        }
-        return output
+        try drain(stream, bufferSize: chunk, until: .finishedWithoutEmptyRead)
     }
 
     // MARK: - xorriso fixtures

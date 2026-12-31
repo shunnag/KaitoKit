@@ -184,7 +184,7 @@ final class SevenZipFolderPrefetcher: @unchecked Sendable {
     }
 
     /// folder の先行復号の結果。投入されていなければ nil、検査に失敗していれば nil、
-    /// 復号中なら完了を待つ（1 poll の後、未開始なら自分で実行する）。
+    /// 復号中なら完了を待つ（未開始なら自分で実行する。待ち方は `LeafDecodePool.waitOrRunInline`）。
     func take(folder: Int) throws -> FolderDecompressor? {
         condition.lock()
         guard let id = folderToBatch[folder] else { condition.unlock(); return nil }
@@ -206,13 +206,9 @@ final class SevenZipFolderPrefetcher: @unchecked Sendable {
             }
             let ticket = state.ticket
             condition.unlock()
-            // まず Dispatch に譲り、1 poll 待っても未開始の葉だけを lock の外で実行する。
-            if hasWaited, let ticket, LeafDecodePool.shared.runInline(ticket) { continue }
-            condition.lock()
-            if batches[id]?.result != nil || batches[id] == nil { condition.unlock(); continue }
-            _ = condition.wait(until: Date(timeIntervalSinceNow: 0.05))
-            condition.unlock()
-            hasWaited = true
+            LeafDecodePool.shared.waitOrRunInline(ticket, hasWaited: &hasWaited, on: condition) {
+                batches[id]?.result != nil || batches[id] == nil
+            }
         }
     }
 
@@ -290,11 +286,8 @@ final class SevenZipFolderPrefetcher: @unchecked Sendable {
                 guard count > 0, count <= unit.outputSize - written else { return false }
                 written += count
             }
-            if !decoder.isFinished {
-                var extra: UInt8 = 0
-                let count = try withUnsafeMutableBytes(of: &extra) { try decoder.read(into: $0) }
-                guard count == 0, decoder.isFinished else { return false }
-            }
+            // 誤りの種類は渡さない。下の catch が失敗として扱い、直列経路が復号し直して報告する。
+            try decoder.requireEnd(orThrow: .truncated)
             if unit.folderCRC32 != nil || unit.expectedCRC32 != nil {
                 var checksum = CRC32()
                 checksum.update(UnsafeRawBufferPointer(destination))

@@ -180,7 +180,7 @@ final class RAR15DecoderTests: XCTestCase {
     }
 
     private func fixtureRoot() throws -> URL {
-        guard let path = ProcessInfo.processInfo.environment["KAITOKIT_RAR15_FIXTURES"] else {
+        guard let path = TestEnvironment.value("KAITOKIT_RAR15_FIXTURES") else {
             throw XCTSkip("set KAITOKIT_RAR15_FIXTURES")
         }
         return URL(fileURLWithPath: path, isDirectory: true)

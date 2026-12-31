@@ -50,7 +50,15 @@ extension FormatReader {
     /// 古い一覧の entry は `.notFound("<label> entry index N")`。
     @discardableResult
     func recordIndex(of entry: ArchiveEntry, label: String) throws -> Int {
-        guard entries.indices.contains(entry.index), entries[entry.index] == entry else {
+        try entries.recordIndex(of: entry, label: label)
+    }
+}
+
+extension [ArchiveEntry] {
+    /// `FormatReader.recordIndex(of:label:)` の実体。`FormatReader` でない型も一覧から直接呼べる。
+    @discardableResult
+    func recordIndex(of entry: ArchiveEntry, label: String) throws -> Int {
+        guard indices.contains(entry.index), self[entry.index] == entry else {
             throw KaitoError.notFound("\(label) entry index \(entry.index)")
         }
         return entry.index

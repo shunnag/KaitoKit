@@ -42,14 +42,6 @@ public enum FormatDetector {
     /// Executable-prefix detection never examines a marker beyond one MiB.
     static let maximumSFXScanSize: UInt64 = 1 * 1_024 * 1_024
 
-    // LHA / RAR の走査は LHASignatureScanner / RARSignatureScanner にある。
-    // 以下はその入口を FormatDetector の名前で呼ぶ既存 caller のための転送。
-    static let maximumRARSFXSize: UInt64 = RARSignatureScanner.maximumSFXSize
-    static let maximumLHASFXSize: UInt64 = LHASignatureScanner.maximumSFXSize
-    static func findRARSignature(source: any ByteSource) throws -> RARSignatureScanner.Match? {
-        try RARSignatureScanner.find(source: source)
-    }
-
     struct SFXSignatureMatch: Equatable {
         let offset: UInt64
         let format: ArchiveFormat

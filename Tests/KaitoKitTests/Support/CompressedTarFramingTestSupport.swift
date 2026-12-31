@@ -22,10 +22,10 @@ enum CompressedTarFramingTestSupport {
         data.withUnsafeBytes { UInt32(zlib.crc32(uLong(initial), $0.bindMemory(to: Bytef.self).baseAddress, uInt($0.count))) }
     }
     static func le(_ value: UInt32) -> Data {
-        Data((0..<4).map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) })
+        Data(value.littleEndianBytes)
     }
     static func uint32(_ data: Data, _ at: Int) -> UInt32 {
-        (0..<4).reduce(0) { $0 | UInt32(data[at + $1]) << ($1 * 8) }
+        data.littleEndian(at: at)
     }
     static func vli(_ value: UInt64) -> Data {
         var value = value, result = Data()

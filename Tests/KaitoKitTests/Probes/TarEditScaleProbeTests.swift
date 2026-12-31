@@ -30,7 +30,7 @@ final class TarEditScaleProbeTests: XCTestCase {
     }
 
     func testPrototypeManifest() throws {
-        guard let path = ProcessInfo.processInfo.environment["KAITOKIT_TAR_SPLICE_PROBE"] else {
+        guard let path = TestEnvironment.value("KAITOKIT_TAR_SPLICE_PROBE") else {
             throw XCTSkip("set KAITOKIT_TAR_SPLICE_PROBE to the prototype segment manifest")
         }
         let items = try JSONDecoder().decode([Item].self, from: Data(contentsOf: URL(fileURLWithPath: path)))
@@ -77,7 +77,7 @@ final class TarEditScaleProbeTests: XCTestCase {
 extension TarEditScaleProbeTests {
     // 旧名: TarSpliceLargeProbeSupport.swift（テストを含むのに Support と名乗っていたファイル）
     func testLargeISIZEAndEOFAppend() throws {
-        guard ProcessInfo.processInfo.environment["KAITOKIT_TAR_SPLICE_PROBE_LARGE"] == "1" else {
+        guard TestEnvironment.flag("KAITOKIT_TAR_SPLICE_PROBE_LARGE") else {
             throw XCTSkip("set KAITOKIT_TAR_SPLICE_PROBE_LARGE=1 for the 4 GiB + 1 MiB corpus")
         }
         // 比較時は base と full の二つの image を同時に保持する。

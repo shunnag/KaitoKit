@@ -47,11 +47,16 @@ final class ARJReader: FormatReader {
         }
         var offset = start
         var metadata: UInt64 = 0
+        // 本文を飛び越す header の走査だけを窓に通す。entry の stream は元の source を読む。
+        let window = HeaderWindowByteSource(base: source,
+            planner: HeaderReadPlanner(options.resolvedInputLatency(for: source) == .high ? .adaptive : .fixed(16 << 10)),
+            maximumReadSize: max(1, Int(clamping: limits.maxMetadataSize)))
         func readHeader(at position: UInt64) throws -> ARJHeader {
-            let available = Int(min(source.length - position, UInt64(ARJHeader.maximumBasicSize + 8 + 16 * (ARJHeader.maximumBasicSize + 6))))
+            let available = Int(min(source.length - position, UInt64(ARJHeader.maximumTotalSize)))
             guard available >= 4 else { throw KaitoError.truncated }
-            let bytes = try readByteRange(source: source, offset: position, count: available)
-            guard let header = try ARJHeader.parse(bytes) else { throw KaitoError.malformed("arj header id") }
+            guard let header = try ARJHeader.parse(source: window, at: position, available: available) else {
+                throw KaitoError.malformed("arj header id")
+            }
             metadata = try Checked.add(metadata, UInt64(header.totalSize))
             try Checked.size(metadata, limit: limits.maxTotalMetadataSize)
             return header
@@ -65,13 +70,15 @@ final class ARJReader: FormatReader {
         while true {
             try checkCancellation(every: headers.count)
             guard offset < source.length else { throw KaitoError.truncated }
-            let header = try readHeader(at: offset)
+            let headerOffset = offset
+            let header = try readHeader(at: headerOffset)
             offset += UInt64(header.totalSize)
             if header.isEndMarker { break }
             guard headers.count < limits.maxEntryCount else { throw KaitoError.limitExceeded("arj entry count") }
             let dataOffset = offset
             offset = try Checked.add(offset, UInt64(header.compressedSize))
             guard offset <= source.length else { throw KaitoError.truncated }
+            window.noteBlock(offset: headerOffset, nextOffset: offset)
             headers.append(Record(header: header, dataOffset: dataOffset))
             rawNames.append(header.rawName)
         }
@@ -82,6 +89,8 @@ final class ARJReader: FormatReader {
         let archiveEncoding = EncodingDetector.detectArchiveNameEncoding(names: rawNames, policy: policy, fromWindows: fromWindows)
         nameCodec = archiveEncoding
 
+        // technote の time stamp: 上位 word が日付（1980 起点）、下位 word が時刻（2 秒単位）。
+        let timestamps = LenientDOSTimestampDecoder()
         var entries: [ArchiveEntry] = []
         var records: [Record] = []
         for (index, record) in headers.enumerated() {
@@ -92,9 +101,9 @@ final class ARJReader: FormatReader {
             let decoded = EncodingDetector.resolveUndeclaredName(bytes: header.rawName, policy: policy,
                                                                  archiveEncoding: archiveEncoding, fromWindows: fromWindows).string
             // PATHSYM_FLAG が無い DOS 名は `\` 区切り。decode 後に置き換える（CP932 の trail byte 0x5C を守る）。
-            let normalized = header.flags & ARJHeader.flagPathSymbol != 0 ? decoded : decoded.replacingOccurrences(of: "\\", with: "/")
+            let normalized = header.flags & ARJHeader.flagPathSymbol != 0 ? decoded : ArchivePath.replacingBackslashes(in: decoded)
             let isDirectory = header.fileType == 3
-            let components = normalized.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+            let components = normalized.utf8.split(separator: 0x2F, omittingEmptySubsequences: true).map { String(decoding: $0, as: UTF8.self) }
             guard !components.isEmpty, components.count <= limits.maxPathComponentCount,
                   !components.contains(where: { $0 == "." || $0 == ".." }) else {
                 throw KaitoError.malformed("arj file name \(normalized)")
@@ -129,13 +138,25 @@ final class ARJReader: FormatReader {
                 name: path, pathComponents: components, kind: isDirectory ? .directory : .file,
                 uncompressedSize: isDirectory ? 0 : UInt64(header.originalSize),
                 compressedSize: isDirectory ? 0 : UInt64(header.compressedSize),
-                modificationDate: Self.dosDate(header.dateTime), posixPermissions: permissions,
+                modificationDate: timestamps.modificationDate(packed: header.dateTime), posixPermissions: permissions,
                 isEncrypted: header.flags & ARJHeader.flagGarbled != 0, solidGroup: -1,
                 crc32: isDirectory ? nil : header.crc32, methodDescription: method, formatSpecific: specific))
             records.append(record)
         }
         self.entries = entries
         self.records = records
+    }
+
+    private init(source: any ByteSource, entries: [ArchiveEntry], nameCodec: ArchiveNameEncoding?, records: [Record]) {
+        self.source = source
+        self.entries = entries
+        self.nameCodec = nameCodec
+        self.records = records
+    }
+
+    func reopened(options: ReaderOptions) -> sending (any FormatReader)? {
+        // 一覧と record は不変で、reader ごとの可変状態は無い。
+        ARJReader(source: source, entries: entries, nameCodec: nameCodec, records: records)
     }
 
     func stream(for entry: ArchiveEntry, limits: ReadLimits) throws -> EntryStream {
@@ -165,17 +186,5 @@ final class ARJReader: FormatReader {
         default:
             throw KaitoError.unsupportedMethod("ARJ method \(header.method)")
         }
-    }
-
-    /// technote の time stamp: 上位 word が日付（1980 起点）、下位 word が時刻（2 秒単位）。
-    static func dosDate(_ packed: UInt32) -> Date? {
-        guard packed != 0 else { return nil }
-        let dos = DOSDateTime(packed: packed)
-        let year = dos.year, month = dos.month, day = dos.day
-        let hour = dos.hour, minute = dos.minute, second = dos.second
-        guard (1...31).contains(day), (1...12).contains(month), second <= 59, minute <= 59, hour <= 23 else { return nil }
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone.current
-        return calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute, second: second))
     }
 }

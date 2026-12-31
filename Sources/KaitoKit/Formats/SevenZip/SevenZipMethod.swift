@@ -54,6 +54,12 @@ enum SevenZipMethod {
         }
     }
 
+    /// folder の coder 列の表示名。複数なら header の順に `+` でつなぐ。
+    static func description(for coders: [SevenZipCoder]) -> String {
+        if coders.count == 1 { return description(for: coders[0]) }
+        return coders.map { description(for: $0) }.joined(separator: "+")
+    }
+
     static func description(for coder: SevenZipCoder) -> String {
         switch kind(for: coder.methodID) {
         case .copy: return "Copy"

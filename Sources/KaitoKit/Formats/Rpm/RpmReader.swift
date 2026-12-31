@@ -8,7 +8,7 @@ final class RpmReader: FormatReader {
     let entries: [ArchiveEntry]
     var nameCodec: ArchiveNameEncoding? { stripped == nil ? cpio?.nameCodec : .foundation(.utf8) }
     private let payload: any ByteSource
-    private let cpio: CpioReader?
+    private let cpio: (any FormatReader)?
     private let stripped: RpmStrippedPayload?
 
     init(source: any ByteSource, options: ReaderOptions) throws {
@@ -85,10 +85,11 @@ final class RpmReader: FormatReader {
             entries = try stripped.records.enumerated().map { index, record in
                 let file = stripped.fileList.files[record.fileIndex]
                 // rpm の newc は絶対 path の先頭に「.」を付け、source package の相対名は保つ。
-                let nameSize = try Checked.add(UInt64(file.name.utf8.count), file.name.hasPrefix("/") ? 1 : 0)
+                let isAbsolute = file.name.utf8.first == 0x2F
+                let nameSize = try Checked.add(UInt64(file.name.utf8.count), isAbsolute ? 1 : 0)
                 try Checked.size(Checked.add(nameSize, 1), limit: CpioReader.maximumNameSize)
                 try Checked.size(nameSize, limit: limits.maxMetadataSize)
-                let name = file.name.hasPrefix("/") ? "." + file.name : file.name
+                let name = isAbsolute ? "." + file.name : file.name
                 let parts = try ArchivePath.components(of: name, limit: limits.maxPathComponentCount, label: "rpm path component count")
                 let group = stripped.group(for: file)
                 var specific = ["rpmFileIndex": String(record.fileIndex), "nlink": String(group?.count ?? 1),
@@ -128,6 +129,21 @@ final class RpmReader: FormatReader {
             try account(entry, specific: entry.formatSpecific)
             entries = [entry]
         }
+    }
+
+    private init(entries: [ArchiveEntry], payload: any ByteSource, cpio: (any FormatReader)?, stripped: RpmStrippedPayload?) {
+        self.entries = entries
+        self.payload = payload
+        self.cpio = cpio
+        self.stripped = stripped
+    }
+
+    func reopened(options: ReaderOptions) throws -> sending (any FormatReader)? {
+        // 一覧、payload の位置、07070X の record は不変。中の cpio と stripped の source は展開済みの payload なので、
+        // 復号も一時 file への書き出しもやり直さない。
+        guard let cpio else { return RpmReader(entries: entries, payload: payload, cpio: nil, stripped: stripped) }
+        guard let reopenedCpio = try cpio.reopened(options: options) else { return nil }
+        return RpmReader(entries: entries, payload: payload, cpio: reopenedCpio, stripped: stripped)
     }
 
     func stream(for entry: ArchiveEntry, limits: ReadLimits) throws -> EntryStream {

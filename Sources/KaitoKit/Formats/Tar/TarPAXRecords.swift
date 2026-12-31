@@ -14,9 +14,14 @@ struct TarPAXRecords {
         "GNU.sparse.major", "GNU.sparse.minor", "GNU.sparse.name", "GNU.sparse.realsize",
     ]
 
+    private static let sparseFileType = Array("sparse".utf8)
+
     private var values: [String: [UInt8]] = [:]
 
-    subscript(key: String) -> [UInt8]? { values[key] }
+    /// 有効な記録が無い。PAX を使わない書庫では全 member がこれに当たるので、参照と検査を先に打ち切る。
+    var isEmpty: Bool { values.isEmpty }
+
+    subscript(key: String) -> [UInt8]? { isEmpty ? nil : values[key] }
 
     /// extended header の payload を `"<長さ> <key>=<値>\n"` の記録に分ける。
     static func parse(
@@ -111,6 +116,8 @@ struct TarPAXRecords {
     /// `changes` を重ねる。空の値は key の削除。重ねた後の記録数と byte 数が上限を超えるなら、
     /// 何も変えずに投げる。
     mutating func merge(_ changes: TarPAXRecords, limits: ReadLimits) throws {
+        // 自分の記録は、重ねた時に同じ上限で検査済み。負の上限だけは記録が無くても validateMerge が拒否する。
+        if changes.isEmpty, limits.maxMetadataRecordCount >= 0 { return }
         try validateMerge(changes, limits: limits)
         for (key, value) in changes.values {
             if value.isEmpty {
@@ -170,10 +177,11 @@ struct TarPAXRecords {
 
     /// GNU 以外の sparse 表現（star の SCHILY、Solaris の SUN.holesdata）は読まない。
     func rejectForeignSparse() throws {
+        guard !isEmpty else { return }
         if values.contains(where: { key, value in
             !value.isEmpty && (key == "SCHILY.realsize" || key == "SUN.holesdata")
         }) ||
-            values["SCHILY.filetype"] == Array("sparse".utf8) {
+            values["SCHILY.filetype"] == Self.sparseFileType {
             throw KaitoError.unsupportedMethod("tar sparse entries")
         }
     }

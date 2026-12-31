@@ -6,8 +6,7 @@ import XCTest
 // Step 0 の byte を保持する。圧縮は Foundation、入力は b518014 の test support と固定 SHA-256 を使う。
 final class ZipPublicValueGoldenTests: XCTestCase {
     func testFrozenPublicValues() throws {
-        let environment = ProcessInfo.processInfo.environment
-        if environment["KAITOKIT_WRITE_ZIP_GOLDEN_INPUTS"] == "1" {
+        if TestEnvironment.flag("KAITOKIT_WRITE_ZIP_GOLDEN_INPUTS") {
             try ZipGoldenCorpus.generateInputs()
         }
         let inputs = try ZipGoldenCorpus.inputs()
@@ -27,7 +26,7 @@ final class ZipPublicValueGoldenTests: XCTestCase {
             }
         }
         let destination = ZipGoldenCorpus.root.appendingPathComponent("public-values.json.lzfse")
-        if environment["KAITOKIT_WRITE_ZIP_GOLDEN"] == "1" {
+        if TestEnvironment.flag("KAITOKIT_WRITE_ZIP_GOLDEN") {
             guard utc else { throw ZipTestSupportError.fixture("generate golden values with TZ=UTC") }
             let bytes = try ZipGoldenCorpus.json(["values": values, "utcValues": datedValues])
             let compressed = try (bytes as NSData).compressed(using: .lzfse) as Data
@@ -37,10 +36,10 @@ final class ZipPublicValueGoldenTests: XCTestCase {
                 atomically: true, encoding: .utf8)
         }
         // 入力生成のみの初回も、その場の公開値を保存せず次の UTC 生成へ進める。
-        if environment["KAITOKIT_WRITE_ZIP_GOLDEN_INPUTS"] == "1",
+        if TestEnvironment.flag("KAITOKIT_WRITE_ZIP_GOLDEN_INPUTS"),
            !FileManager.default.fileExists(atPath: destination.path) { return }
         let expectedBytes = try ZipGoldenCorpus.publicValues()
-        if let path = environment["KAITOKIT_DUMP_ZIP_GOLDEN"] {
+        if let path = TestEnvironment.value("KAITOKIT_DUMP_ZIP_GOLDEN") {
             try expectedBytes.write(to: URL(fileURLWithPath: path))
         }
         let expected = try XCTUnwrap(JSONSerialization.jsonObject(with: expectedBytes) as? [String: Any])

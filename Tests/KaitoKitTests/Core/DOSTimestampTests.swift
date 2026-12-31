@@ -58,7 +58,8 @@ final class DOSTimestampTests: XCTestCase {
         XCTAssertEqual(try second.modificationDate(date: date, time: time),
                        try legacyDOSDate(date: date, time: time, timeZone: tokyo))
         XCTAssertNotEqual(try second.modificationDate(date: date, time: time), expected)
-        XCTAssertEqual(try dosModificationDate(date: date, time: time),
+        var current = DOSTimestampDecoder()
+        XCTAssertEqual(try current.modificationDate(date: date, time: time),
                        try legacyDOSDate(date: date, time: time, timeZone: .current))
     }
 

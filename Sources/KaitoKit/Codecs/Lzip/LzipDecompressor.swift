@@ -146,27 +146,35 @@ final class LzipDecompressor: Decompressor {
     private var terminalError: (any Error)?
     private(set) var isFinished = false
 
-    init(source: any ByteSource, limits: ReadLimits) throws {
-        self.source = source
-        self.limits = limits
-        self.members = try LzipMemberIndex(source: source, limits: limits).members
+    convenience init(source: any ByteSource, limits: ReadLimits) throws {
+        self.init(source: source, limits: limits, members: try LzipMemberIndex(source: source, limits: limits).members)
     }
 
-    static func parallel(source: any ByteSource, limits: ReadLimits, workers: Int) throws -> any Decompressor {
-        if workers > 1, let units = try? parallelUnits(source: source, limits: limits),
+    /// `members` は同じ source と上限で求めた索引の全体か一部。
+    private init(source: any ByteSource, limits: ReadLimits, members: [LzipMember]) {
+        self.source = source
+        self.limits = limits
+        self.members = members
+    }
+
+    /// `index` は同じ source と上限で求めたもの。無ければここで走査する。
+    static func parallel(source: any ByteSource, limits: ReadLimits, workers: Int,
+                         index: LzipMemberIndex? = nil) throws -> any Decompressor {
+        let members = try index?.members ?? LzipMemberIndex(source: source, limits: limits).members
+        if workers > 1, let units = try? parallelUnits(source: source, limits: limits, members: members),
            let decoder = ParallelIndependentDecompressor(units: units, limits: limits, workers: workers) {
             return decoder
         }
-        return try LzipDecompressor(source: source, limits: limits)
+        return LzipDecompressor(source: source, limits: limits, members: members)
     }
 
-    static func parallelUnits(source: any ByteSource, limits: ReadLimits) throws -> [ParallelIndependentDecompressor.Unit] {
-        try LzipMemberIndex(source: source, limits: limits).members.map { member in
+    private static func parallelUnits(source: any ByteSource, limits: ReadLimits,
+                                      members: [LzipMember]) throws -> [ParallelIndependentDecompressor.Unit] {
+        try members.map { member in
             // LZMA の保持辞書 + 入力・確率・match buffer。出力は Unit が別途予約する。
             let scratch = try Checked.add(min(member.dictionarySize, max(1, member.dataSize)), 1_048_576)
             return try .init(outputSize: member.dataSize, scratchBytes: scratch) {
-                let body = try BoundedByteSource(source: source, baseOffset: member.offset, length: member.size)
-                return try LzipDecompressor(source: body, limits: limits)
+                LzipDecompressor(source: source, limits: limits, members: [member])
             }
         }
     }

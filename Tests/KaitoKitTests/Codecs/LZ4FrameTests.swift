@@ -26,14 +26,10 @@ final class LZ4FrameTests: XCTestCase {
         let decoder: any Decompressor = workers > 1
             ? try LZ4FrameDecompressor.parallel(source: source, limits: limits, workers: workers)
             : try LZ4FrameDecompressor(source: source, limits: limits)
-        var result = Data(), buffer = [UInt8](repeating: 0, count: chunk)
         XCTAssertEqual(try decoder.read(into: UnsafeMutableRawBufferPointer(start: nil, count: 0)), 0)
-        while true {
-            let count = try buffer.withUnsafeMutableBytes { try decoder.read(into: $0) }
-            if count == 0 { break }
-            result.append(contentsOf: buffer[..<count])
-        }
+        let result = try drain(decoder, bufferSize: chunk, until: .zeroRead)
         XCTAssertTrue(decoder.isFinished)
+        var buffer = [UInt8](repeating: 0, count: chunk)
         XCTAssertEqual(try buffer.withUnsafeMutableBytes { try decoder.read(into: $0) }, 0)
         return result
     }
@@ -646,9 +642,6 @@ final class LZ4FrameTests: XCTestCase {
         XCTAssertTrue(cancelled)
     }
 
-    private func word(_ value: UInt32) -> Data {
-        Data((0..<4).map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) })
-    }
     private func frame(flags: UInt8, blockDescriptor: UInt8, optional: Data = Data(), blocks: Data = Data()) -> Data {
         let descriptor = [flags, blockDescriptor] + Array(optional)
         let check = UInt8(truncatingIfNeeded: XXH32.digest(descriptor) >> 8)
@@ -665,10 +658,11 @@ private struct LZ4PartialSource: ByteSource {
     }
 }
 
+private func word(_ value: UInt32) -> Data {
+    Data(value.littleEndianBytes)
+}
+
 private func lz4IndependentTestFrame(blocks: [Data]) -> Data {
-    func word(_ value: UInt32) -> Data {
-        Data((0..<4).map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) })
-    }
     let descriptor: [UInt8] = [0x60, 0x40]
     let check = UInt8(truncatingIfNeeded: XXH32.digest(descriptor) >> 8)
     let encoded = blocks.reduce(into: Data()) { result, block in

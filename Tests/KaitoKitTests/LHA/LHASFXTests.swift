@@ -65,7 +65,7 @@ final class LHASFXTests: XCTestCase {
         XCTAssertEqual(reader.entries.map(\.name), ["payload.txt"])
         XCTAssertEqual(try reader.read(reader.entries[0]), payload)
 
-        var beyondBound = Data(repeating: 0x90, count: Int(FormatDetector.maximumLHASFXSize) + 1)
+        var beyondBound = Data(repeating: 0x90, count: Int(LHASignatureScanner.maximumSFXSize) + 1)
         beyondBound.append(archive)
         XCTAssertThrowsError(try ArchiveReader.open(data: beyondBound)) { error in
             XCTAssertEqual(error as? KaitoError, KaitoError.unsupportedFormat)

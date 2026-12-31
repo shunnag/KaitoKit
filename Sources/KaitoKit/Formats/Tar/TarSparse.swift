@@ -71,11 +71,11 @@ extension TarSparseMap {
         limits: ReadLimits
     ) throws -> (map: TarSparseMap, dataOffset: UInt64) {
         typealias Layout = OldGNULayout
-        guard Array(header.bytes[Layout.magicAndVersionRange]) == Layout.magicAndVersion else {
+        guard header.bytes[Layout.magicAndVersionRange].elementsEqual(Layout.magicAndVersion) else {
             throw KaitoError.malformed("invalid old GNU sparse header")
         }
         let realSize = try TarHeaderBlock.parseUnsigned(
-            Array(header.bytes[Layout.realSizeRange]), fieldName: "GNU sparse realsize"
+            header.bytes[Layout.realSizeRange], fieldName: "GNU sparse realsize"
         )
         try Checked.size(realSize, limit: limits.maxEntrySize)
         var fragments: [TarSparseFragment] = []
@@ -86,14 +86,14 @@ extension TarSparseMap {
                 let position = start + index * Layout.descriptorSize
                 let sizeStart = position + Layout.numberFieldSize
                 let size = try TarHeaderBlock.parseUnsigned(
-                    Array(bytes[sizeStart..<(sizeStart + Layout.numberFieldSize)]), fieldName: "GNU sparse numbytes"
+                    bytes[sizeStart..<(sizeStart + Layout.numberFieldSize)], fieldName: "GNU sparse numbytes"
                 )
                 if size == 0 { ended = true; break }
                 guard fragments.count < limits.maxMetadataRecordCount else {
                     throw KaitoError.limitExceeded("tar sparse fragment count")
                 }
                 let offset = try TarHeaderBlock.parseUnsigned(
-                    Array(bytes[position..<sizeStart]), fieldName: "GNU sparse offset"
+                    bytes[position..<sizeStart], fieldName: "GNU sparse offset"
                 )
                 fragments.append(TarSparseFragment(offset: offset, size: size))
             }

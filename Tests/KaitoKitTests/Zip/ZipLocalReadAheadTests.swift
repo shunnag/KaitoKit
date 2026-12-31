@@ -29,7 +29,7 @@ final class ZipLocalReadAheadTests: XCTestCase {
 
     func testSmallRecordsUseBoundedForwardWindowsForRawAndEagerOpen() throws {
         for id in ["small-ut", "small-dd"] {
-            let bytes = try fixture(id)
+            let bytes = try ZipGoldenCorpus.bytes(id: id)
             let layout = try ZipTestSupport.layout(of: bytes)
             let bound = UInt64(layout.centralDirectoryOffset)
             for eager in [false, true] {
@@ -67,7 +67,7 @@ final class ZipLocalReadAheadTests: XCTestCase {
 
     func testReorderedHeadersSFXGapsAndRandomStreams() throws {
         for id in ["reverse", "shuffled", "sfx-false", "sfx-true", "gap-100", "gap-8192"] {
-            let bytes = try fixture(id)
+            let bytes = try ZipGoldenCorpus.bytes(id: id)
             let layout = try ZipTestSupport.layout(of: bytes)
             let lower = UInt64(try XCTUnwrap(layout.localHeaderOffsets.min()))
             let bound = UInt64(layout.centralDirectoryOffset)
@@ -97,7 +97,7 @@ final class ZipLocalReadAheadTests: XCTestCase {
     }
 
     func testSpeculativeFailuresFallBackAndShortReadsRepeat() throws {
-        let bytes = try fixture("small-ut")
+        let bytes = try ZipGoldenCorpus.bytes(id: "small-ut")
         let layout = try ZipTestSupport.layout(of: bytes)
         let failureRange = UInt64(layout.localHeaderOffsets[10])..<UInt64(layout.localHeaderOffsets[10] + 30)
         for fault in [ZipWindowTestSource.Fault.throwLarge, .zeroLarge, .overReturnLarge, .throwRange(failureRange), .short] {
@@ -135,7 +135,7 @@ final class ZipLocalReadAheadTests: XCTestCase {
     }
 
     func testReopenStartsEmptyPreservesPolicyAndCapsEachFill() throws {
-        let bytes = try fixture("small-ut")
+        let bytes = try ZipGoldenCorpus.bytes(id: "small-ut")
         let bound = UInt64(try ZipTestSupport.layout(of: bytes).centralDirectoryOffset)
         let limits = ReadLimits(maxMetadataSize: 160)
         for policy in [ZipLocalReadAheadPolicy.disabled, .standard] {
@@ -200,7 +200,7 @@ final class ZipLocalReadAheadTests: XCTestCase {
     }
 
     func testCancelledTaskCanScanAlreadyOpenedReader() async throws {
-        let bytes = try fixture("small-dd")
+        let bytes = try ZipGoldenCorpus.bytes(id: "small-dd")
         let reader = try ArchiveReader.open(data: bytes, options: ReaderOptions(appleDoublePolicy: .expose))
         let task = Task.detached {
             withUnsafeCurrentTask { $0?.cancel() }
@@ -215,10 +215,6 @@ final class ZipLocalReadAheadTests: XCTestCase {
         XCTAssertTrue(value)
     }
 
-    private func fixture(_ id: String) throws -> Data {
-        let input = try XCTUnwrap(ZipGoldenCorpus.inputs().first { $0.id == id })
-        return try ZipGoldenCorpus.decoded(input.files[0])
-    }
     private func assertExactReads(_ bytes: Data, limits: ReadLimits) throws {
         var traces: [[Range<UInt64>]] = []
         for policy in [ZipLocalReadAheadPolicy.disabled, .standard] {

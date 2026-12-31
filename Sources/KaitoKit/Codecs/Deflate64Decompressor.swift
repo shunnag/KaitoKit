@@ -18,10 +18,10 @@ public final class Deflate64Decompressor: Decompressor {
     private let expectedSize: UInt64?
     // The RFC fixed alphabets are trusted constants, built once for all entries.
     private static let fixedLiteralDecoder = try! Deflate64HuffmanDecoder(
-        lengths: fixedLiteralCodeLengths(), alphabet: "fixed literal/length"
+        lengths: fixedLiteralCodeLengths()[...], alphabet: "fixed literal/length"
     )
     private static let fixedDistanceDecoder = try! Deflate64HuffmanDecoder(
-        lengths: [UInt8](repeating: 5, count: 32), alphabet: "fixed distance", primaryBits: 7
+        lengths: [UInt8](repeating: 5, count: 32)[...], alphabet: "fixed distance", primaryBits: 7
     )
 
     // Only source-filled input and previously produced history may be read.
@@ -48,6 +48,8 @@ public final class Deflate64Decompressor: Decompressor {
     private var storedRemaining = 0
     private var literalDecoder: Deflate64HuffmanDecoder?
     private var distanceDecoder: Deflate64HuffmanDecoder?
+    /// dynamic block の符号長を読む作業領域。block ごとに確保し直さない。
+    private var lengthScratch: [UInt8] = []
     private var finished = false
 
     /// Creates a Deflate64 stream over a validated byte-source range.
@@ -80,6 +82,13 @@ public final class Deflate64Decompressor: Decompressor {
     deinit {
         input.deallocate()
         window.deallocate()
+    }
+
+    /// 試験専用。符号長から作る Huffman 表の全 slot と付随する値を返す。表の作り方を変えても同じ表になることを確かめる。
+    static func testingHuffmanTable(lengths: [UInt8], alphabet: String, primaryBits: Int) throws
+        -> (slots: [UInt32], primaryBits: Int, primaryMask: UInt64, maximumLength: Int) {
+        let decoder = try Deflate64HuffmanDecoder(lengths: lengths[...], alphabet: alphabet, primaryBits: primaryBits)
+        return (decoder.table.map(\.storage), decoder.primaryBits, decoder.primaryMask, decoder.maximumLength)
     }
 
     /// Indicates whether the final block and its expected output size were validated.
@@ -338,22 +347,24 @@ public final class Deflate64Decompressor: Decompressor {
             throw KaitoError.malformed("invalid Deflate64 dynamic alphabet counts")
         }
 
-        let order = [
-            16, 17, 18, 0, 8, 7, 9, 6, 10, 5,
-            11, 4, 12, 3, 13, 2, 14, 1, 15,
-        ]
-        var codeLengthLengths = [UInt8](repeating: 0, count: 19)
+        // local に移してから使い、throw を含むすべての出口で戻す。
+        var lengths = lengthScratch
+        lengthScratch = []
+        defer { lengthScratch = lengths }
+
+        lengths.removeAll(keepingCapacity: true)
+        lengths.append(contentsOf: repeatElement(0, count: Self.codeLengthOrder.count))
         for index in 0..<codeLengthCount {
-            codeLengthLengths[order[index]] = UInt8(truncatingIfNeeded: try readBits(3, state: &state))
+            lengths[Self.codeLengthOrder[index]] = UInt8(truncatingIfNeeded: try readBits(3, state: &state))
         }
         let codeLengthDecoder = try Deflate64HuffmanDecoder(
-            lengths: codeLengthLengths,
+            lengths: lengths[...],
             alphabet: "code-length",
             primaryBits: 7
         )
 
         let totalCount = literalCount + distanceCount
-        var lengths = [UInt8]()
+        lengths.removeAll(keepingCapacity: true)
         lengths.reserveCapacity(totalCount)
         while lengths.count < totalCount {
             let symbol = try decode(using: codeLengthDecoder, state: &state)
@@ -400,16 +411,15 @@ public final class Deflate64Decompressor: Decompressor {
             }
         }
 
-        let literalLengths = Array(lengths[..<literalCount])
-        guard literalLengths[256] != 0 else {
+        guard lengths[256] != 0 else {
             throw KaitoError.malformed("Deflate64 literal alphabet has no end marker")
         }
         let literal = try Deflate64HuffmanDecoder(
-            lengths: literalLengths,
+            lengths: lengths[..<literalCount],
             alphabet: "literal/length"
         )
 
-        let distanceLengths = Array(lengths[literalCount..<totalCount])
+        let distanceLengths = lengths[literalCount..<totalCount]
         let distance: Deflate64HuffmanDecoder?
         if distanceLengths.allSatisfy({ $0 == 0 }) {
             // RFC 1951 の全リテラル特殊形は、HDIST が一個でその長さが 0 の場合だけ。
@@ -572,6 +582,12 @@ public final class Deflate64Decompressor: Decompressor {
         return lengths
     }
 
+    /// code-length alphabet の長さが並ぶ順（RFC 1951 3.2.7）。
+    private static let codeLengthOrder = [
+        16, 17, 18, 0, 8, 7, 9, 6, 10, 5,
+        11, 4, 12, 3, 13, 2, 14, 1, 15,
+    ]
+
     private static let lengthBases = [
         3, 4, 5, 6, 7, 8, 9, 10,
         11, 13, 15, 17,
@@ -614,12 +630,6 @@ public final class Deflate64Decompressor: Decompressor {
 }
 
 private struct Deflate64HuffmanDecoder: Sendable {
-    private struct Node {
-        var zeroChild: Int?
-        var oneChild: Int?
-        var symbol: Int?
-    }
-
     // Nonnegative value: symbol; -1: invalid prefix; <= -2: secondary offset.
     struct Entry: Sendable {
         let storage: UInt32
@@ -643,7 +653,7 @@ private struct Deflate64HuffmanDecoder: Sendable {
     let maximumLength: Int
     let alphabet: String
 
-    init(lengths: [UInt8], alphabet: String, primaryBits: Int = 9) throws {
+    init(lengths: ArraySlice<UInt8>, alphabet: String, primaryBits: Int = 9) throws {
         var counts = [Int](repeating: 0, count: 16)
         var maximumLength = 0
         for lengthByte in lengths {
@@ -683,95 +693,110 @@ private struct Deflate64HuffmanDecoder: Sendable {
             }
         }
 
-        var nodes = [Node(zeroChild: nil, oneChild: nil, symbol: nil)]
-        for (symbol, lengthByte) in lengths.enumerated() where lengthByte != 0 {
-            let length = Int(lengthByte)
-            let assignedCode = nextCode[length]
-            nextCode[length] += 1
-            var nodeIndex = 0
+        // 正準符号は短いものから左に詰まるので、割当て済みの範囲と未割当ての範囲はそれぞれ一続きになる。
+        // その性質だけで表を直接埋める。次の二つの検査は、上の過剰割当ての検査を通れば必ず成り立つ。
+        let assignedEnd = nextCode[maximumLength] + counts[maximumLength]
+        precondition(assignedEnd <= 1 << maximumLength, "Deflate64 canonical code collides with a prefix")
 
-            for shift in stride(from: length - 1, through: 0, by: -1) {
-                guard nodes[nodeIndex].symbol == nil else {
-                    throw KaitoError.malformed(
-                        "Deflate64 \(alphabet) alphabet has a prefix collision"
-                    )
-                }
-
-                let bit = (assignedCode >> shift) & 1
-                let existing = bit == 0
-                    ? nodes[nodeIndex].zeroChild
-                    : nodes[nodeIndex].oneChild
-                if let existing {
-                    nodeIndex = existing
-                } else {
-                    let childIndex = nodes.count
-                    nodes.append(Node(zeroChild: nil, oneChild: nil, symbol: nil))
-                    if bit == 0 {
-                        nodes[nodeIndex].zeroChild = childIndex
-                    } else {
-                        nodes[nodeIndex].oneChild = childIndex
-                    }
-                    nodeIndex = childIndex
-                }
-            }
-
-            guard nodes[nodeIndex].symbol == nil,
-                  nodes[nodeIndex].zeroChild == nil,
-                  nodes[nodeIndex].oneChild == nil else {
-                throw KaitoError.malformed(
-                    "Deflate64 \(alphabet) alphabet has duplicate codes"
-                )
-            }
-            nodes[nodeIndex].symbol = symbol
-        }
-
-        // Keep the original canonical-tree validation above, including its error
-        // messages and acceptance of incomplete alphabets. The tree is used only
-        // to construct tables and is not retained by the streaming decoder.
+        // 副表の幅は主表の slot ごとに、その prefix を持つ最長の符号に合わせる。長い符号ほど右にあるので、
+        // 長い順に見て、まだ幅の決まっていない prefix だけを数える。
         let rootBits = min(primaryBits, maximumLength)
-        let invalid = Entry(value: -1, bitCount: 0, lookupBits: 0)
-        var table = [Entry](repeating: invalid, count: 1 << rootBits)
+        let rootCount = 1 << rootBits
+        func forEachSecondaryWidth(_ body: (_ prefixes: Range<Int>, _ extraBits: Int) -> Void) {
+            var decidedFrom = rootCount
+            for length in stride(from: maximumLength, to: rootBits, by: -1) where counts[length] > 0 {
+                let extraBits = length - rootBits
+                let first = nextCode[length] >> extraBits
+                let end = min(((nextCode[length] + counts[length] - 1) >> extraBits) + 1, decidedFrom)
+                guard first < end else { continue }
+                body(first..<end, extraBits)
+                decidedFrom = first
+            }
+        }
+        var secondaryCount = 0
+        forEachSecondaryWidth { prefixes, extraBits in secondaryCount += prefixes.count << extraBits }
 
-        func lookup(node: Int, bits: Int, count: Int, depth: Int) -> (Entry, Int?) {
-            var index = node
-            for step in 0..<count {
-                let bit = (bits >> step) & 1
-                let child = bit == 0 ? nodes[index].zeroChild : nodes[index].oneChild
-                guard let child else {
-                    return (Entry(value: -1, bitCount: UInt8(depth + step + 1), lookupBits: 0), nil)
+        var table = [Entry](
+            repeating: Entry(value: -1, bitCount: 0, lookupBits: 0), count: rootCount + secondaryCount
+        )
+        table.withUnsafeMutableBufferPointer { buffer in
+            let slots = buffer
+            // 副表は主表の slot の順に続ける。
+            if secondaryCount > 0 {
+                forEachSecondaryWidth { prefixes, extraBits in
+                    for prefix in prefixes {
+                        slots[Self.reversed(prefix, count: rootBits)] =
+                            Entry(value: -1, bitCount: 0, lookupBits: UInt8(extraBits))
+                    }
                 }
-                index = child
-                if let symbol = nodes[index].symbol {
-                    return (Entry(value: Int32(symbol), bitCount: UInt8(depth + step + 1), lookupBits: 0), nil)
+                var offset = rootCount
+                for slot in 0..<rootCount {
+                    let extraBits = slots[slot].lookupBits
+                    guard extraBits > 0 else { continue }
+                    slots[slot] = Entry(value: -Int32(offset) - 2, bitCount: UInt8(rootBits), lookupBits: extraBits)
+                    offset += 1 << extraBits
                 }
             }
-            return (invalid, index)
+
+            // stream は符号を最上位 bit から持つので、逆順にした符号の上に残りの全組合せが並ぶ。
+            func place(_ code: Int, length: Int, value: Int32) {
+                let entry = Entry(value: value, bitCount: UInt8(length), lookupBits: 0)
+                let bits = Self.reversed(code, count: length)
+                var slot = bits
+                var end = rootCount
+                var step = 1 << length
+                if length > rootBits {
+                    let link = slots[bits & (rootCount - 1)]
+                    let offset = Int(-link.value - 2)
+                    slot = offset + bits >> rootBits
+                    end = offset + 1 << link.lookupBits
+                    step = 1 << (length - rootBits)
+                }
+                while slot < end {
+                    slots[slot] = entry
+                    slot += step
+                }
+            }
+
+            var symbol: Int32 = 0
+            for lengthByte in lengths {
+                if lengthByte != 0 {
+                    let length = Int(lengthByte)
+                    place(nextCode[length], length: length, value: symbol)
+                    nextCode[length] += 1
+                }
+                symbol += 1
+            }
+
+            // 未割当ての範囲を、整列した最大の区画に分ける。区画の深さが、最初に欠ける枝の深さになる。
+            var free = assignedEnd
+            for length in stride(from: maximumLength, through: 1, by: -1) {
+                if free & 1 != 0 {
+                    place(free, length: length, value: -1)
+                    free += 1
+                }
+                free >>= 1
+            }
+        }
+        for length in 1..<maximumLength {
+            precondition(nextCode[length] << 1 == nextCode[length + 1] - counts[length + 1],
+                         "Deflate64 canonical code is assigned twice")
         }
 
-        func depthBelow(_ index: Int) -> Int {
-            if nodes[index].symbol != nil { return 0 }
-            return 1 + max(nodes[index].zeroChild.map(depthBelow) ?? 0,
-                           nodes[index].oneChild.map(depthBelow) ?? 0)
-        }
-
-        for prefix in 0..<(1 << rootBits) {
-            let (entry, node) = lookup(node: 0, bits: prefix, count: rootBits, depth: 0)
-            guard let node else {
-                table[prefix] = entry
-                continue
-            }
-            let extraBits = depthBelow(node)
-            let offset = table.count
-            table[prefix] = Entry(value: -Int32(offset) - 2,
-                                  bitCount: UInt8(rootBits), lookupBits: UInt8(extraBits))
-            for suffix in 0..<(1 << extraBits) {
-                table.append(lookup(node: node, bits: suffix, count: extraBits, depth: rootBits).0)
-            }
-        }
         self.table = table
         self.primaryBits = rootBits
         self.primaryMask = UInt64((1 << rootBits) - 1)
         self.maximumLength = maximumLength
         self.alphabet = alphabet
+    }
+
+    /// 下位 `count` bit（1〜16）の並びを逆にする。
+    @inline(__always)
+    private static func reversed(_ code: Int, count: Int) -> Int {
+        var bits = UInt16(truncatingIfNeeded: code)
+        bits = (bits & 0x5555) << 1 | (bits >> 1) & 0x5555
+        bits = (bits & 0x3333) << 2 | (bits >> 2) & 0x3333
+        bits = (bits & 0x0f0f) << 4 | (bits >> 4) & 0x0f0f
+        return Int(bits.byteSwapped >> (16 - count))
     }
 }

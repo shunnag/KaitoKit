@@ -29,4 +29,19 @@ final class MetadataBudget {
         try Checked.size(size, limit: limits.maxMetadataSize)
         try charge(size)
     }
+
+    /// 公開する entry 一つ分の見積りを足す。固定分の 256 byte、元の名前、復号後の名前、path component の
+    /// `String` と UTF-8、`formatSpecific` の key と値の和（cpio と xar の式）。
+    func chargeEntry(
+        rawNameByteCount: Int, name: String, pathComponents: [String], formatSpecific: [String: String]
+    ) throws {
+        var cost = try Checked.add(256, UInt64(rawNameByteCount))
+        cost = try Checked.add(cost, UInt64(name.utf8.count))
+        cost = try Checked.add(cost, Checked.mul(UInt64(pathComponents.count), UInt64(MemoryLayout<String>.stride)))
+        for component in pathComponents { cost = try Checked.add(cost, UInt64(component.utf8.count)) }
+        for (key, value) in formatSpecific {
+            cost = try Checked.add(cost, Checked.add(UInt64(key.utf8.count), UInt64(value.utf8.count)))
+        }
+        try charge(cost)
+    }
 }

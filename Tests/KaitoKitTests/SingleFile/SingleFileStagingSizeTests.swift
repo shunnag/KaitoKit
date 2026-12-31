@@ -169,7 +169,7 @@ final class SingleFileStagingSizeTests: XCTestCase {
             ("/usr/bin/gzip", ["-n", "-c"], "gz"),
             (ZipTestSupport.xzPath, ["-c", "-T2", "--block-size=256KiB"], "xz"),
             (ZipTestSupport.zstdPath, ["-q", "-c"], "zst"),
-            ("/opt/homebrew/bin/lzip", ["-c"], "lz"),
+            (ExternalTool.lzip.path, ["-c"], "lz"),
             ("/usr/bin/bzip2", ["-c"], "bz2")]
         for (tool, arguments, suffix) in tools {
             try ZipTestSupport.requireExecutable(tool, reason: "\(tool) unavailable")

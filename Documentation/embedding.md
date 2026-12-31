@@ -15,6 +15,11 @@
 `ArchiveReader` と `EntryStream` は thread-safe ではありません。一つの instance の操作は actor や
 serial queue で直列化し、並列展開には `reopen()` で作った独立 reader を使ってください。同じ
 `solidGroup >= 0` の entry は同じ worker へ割り当て、`solidGroup == -1` は entry 単位で並列化できます。
+`reopen()` は多くの形式で解析済みの一覧を共有し、一覧を読み直しません。StuffIt、StuffIt X、RAR 1.3、単一 file の圧縮、
+中身が ISO 9660 / UDF の DMG は source から開き直します。一覧を共有する形式の `reopen()` は、圧縮した Apple Archive を除き、
+source を読みません。最初の open の後に file が切り詰められたり読めなくなったりした場合、エラーは `reopen()` ではなく、その範囲を
+読んだときに出ます。内容だけの書き換えは検出されないことがあります。展開済みの内容を共有する RPM と BinHex は、変わった file を
+読み直しません。
 
 CHM のページと画像や CSS を順に読む場合は、同じ reader を使うと最近展開した LZX 区間を再利用できます。
 `reopen()` は一覧とリセットテーブルを共有し、展開結果のキャッシュは空の状態から始まります。
@@ -61,10 +66,10 @@ UI 表示には `ReaderOptions.automaticDecodeThreads(powerPolicy:)` で表示�
 `ReadLimits.parallelDecodeMemory` は並列復号の保持 byte 予算で、既定 `nil` は物理メモリの 50% です。
 decoder ごとに job と作業領域の予約を予算内に抑え、並列化できなければ直列へ戻ります。
 辞書は `maxDictionarySize` で別に制限します。process 共通の `LeafDecodePool` は、非同期実行枠を
-active logical CPU 数までにします。待機する consumer は未開始の job を自身で実行でき、LZ4 は独立 block 用の並列経路も使います。スレッド数によらず出力は同一で、
+active logical CPU 数までにします。結果を待つ consumer は、実行枠の無い job をすぐに、枠を得ても始まらない job を一度待った後に自身で実行します。スレッド数によらず出力は同一で、
 エラーは stream 順に返します。
 
-複数readerの予算を一つにまとめる場合は、`ParallelDecodeMemoryBudget.$active.withValue(budget)` の範囲内でreaderを作成・使用します。taskと子taskのdecoderが同じbudgetを共有し、既存の `ReadLimits` のlayoutやinitializerは変わりません。共有時も並列度を保ちたい場合は、decoderごとの `parallelDecodeMemory` を同時実行数に応じて配分してください。最初のdecoderが全量を予約すれば、後続は直列化されます。decoderごとに `parallelDecodeMemory` を上限として予約し、不足分だけ並列度を下げ、枯渇時は既存の直列経路を使います。待機せず、予約はqueue・実行中・未消費の出力を含めて保持します。`reopen()` も同じscope内で使います。scope外では従来のreader / decoderごとの動作です。この予算は `parallelDecodeMemory` が対象とする領域に限り、metadata・直列decode・process全体のRSSを制限するものではありません。
+複数readerの予算を一つにまとめる場合は、`ParallelDecodeMemoryBudget.$active.withValue(budget)` の範囲内でreaderを作成・使用します。taskと子taskのdecoderが同じbudgetを共有し、既存の `ReadLimits` のlayoutやinitializerは変わりません。decoderごとに `parallelDecodeMemory` を上限として予約し、不足分だけ並列度を下げ、枯渇時は既存の直列経路を使います。予約を待つことはありません。workerの数が決まると、decoderはqueue・実行中・未消費の出力に使う分だけを持ち続け、残りをすぐ予算へ返します。後から始めたdecoderも並列になりやすく、その分のCPUとmemoryの使用は増えます。ただし7z・LZ4・WIMは復号の計画中に全量を持つため、同時に始めた二つの一方は、ほぼ直列になります（計測した21回のすべて）。blockの大きい7zのように一つ目が予算のほとんどを使う書庫では、後続も直列のままです。各readerに取り分を残すには、decoderごとの `parallelDecodeMemory` を同時実行数に応じて配分してください。`reopen()` も同じscope内で使います。scope外では従来のreader / decoderごとの動作です。この予算は `parallelDecodeMemory` が対象とする領域に限り、metadata・直列decode・process全体のRSSを制限するものではありません。
 
 `Data(contentsOf:options:.mappedIfSafe)` は、呼出中に内容が変わらないローカルの単一 file で使います。
 RAR multi-volume は sibling file を解決できる `ArchiveReader.open(url:)` を使い、nested archive のように
@@ -76,8 +81,7 @@ RAR multi-volume は sibling file を解決できる `ArchiveReader.open(url:)` 
 `ExtractionOptions.destinationFreeSpaceReserve` に残すバイト数を指定すると、`extract` は開いた展開先のファイルシステムで単一ファイル上限と空き容量を照合し、書き込み中も残量を確認します。独自の書き込み処理では `ExtractionVolume` で同じ情報を取得できます。値を報告しないファイルシステムでは OS の書き込みエラーを扱ってください。
 
 展開先 root は処理中に caller が排他的に所有し、別 thread/process から名前や directory を変更しないで
-ください。directory entry は子を展開した後、深い順に処理すると archive の最終日時と permissions を
-保持できます。
+ください。書庫全体を展開する順序は[下記](#書庫全体の展開順序)の `extractionOrder()` で得られます。
 
 > **Integration notes**
 >
@@ -90,7 +94,13 @@ RAR multi-volume は sibling file を解決できる `ArchiveReader.open(url:)` 
 > `ArchiveReader` and `EntryStream` are not thread-safe. Serialize the operations of one instance
 > with an actor or a serial queue, and use independent readers created by `reopen()` for parallel
 > extraction. Assign entries sharing the same `solidGroup >= 0` to the same worker; entries with
-> `solidGroup == -1` can be parallelized one entry at a time.
+> `solidGroup == -1` can be parallelized one entry at a time. For most formats `reopen()` shares the
+> parsed entry list and does not read it again; StuffIt, StuffIt X, RAR 1.3, single-file compression
+> and DMG images holding ISO 9660 / UDF are parsed again from the source. When the list is shared,
+> `reopen()` does not read the source, except for compressed Apple Archives. Truncation or an I/O error
+> that appears after the first open surfaces at the read that touches it, not in `reopen()`; a file whose
+> bytes were only rewritten may not be detected. RPM and BinHex share their expanded contents and never
+> re-read a changed file.
 >
 > `ReadLimits` collects `maxEntrySize`, `maxTotalUncompressedSize`, `maxInMemorySize`,
 > `inMemorySingleFileLimit`, `stagingFreeSpaceReserve`, `maxSevenZipHeaderKDFWork`,
@@ -129,16 +139,21 @@ RAR multi-volume は sibling file を解決できる `ArchiveReader.open(url:)` 
 > `ReadLimits.parallelDecodeMemory == nil` allows 50% of physical memory per decoder; in-flight
 > jobs and scratch reservations are budgeted, with serial fallback when parallel work does not fit.
 > `maxDictionarySize` separately limits dictionaries. The shared pool dispatches at most one job per active logical CPU.
-> Waiting consumers may run a queued job inline, and LZ4 has a separate block-parallel path. Output bytes and stream-order errors are independent of thread count.
+> A consumer that waits for a result runs its own job at once if the job has no pool slot, and after one
+> short wait if the job has a slot but has not started. Output bytes and stream-order errors are
+> independent of thread count.
 > To share a byte budget across readers, create and use them inside
 > `ParallelDecodeMemoryBudget.$active.withValue(budget)`. Readers and decoders in the same task
 > tree share the budget without changing the layout or initializer of `ReadLimits`. Each decoder
 > reserves up to its own `parallelDecodeMemory` allowance, reduces parallelism for a partial
-> grant, and uses the existing serial path when exhausted. To retain parallel decoding, divide
-> each decoder's allowance for the intended worker count; one decoder may otherwise reserve the
-> whole shared budget. Reservations cover queued, running, and unread output. Use `reopen()` in
-> the same scope. Outside the scope, per-decoder behavior is preserved. This is not an RSS,
-> metadata, or serial-decoding limit.
+> grant, and uses the existing serial path when exhausted. Once its worker count is known, a decoder
+> keeps only what its queued, running and unread output can use and returns the rest at once, so a
+> decoder that starts later is more likely to run in parallel, at the cost of more CPU time and memory.
+> 7z, LZ4 and WIM hold the whole grant while they plan, so one of two readers that start at the same
+> moment decodes serially in practice (in all 21 measured runs). A second reader also stays serial when
+> the first needs most of the budget (large 7z blocks). Divide each decoder's allowance for the intended concurrency to leave every reader
+> a share. Use `reopen()` in the same scope. Outside the scope, per-decoder behavior is preserved.
+> This is not an RSS, metadata, or serial-decoding limit.
 >
 > Use `Data(contentsOf:options:.mappedIfSafe)` only for a local single file whose contents do not
 > change during the call. Use `ArchiveReader.open(url:)` for multi-volume RAR so that sibling files
@@ -147,8 +162,8 @@ RAR multi-volume は sibling file を解決できる `ArchiveReader.open(url:)` 
 > `ReaderOptions.scanForSFXInData` defaults to `false`.
 >
 > The caller owns the destination root exclusively while extraction is in progress; do not rename or
-> restructure it from another thread or process. Processing directory entries after their children,
-> deepest first, preserves the final dates and permissions recorded in the archive.
+> restructure it from another thread or process. `extractionOrder()` gives the order for extracting a
+> whole archive.
 
 ## Sandbox とファイルアクセス
 
@@ -173,47 +188,21 @@ for entry in archive.entries {
 }
 
 let destination = URL(fileURLWithPath: "/tmp/unpacked", isDirectory: true)
-func isResourceFork(_ entry: ArchiveEntry) -> Bool {
-    entry.kind == .file && entry.pathComponents.suffix(2).elementsEqual(["..namedfork", "rsrc"])
-}
-var deferred: [ArchiveEntry] = []
-for entry in archive.entries where entry.kind != .directory {
-    if isResourceFork(entry) {
-        deferred.append(entry)
-    } else if entry.kind == .hardlink,
-              let target = entry.formatSpecific["hardLinkTargetIndex"].flatMap(Int.init),
-              target > entry.index {
-        deferred.append(entry)
-    } else {
-        _ = try archive.extract(entry, to: destination)
-    }
-}
-for entry in deferred where !isResourceFork(entry) {
-    _ = try archive.extract(entry, to: destination)
-}
-for entry in deferred where isResourceFork(entry) {
-    _ = try archive.extract(entry, to: destination)
-}
-let directories = archive.entries.filter { $0.kind == .directory }.sorted {
-    if $0.pathComponents.count != $1.pathComponents.count {
-        return $0.pathComponents.count > $1.pathComponents.count
-    }
-    return $0.index < $1.index
-}
-for entry in directories {
-    _ = try archive.extract(entry, to: destination)
+for index in archive.extractionOrder() {
+    _ = try archive.extract(archive.entries[index], to: destination)
 }
 ```
 
-ディレクトリは子を展開した後に深い順で処理すると、書庫内の最終パーミッションと
-更新日時を保持できます。`kaito extract` もこの順序を使用します。
+`extractionOrder()` は、書庫全体を一件ずつ展開するときの `entries` の添字を安全な順で返します。書庫順の項目、
+参照先が後にある hard link、resource fork、ディレクトリ（深い順）の順で、`kaito extract` も同じ順序を使います。
+ディレクトリは子を展開した後に処理するので、書庫内の最終パーミッションと更新日時を保持できます。
 本文を持たない hard link は、同じ `ArchiveReader` で同じ出力ルートへ参照先を先に
 展開した場合だけ作成されます。この provenance は出力ルートを切り替えるか `reopen()`
-するとリセットされます。書庫順を保ち、前方参照だけ参照先の展開後まで遅らせてください。
+するとリセットされます。
 本文付き hard link が既に展開済みの参照先を更新する場合は、同じボリュームに元の内容を退避し、同じ inode に書き込みます。クローン非対応のファイルシステムでは元データのコピー分も空き容量が必要です。失敗時は元の内容・権限・更新日時を復元します。媒体障害などで復元も失敗した場合は、リンクの親ディレクトリに `.kaitokit-link-backup-…` を残します。
 
 resource fork（`.file` かつ末尾が `..namedfork/rsrc`）は、data fork と hard link の後、
-directory の前に展開します。data fork の不可分置換は既存 resource fork も失うため、この順序が必要です。
+directory の前に置きます。data fork の不可分置換は既存 resource fork も失うため、この順序が必要です。
 単発の `extract` は対象 data ファイルがなければ空の通常ファイルを作り、resource fork を付けます。
 `overwriteExisting: false` は既存の非空 resource fork に `EEXIST` を返します。
 展開中の出力ルートは呼出側が排他的に所有し、別スレッドや別プロセスから変更しないでください。
@@ -227,14 +216,16 @@ directory の前に展開します。data fork の不可分置換は既存 resou
 
 > **Extraction order**
 >
-> Process directories after their children, deepest first, to preserve the final permissions and
-> modification dates recorded in the archive. `kaito extract` uses the same order.
+> `extractionOrder()` returns the indices of `entries` in a safe order for extracting the whole archive:
+> archive order, then hard links whose target comes later, resource forks, and directories deepest first.
+> `kaito extract` uses the same order. Directories follow their children, which preserves the final
+> permissions and modification dates recorded in the archive.
 > A hard link with no body of its own is created only when the same `ArchiveReader` has already
 > extracted its target into the same output root. That provenance is reset when you switch output
-> roots or call `reopen()`. Keep archive order, deferring forward links until their targets exist.
+> roots or call `reopen()`.
 > Updating a materialized target through a body-bearing hard link preserves its inode. KaitoKit saves the old data on the same volume first. Filesystems without cloning need space for a copy of the original data. If rollback also fails, the link’s parent directory retains a backup named `.kaitokit-link-backup-…`.
-> Extract resource forks (`.file` with the final components `..namedfork/rsrc`) after data and hard
-> links, before directories. Atomic data-file replacement discards any existing resource fork.
+> Resource forks (`.file` with the final components `..namedfork/rsrc`) come after data and hard
+> links and before directories, because atomic data-file replacement discards any existing resource fork.
 > A single resource extraction creates an empty regular data file if missing. With
 > `overwriteExisting: false`, an existing nonempty resource fork fails with `EEXIST`.
 > The caller owns the output root exclusively during extraction; do not modify it from another

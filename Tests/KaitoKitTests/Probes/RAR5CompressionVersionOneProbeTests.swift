@@ -5,9 +5,8 @@ import XCTest
 
 final class RAR5CompressionVersionOneProbeTests: XCTestCase {
     func testActualArchiveMatchesExpectedSizeAndSHA256() throws {
-        let environment = ProcessInfo.processInfo.environment
-        guard let path = environment["KAITO_RAR5_V1_ARCHIVE"],
-              let expectedSHA256 = environment["KAITO_RAR5_V1_SHA256"] else {
+        guard let path = TestEnvironment.value("KAITO_RAR5_V1_ARCHIVE"),
+              let expectedSHA256 = TestEnvironment.value("KAITO_RAR5_V1_SHA256") else {
             throw XCTSkip("set KAITO_RAR5_V1_ARCHIVE and KAITO_RAR5_V1_SHA256")
         }
         let options = ReaderOptions(limits: ReadLimits(

@@ -1,12 +1,8 @@
 import Foundation
 
-// DOS 日時（1980 起点、2 秒単位）の復号。ZIP・CAB・RAR4・LHA が共有し、不正な値を error にするか捨てるかは
-// 呼出側が選ぶ。bit 配置は Core/Timestamps.swift の DOSDateTime、月日の検査と Calendar 変換はここ。
-
-func dosModificationDate(date: UInt16, time: UInt16) throws -> Date? {
-    var decoder = DOSTimestampDecoder()
-    return try decoder.modificationDate(date: date, time: time)
-}
+// DOS 日時（1980 起点、2 秒単位）の復号。bit 配置は Core/Timestamps.swift の DOSDateTime、月日の検査と
+// Calendar 変換はここ。DOSTimestampDecoder は ZIP・CAB・RAR4・LHA が共有し、不正な値を error にするか捨てるかは
+// 呼出側が選ぶ。ARJ と RAR 1.3 は、その月に無い日を拒否しない LenientDOSTimestampDecoder を使う。
 
 struct DOSTimestampDecoder {
     private let calendar: Calendar
@@ -62,5 +58,29 @@ struct DOSTimestampDecoder {
         // 同じ日時が連続する書庫を定数メモリで高速化する。
         cached = (key, result)
         return result
+    }
+}
+
+/// ARJ と RAR 1.3 の緩い規則。0 と範囲外の field は nil。月の日数は調べず、2 月 30 日などは
+/// `Calendar` の正規化（翌月への繰越し）に任せる。
+struct LenientDOSTimestampDecoder {
+    private let calendar: Calendar
+
+    /// パースごとに一度作る。その時点の timezone を全 entry に使う。
+    init(timeZone: TimeZone = .current) {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        self.calendar = calendar
+    }
+
+    /// 上位 word が日付、下位 word が時刻の packed 表現。
+    func modificationDate(packed: UInt32) -> Date? {
+        guard packed != 0 else { return nil }
+        let dos = DOSDateTime(packed: packed)
+        guard (1...31).contains(dos.day), (1...12).contains(dos.month),
+              dos.second <= 59, dos.minute <= 59, dos.hour <= 23 else { return nil }
+        return calendar.date(from: DateComponents(
+            year: dos.year, month: dos.month, day: dos.day, hour: dos.hour, minute: dos.minute, second: dos.second
+        ))
     }
 }

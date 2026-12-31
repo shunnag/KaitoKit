@@ -19,6 +19,8 @@ final class StuffItXBrimstoneModel {
     private var deficit = 1
     private var previousSuccess = 0
     private var initEscape = 0
+    // Test hook（test support）: 以下の七つは StuffItXSlice4Tests が model の event 数を独立の生成器の記録と照合するために
+    // 読む。復号には使わず、本番の呼出元もない。
     private(set) var restartCount = 0
     private(set) var rescaleCount = 0
     private(set) var promotionCount = 0

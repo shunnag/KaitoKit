@@ -6,6 +6,8 @@ import Foundation
 struct ARJHeader {
     static let identifier: [UInt8] = [0x60, 0xEA]
     static let maximumBasicSize = 2600
+    /// 拡張 header を含めて受理する最大の byte 数。basic header の上限と 16 個の拡張 header から決める。
+    static let maximumTotalSize = maximumBasicSize + 8 + 16 * (maximumBasicSize + 6)
     static let flagGarbled: UInt8 = 0x01
     static let flagVolume: UInt8 = 0x04
     static let flagExtendedFilePosition: UInt8 = 0x08
@@ -30,21 +32,26 @@ struct ARJHeader {
     /// header id から extended header の終わりまでの byte 数。
     let totalSize: Int
 
-    /// `bytes` の offset 0 に header id がある前提で読む。CRC が合わなければ malformed、id が無ければ nil。
-    static func parse(_ b: [UInt8]) throws -> ARJHeader? {
-        guard b.count >= 4, b[0] == identifier[0], b[1] == identifier[1] else { return nil }
-        let basicSize = Int(LittleEndian.uint16(b, at: 2))
+    /// `offset` に header id がある前提で、先頭 4 byte、basic header、拡張 header の size の順に必要な分だけ読む。
+    /// `available` は header に使える byte 数で、足りなければ truncated。CRC が合わなければ malformed、id が無ければ nil。
+    static func parse(source: any ByteSource, at offset: UInt64, available: Int) throws -> ARJHeader? {
+        guard available >= 4 else { return nil }
+        let prefix = try readByteRange(source: source, offset: offset, count: 4)
+        guard prefix[0] == identifier[0], prefix[1] == identifier[1] else { return nil }
+        let basicSize = Int(LittleEndian.uint16(prefix, at: 2))
         guard basicSize <= maximumBasicSize else { throw KaitoError.malformed("arj basic header size \(basicSize)") }
         guard basicSize > 0 else {
             return ARJHeader(firstHeaderSize: 0, archiverVersion: 0, minimumVersion: 0, hostOS: 0, flags: 0, method: 0, fileType: 0,
                              dateTime: 0, compressedSize: 0, originalSize: 0, crc32: 0, filespecPosition: 0, accessMode: 0,
                              extraData: [], rawName: [], rawComment: [], totalSize: 4)
         }
-        guard b.count >= 4 + basicSize + 4 else { throw KaitoError.truncated }
-        let basic = Array(b[4..<(4 + basicSize)])
+        guard available >= 4 + basicSize + 4 else { throw KaitoError.truncated }
+        var basic = try readByteRange(source: source, offset: offset + 4, count: basicSize + 4)
+        let storedCRC = LittleEndian.uint32(basic, at: basicSize)
+        basic.removeLast(4)
         var crc = CRC32()
         crc.update(basic)
-        guard crc.value == LittleEndian.uint32(b, at: 4 + basicSize) else { throw KaitoError.malformed("arj header crc") }
+        guard crc.value == storedCRC else { throw KaitoError.malformed("arj header crc") }
         let firstSize = Int(basic[0])
         guard firstSize >= 30, firstSize <= basicSize else { throw KaitoError.malformed("arj first header size \(firstSize)") }
         var index = firstSize
@@ -55,15 +62,15 @@ struct ARJHeader {
         }
         let name = try cString()
         let comment = try cString()
-        // extended header の列: 2 byte の size（0 で終わり）、本文、4 byte の CRC。
+        // extended header の列: 2 byte の size（0 で終わり）、本文、4 byte の CRC。本文と CRC は使わないので読まない。
         var cursor = 4 + basicSize + 4
         var extendedCount = 0
         while true {
-            guard b.count >= cursor + 2 else { throw KaitoError.truncated }
-            let size = Int(LittleEndian.uint16(b, at: cursor))
+            guard available >= cursor + 2 else { throw KaitoError.truncated }
+            let size = Int(LittleEndian.uint16(try readByteRange(source: source, offset: offset + UInt64(cursor), count: 2), at: 0))
             cursor += 2
             if size == 0 { break }
-            guard extendedCount < 16, b.count >= cursor + size + 4 else { throw KaitoError.truncated }
+            guard extendedCount < 16, available >= cursor + size + 4 else { throw KaitoError.truncated }
             cursor += size + 4
             extendedCount += 1
         }

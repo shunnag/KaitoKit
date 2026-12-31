@@ -20,37 +20,28 @@ enum LZ4BlockDecoder {
             throw KaitoError.malformed("LZ4 block bounds")
         }
         var cursor = 0
-        buffer.outputCount = 0
+        // buffer の値は復号の間だけ local に持つ。outputCount は throw を含むすべての出口で書き戻す。
+        // storage は最初の grow まで無いことがあり、そのとき room は負なので最初の出力が必ず grow を通る。
+        let historyCount = buffer.historyCount
+        var outputCount = 0
+        var output = buffer.allocatedOutputAddress
+        var room = buffer.capacity - historyCount - LZ4BlockBuffer.slack
+        defer { buffer.outputCount = outputCount }
         var lastMatchStart: Int?
-
-        func length(_ nibble: Int, minimum: Int = 0) throws -> Int {
-            var result = nibble + minimum
-            if nibble == 15 {
-                while true {
-                    guard cursor < input.count else { throw KaitoError.truncated }
-                    let extra = Int(input[cursor])
-                    cursor += 1
-                    guard result <= maximumSize, extra <= maximumSize - result else {
-                        throw KaitoError.limitExceeded("LZ4 block output")
-                    }
-                    result += extra
-                    if extra != 255 { break }
-                }
-            }
-            return result
-        }
 
         while cursor < input.count {
             let token = input[cursor]
             cursor += 1
-            let literals = try length(Int(token >> 4))
+            let literals = try length(Int(token >> 4), input: input, cursor: &cursor, maximumSize: maximumSize)
             guard literals <= input.count - cursor else { throw KaitoError.truncated }
-            guard literals <= maximumSize - buffer.outputCount else {
+            guard literals <= maximumSize - outputCount else {
                 throw KaitoError.limitExceeded("LZ4 block output")
             }
             if literals > 0 {
-                buffer.reserveOutput(buffer.outputCount + literals)
-                let target = buffer.outputAddress.advanced(by: buffer.outputCount)
+                if outputCount + literals > room {
+                    (output, room) = grow(buffer, outputCount: outputCount, needed: outputCount + literals)
+                }
+                let target = output!.advanced(by: outputCount)
                 // Unlike Zstd's padded literal storage, encoded LZ4 has no input
                 // slack. Use its copy16 pattern only for complete chunks.
                 let source = input.baseAddress!.advanced(by: cursor)
@@ -62,11 +53,11 @@ enum LZ4BlockDecoder {
                 target.advanced(by: position).copyMemory(from: source.advanced(by: position),
                                                        byteCount: literals - position)
             }
-            buffer.outputCount += literals
+            outputCount += literals
             cursor += literals
             if cursor == input.count {
                 if let lastMatchStart {
-                    guard literals >= 5, buffer.outputCount - lastMatchStart >= 12 else {
+                    guard literals >= 5, outputCount - lastMatchStart >= 12 else {
                         throw KaitoError.malformed("LZ4 block end conditions")
                     }
                 }
@@ -75,20 +66,52 @@ enum LZ4BlockDecoder {
             guard input.count - cursor >= 2 else { throw KaitoError.truncated }
             let distance = Int(input[cursor]) | Int(input[cursor + 1]) << 8
             cursor += 2
-            guard distance > 0, distance <= buffer.historyCount + buffer.outputCount else {
+            guard distance > 0, distance <= historyCount + outputCount else {
                 throw KaitoError.malformed("LZ4 match distance")
             }
-            let count = try length(Int(token & 15), minimum: 4)
-            guard count <= maximumSize - buffer.outputCount else {
+            let count = try length(Int(token & 15), minimum: 4, input: input, cursor: &cursor, maximumSize: maximumSize)
+            guard count <= maximumSize - outputCount else {
                 throw KaitoError.limitExceeded("LZ4 block output")
             }
-            lastMatchStart = buffer.outputCount
-            buffer.reserveOutput(buffer.outputCount + count)
-            copyMatch(output: buffer.outputAddress.advanced(by: buffer.outputCount),
+            lastMatchStart = outputCount
+            if outputCount + count > room {
+                (output, room) = grow(buffer, outputCount: outputCount, needed: outputCount + count)
+            }
+            copyMatch(output: output!.advanced(by: outputCount),
                       length: count, offset: distance)
-            buffer.outputCount += count
+            outputCount += count
         }
         throw KaitoError.malformed("LZ4 block has no final literal sequence")
+    }
+
+    /// token の 4 bit と、15 のときに続く byte から長さを読む。
+    @inline(__always)
+    private static func length(_ nibble: Int, minimum: Int = 0, input: UnsafeRawBufferPointer,
+                               cursor: inout Int, maximumSize: Int) throws -> Int {
+        var result = nibble + minimum
+        if nibble == 15 {
+            while true {
+                guard cursor < input.count else { throw KaitoError.truncated }
+                let extra = Int(input[cursor])
+                cursor += 1
+                guard result <= maximumSize, extra <= maximumSize - result else {
+                    throw KaitoError.limitExceeded("LZ4 block output")
+                }
+                result += extra
+                if extra != 255 { break }
+            }
+        }
+        return result
+    }
+
+    /// 出力を `needed` byte まで置けるように広げ、新しい先頭と、slack を除いて置ける byte 数を返す。
+    /// `reserveOutput` は `buffer.outputCount` までを移すので、local の値を先に書き戻す。
+    @inline(never)
+    private static func grow(_ buffer: LZ4BlockBuffer, outputCount: Int,
+                             needed: Int) -> (output: UnsafeMutableRawPointer?, room: Int) {
+        buffer.outputCount = outputCount
+        buffer.reserveOutput(needed)
+        return (buffer.outputAddress, buffer.capacity - buffer.historyCount - LZ4BlockBuffer.slack)
     }
 
     // Same wide-copy and period-expansion technique as the private Zstd helpers.
@@ -131,6 +154,8 @@ enum LZ4BlockDecoder {
 // Reused across blocks: [retained history | decoded output | 32-byte slack].
 // Grow only after validation, so tiny malformed blocks cannot allocate block max.
 final class LZ4BlockBuffer {
+    static let slack = 32
+
     private var storage: UnsafeMutableRawPointer?
     private(set) var capacity = 0
     private(set) var historyCount = 0
@@ -140,8 +165,11 @@ final class LZ4BlockBuffer {
 
     var outputAddress: UnsafeMutableRawPointer { storage!.advanced(by: historyCount) }
 
+    /// 一度も確保していなければ nil。
+    var allocatedOutputAddress: UnsafeMutableRawPointer? { storage.map { $0.advanced(by: historyCount) } }
+
     func reserveOutput(_ count: Int) {
-        let needed = historyCount + count + 32
+        let needed = historyCount + count + Self.slack
         guard needed > capacity else { return }
         let nextCapacity = max(needed, capacity <= Int.max / 2 ? capacity * 2 : needed)
         let next = UnsafeMutableRawPointer.allocate(byteCount: nextCapacity, alignment: 16)

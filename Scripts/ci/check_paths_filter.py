@@ -94,6 +94,10 @@ def references(files, tracked):
             line = text.count("\n", 0, match.start()) + 1
             # Swift の補間を tracked file に対する glob として展開する。
             literal = re.sub(r"\\\([^)]*\)", "*", literal)
+            # test target の中にも Documentation がある。root に無く target にある名前は、target からの相対 path とみなす。
+            in_target = "/".join(filename.split("/")[:2] + [literal])
+            if literal not in tracked and in_target in tracked:
+                literal = in_target
             if "*" in literal:
                 expanded = [path for path in tracked if glob_regex(literal).fullmatch(path)]
                 if not expanded:
@@ -109,7 +113,8 @@ def check(patterns, found):
     for path, filename, line in found:
         if not triggers(path, patterns):
             errors.append(f"::error::{path} is read by {filename}:{line} but a change to it would not trigger CI")
-    for path in (".github/workflows/ci.yml", "Tests/x.swift", "Sources/x.swift", "Scripts/x.py", "Package.swift"):
+    for path in (".github/workflows/ci.yml", "Tests/x.swift", "Sources/x.swift", "Scripts/x.py",
+                 "Scripts/ci/x.py", "Scripts/ci/x.sh", "Package.swift"):
         if not triggers(path, patterns):
             errors.append(f"::error::{path} would not trigger CI")
     if errors:
@@ -146,7 +151,13 @@ jobs:
     found = references(files, [doc + "read-a.md", doc + "read-b.md", "README.md"])
     assert [item[0] for item in found] == [doc + "read-a.md", doc + "read-b.md", "README.md"]
     check(patterns, found)
+    # target の中の同名の directory は root の文書と区別する。どちらにも無い名前は root の文書として調べる。
+    target = "Tests/Target/" + doc + "Mini.swift"
+    nested = references({target: f'let p = "{doc}Mini.swift"\nlet q = "{doc}missing.md"'}, [target])
+    assert [item[0] for item in nested] == [target, doc + "missing.md"]
+    check(patterns, nested[:1])
     failures = [
+        lambda: check(patterns, nested[1:]),
         lambda: parse_paths(workflow.replace("  pull_request:", "  pull_request:\n    paths:\n      - '**'")),
         lambda: parse_paths("on:\n  pull_request:\n"),
         lambda: parse_paths(workflow.replace("  pull_request:", "  unused:")),
@@ -154,6 +165,9 @@ jobs:
         lambda: check(patterns, [(doc + "ignored.md", "Tests/Mini.swift", 1)]),
         lambda: references(files, ["README.md"]),
         lambda: check([doc + "**"], []),
+        # ci.yml の処理は Scripts/ci にもある。そこだけを除外した一覧も受け付けない。
+        lambda: check(patterns + ["!Scripts/ci/**"], []),
+        lambda: check(patterns + ["!**.sh"], []),
     ]
     for failure in failures:
         try:

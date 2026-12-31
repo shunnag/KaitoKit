@@ -21,13 +21,11 @@ enum StuffItHeader {
         }
         return nil
     }
-    static func hex(_ b: some Sequence<UInt8>) -> String {
-        b.map { String(format: "%02x", $0) }.joined()
-    }
+    static func hex(_ b: some ContiguousBytes) -> String { HexEncoding.lowercase(b) }
     static func macMetadata(_ b: [UInt8], type: Int, creator: Int, flags: Int) -> [String: String] {
         ["macType": String(bytes: b[type..<type + 4], encoding: .macOSRoman) ?? "",
          "macCreator": String(bytes: b[creator..<creator + 4], encoding: .macOSRoman) ?? "",
-         "finderFlags": String(format: "%04x", be16(b, flags))]
+         "finderFlags": HexEncoding.lowercase(be16(b, flags), minimumWidth: 4)]
     }
 }
 

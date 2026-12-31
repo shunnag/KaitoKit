@@ -448,8 +448,8 @@ final class ZipEncryptionPrimitiveTests: XCTestCase {
         let plaintext = Data("traditional encryption \u{65e5}\u{672c}\u{8a9e}\n".utf8)
         try plaintext.write(to: fixture.input)
 
-        try run(
-            zip,
+        try TestProcess.checkedRun(
+            zip.path,
             arguments: [
                 "-q", "-0", "-e", "-P", "fixed-password",
                 fixture.archive.path,
@@ -487,15 +487,14 @@ final class ZipEncryptionPrimitiveTests: XCTestCase {
             ZipTestSupport.sevenZipPath,
             reason: "7zz is unavailable at \(ZipTestSupport.sevenZipPath); WinZip AES fixture skipped"
         )
-        let sevenZip = URL(fileURLWithPath: ZipTestSupport.sevenZipPath)
 
         let fixture = try makeFixtureDirectory(label: "winzip-aes")
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
         let plaintext = Data("WinZip AES-256 compatibility \u{65e5}\u{672c}\u{8a9e}\n".utf8)
         try plaintext.write(to: fixture.input)
 
-        try run(
-            sevenZip,
+        try TestProcess.checkedRun(
+            ZipTestSupport.sevenZipPath,
             arguments: [
                 "a", "-bd", "-y", "-tzip", "-mm=Copy", "-mem=AES256",
                 "-pfixed-password", fixture.archive.path, fixture.input.lastPathComponent
@@ -613,25 +612,6 @@ final class ZipEncryptionPrimitiveTests: XCTestCase {
             input: directory.appendingPathComponent("payload.txt"),
             archive: directory.appendingPathComponent("fixture.zip")
         )
-    }
-
-    private func run(
-        _ executable: URL,
-        arguments: [String],
-        currentDirectory: URL
-    ) throws {
-        let process = Process()
-        process.executableURL = executable
-        process.arguments = arguments
-        process.currentDirectoryURL = currentDirectory
-        let captured = try ZipTestSupport.capture(process)
-
-        guard process.terminationStatus == 0 else {
-            let diagnostics = captured.standardError
-            throw KaitoError.malformed(
-                "fixture command failed: \(String(decoding: diagnostics, as: UTF8.self))"
-            )
-        }
     }
 
     private func parseLocalRecord(_ archive: Data) throws -> LocalRecord {

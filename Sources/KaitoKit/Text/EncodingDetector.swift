@@ -10,6 +10,7 @@ public typealias EncodingDetection = (
 
 /// Detects and decodes archive entry names without sending valid UTF-8 to a guesser.
 public enum EncodingDetector {
+    // Test hook: 書庫単位の判定に入るたびに呼ぶ。ReopenExecutionOptionsTests が判定の回数を数える。
     @TaskLocal static var testingArchiveDetection: (@Sendable () -> Void)?
     // Archive-wide guessing is a heuristic. Bound both its representative
     // input and per-name scoring so unusually long central-directory names do
@@ -448,9 +449,11 @@ public enum EncodingDetector {
         maximumBatchByteCount: Int?,
         metrics: ArchiveEncodingDetectionMetrics?
     ) -> ArchiveNameEncoding {
+        // 全候補の採点と、全名前から取る Foundation の標本は、同じ頻度表を使う。
+        let frequencies = archiveNameFrequencies(names)
         // 設計書「書庫単位」: 重複数を保持した有界 sample の加重和で、先に全候補から選ぶ。
         let multilingual = scoreArchiveNames(
-            names, likelyLanguage: likelyLanguage, fromWindows: fromWindows,
+            frequencies, nameCount: names.count, likelyLanguage: likelyLanguage, fromWindows: fromWindows,
             maximumByteCount: maximumBatchByteCount
         )
         if let multilingual, multilingual != .foundation(.shiftJIS), multilingual != .foundation(.japaneseEUC) {
@@ -517,6 +520,7 @@ public enum EncodingDetector {
         if !calledFoundation {
             let sample = orderStableArchiveNameSample(
                 names,
+                frequencies: frequencies,
                 separator: 0x0A,
                 maximumByteCount: maximumBatchByteCount
                     ?? maximumAutomaticDetectionSampleByteCount,
@@ -536,6 +540,7 @@ public enum EncodingDetector {
     // stable hashes provide a cheap canonical order for distinct names.
     private static func orderStableArchiveNameSample(
         _ names: [[UInt8]],
+        frequencies: [ArchiveNameFrequency]? = nil,
         separator: UInt8,
         maximumByteCount: Int,
         metrics: ArchiveEncodingDetectionMetrics?
@@ -543,37 +548,53 @@ public enum EncodingDetector {
         let byteLimit = max(0, maximumByteCount)
         guard byteLimit > 0, !names.isEmpty else { return [] }
 
-        let frequencies = archiveNameFrequencies(names)
-        let sampleCount = min(names.count, maximumAutomaticDetectionSampleNameCount)
-        metrics?.foundationSampleCandidateCount += sampleCount
-
+        let frequencies = frequencies ?? archiveNameFrequencies(names)
+        let sampled = sampledArchiveNames(in: frequencies, nameCount: names.count, byteLimit: byteLimit)
         var result: [UInt8] = []
         result.reserveCapacity(byteLimit)
+        for (offset, index) in sampled.enumerated() {
+            if offset > 0 { result.append(separator) }
+            result.append(contentsOf: frequencies[index].bytes)
+        }
+        metrics?.foundationSampleCandidateCount += min(names.count, maximumAutomaticDetectionSampleNameCount)
+        metrics?.foundationSampleNameCount += sampled.count
+        metrics?.foundationSampleByteCount += result.count
+        return result
+    }
+
+    /// 書庫の代表として読む名前を `frequencies` の添字で返す。全候補の採点と Foundation の標本が同じ規則を使う。
+    ///
+    /// `nameCount`（count の合計）件の出現を最大 512 の区間に等分し、各区間の中点にある名前を取る。何度も現れる名前は
+    /// 選ばれた回数だけ同じ添字が続き、添字は減らない。名前の間の区切り 1 byte を含めて `byteLimit` に収まらない名前は飛ばし、
+    /// 後の短い名前は続けて調べる。どの名前も空でないこと（厳密 UTF-8 でない名前だけを渡す）を前提とする。
+    private static func sampledArchiveNames(
+        in frequencies: [ArchiveNameFrequency],
+        nameCount: Int,
+        byteLimit: Int
+    ) -> [Int] {
+        guard !frequencies.isEmpty else { return [] }
+        let sampleCount = min(nameCount, maximumAutomaticDetectionSampleNameCount)
+        var sampled: [Int] = []
+        sampled.reserveCapacity(sampleCount)
         var frequencyIndex = 0
         var cumulativeCount = frequencies[0].count
-        var appendedCount = 0
+        var byteCount = 0
         for sampleIndex in 0..<sampleCount {
-            let lower = scaledPosition(sampleIndex, total: names.count, parts: sampleCount)
-            let upper = scaledPosition(sampleIndex + 1, total: names.count, parts: sampleCount)
+            let lower = scaledPosition(sampleIndex, total: nameCount, parts: sampleCount)
+            let upper = scaledPosition(sampleIndex + 1, total: nameCount, parts: sampleCount)
             let position = lower + (upper - lower) / 2
             while position >= cumulativeCount, frequencyIndex + 1 < frequencies.count {
                 frequencyIndex += 1
                 cumulativeCount += frequencies[frequencyIndex].count
             }
-
-            let name = frequencies[frequencyIndex].bytes
-            let separatorCount = appendedCount == 0 ? 0 : 1
-            guard separatorCount <= byteLimit - result.count,
-                  name.count <= byteLimit - result.count - separatorCount else {
-                continue
-            }
-            if separatorCount == 1 { result.append(separator) }
-            result.append(contentsOf: name)
-            appendedCount += 1
+            let separatorCount = sampled.isEmpty ? 0 : 1
+            let size = frequencies[frequencyIndex].bytes.count
+            guard separatorCount <= byteLimit - byteCount,
+                  size <= byteLimit - byteCount - separatorCount else { continue }
+            byteCount += separatorCount + size
+            sampled.append(frequencyIndex)
         }
-        metrics?.foundationSampleNameCount += appendedCount
-        metrics?.foundationSampleByteCount += result.count
-        return result
+        return sampled
     }
 
     private static func archiveNameFrequencies(
@@ -669,7 +690,7 @@ public enum EncodingDetector {
                 // Mac Arabic / Farsi の方向制御の除去は採点専用。返す名前は CF 復号を通す
                 // （Documentation/verification/2026-09-14-name-encoding-languages.md）。
                 let string: String
-                if let encoding = candidate.encoding, candidate.name == "x-mac-arabic" || candidate.name == "x-mac-farsi" {
+                if let encoding = candidate.encoding, candidate.stripsDirectionControls {
                     string = decode(bytes: bytes, as: encoding) ?? replacementDecode(bytes, encoding: encoding)
                 } else { string = winner.string }
                 return ArchiveNameDetection(candidate.nameEncoding, string, NameEncodingScorer.confidence(ranked))
@@ -692,31 +713,14 @@ public enum EncodingDetector {
 
     // 設計書「書庫単位」「性能」: 既存 sample と同じ順序・中点抽出・byte 上限を使う。
     private static func scoreArchiveNames(
-        _ names: [[UInt8]], likelyLanguage: String?, fromWindows: Bool,
+        _ frequencies: [ArchiveNameFrequency], nameCount: Int, likelyLanguage: String?, fromWindows: Bool,
         maximumByteCount: Int?
     ) -> ArchiveNameEncoding? {
-        let frequencies = archiveNameFrequencies(names)
         guard !frequencies.isEmpty else { return nil }
-        let sampleCount = min(names.count, maximumAutomaticDetectionSampleNameCount)
         let byteLimit = min(maximumAutomaticDetectionSampleByteCount, max(0, maximumByteCount ?? maximumAutomaticDetectionSampleByteCount))
         var selected: [Int: Int] = [:]
-        var frequencyIndex = 0
-        var cumulativeCount = frequencies[0].count
-        var byteCount = 0
-        for sampleIndex in 0..<sampleCount {
-            let lower = scaledPosition(sampleIndex, total: names.count, parts: sampleCount)
-            let upper = scaledPosition(sampleIndex + 1, total: names.count, parts: sampleCount)
-            let position = lower + (upper - lower) / 2
-            while position >= cumulativeCount, frequencyIndex + 1 < frequencies.count {
-                frequencyIndex += 1
-                cumulativeCount += frequencies[frequencyIndex].count
-            }
-            let separatorCount = byteCount == 0 ? 0 : 1
-            let size = frequencies[frequencyIndex].bytes.count
-            guard separatorCount <= byteLimit - byteCount,
-                  size <= byteLimit - byteCount - separatorCount else { continue }
-            byteCount += separatorCount + size
-            selected[frequencyIndex, default: 0] += 1
+        for index in sampledArchiveNames(in: frequencies, nameCount: nameCount, byteLimit: byteLimit) {
+            selected[index, default: 0] += 1
         }
         guard !selected.isEmpty else { return .foundation(.isoLatin1) }
         let candidates = NameEncodingCandidates.all
@@ -731,6 +735,9 @@ public enum EncodingDetector {
         let minimumVISCIISyllableLength = !likelyVietnamese && selected.count > 1 ? 2 : 1
         var vietnameseEvidence = Set<Int>()
         var turkishIcelandicAmbiguity = false
+        // 候補ごとの得点。名前ごとに作り直さず、領域を使い回す。
+        var values: [SIMD16<Double>] = []
+        values.reserveCapacity(candidates.count)
         for index in selected.keys.sorted() {
             let count = selected[index]!
             if !turkishIcelandicAmbiguity {
@@ -739,14 +746,15 @@ public enum EncodingDetector {
             let results = NameEncodingScorer.allScores(frequencies[index].bytes, fromWindows: fromWindows, includeHKSCS: true, archive: true)
             // 全候補で同じ byte 尺度を使い、復号不能名も分母から落とさない（Documentation/verification/2026-09-14-name-encoding-multilingual.md）。
             let n = frequencies[index].bytes.reduce(0) { $0 + ($1 >= 128 ? 1 : 0) }
-            var values = [SIMD16<Double>](repeating: SIMD16(repeating: -3 * Double(n)), count: candidates.count)
+            values.removeAll(keepingCapacity: true)
+            values.append(contentsOf: repeatElement(SIMD16(repeating: -3 * Double(n)), count: candidates.count))
             for result in results {
                 let codec = candidates[result.candidateIndex]
                 if codec.isVietnamese, !vietnameseEvidence.contains(result.candidateIndex) {
                     let eligible = codec.nameEncoding == .tcvn3
                         ? NameEncodingScorer.tcvn3Evidence(result.string, likelyVietnamese: likelyVietnamese)
                         : NameEncodingScorer.vietnameseEvidence(result.string, minimumSyllableLength:
-                            codec.name == "viscii" ? minimumVISCIISyllableLength : 1)
+                            result.candidateIndex == NameEncodingCandidates.visciiIndex ? minimumVISCIISyllableLength : 1)
                     if eligible { vietnameseEvidence.insert(result.candidateIndex) }
                 }
                 values[result.candidateIndex] = result.languageScores * Double(n)
@@ -761,7 +769,7 @@ public enum EncodingDetector {
         let results = candidates.indices.compactMap { i -> NameEncodingScorer.Result? in
             guard decoded[i] > 0 else { return nil }
             if candidates[i].isVietnamese, !vietnameseEvidence.contains(i) { return nil }
-            if candidates[i].name == "big5-hkscs", decoded[NameEncodingCandidates.cp950Index] == weight { return nil }
+            if i == NameEncodingCandidates.hkscsIndex, decoded[NameEncodingCandidates.cp950Index] == weight { return nil }
             // 名前ごとの最大ではなく、同じ言語の証拠を全 sample で合算してから選ぶ（Documentation/verification/2026-09-14-name-encoding-multilingual.md）。
             let best = candidates[i].languages.indices.reduce(-Double.infinity) { max($0, totals[i][$1]) }
             return NameEncodingScorer.Result(candidateIndex: i, string: "", score: best / Double(max(1, evidenceCounts[i])), hanOnly: hanOnly[i], byteCount: evidenceCounts[i])

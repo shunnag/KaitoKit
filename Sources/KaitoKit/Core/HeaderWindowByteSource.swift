@@ -80,6 +80,8 @@ final class HeaderWindowByteSource: ByteSource, @unchecked Sendable {
     private var planner: HeaderReadPlanner
     private var window = Region(offset: 0, bytes: [])
     private var seeds: [Region] = []
+    /// 先読みが失敗した範囲の終わり。ここより前から始まる読み出しは、求められた byte だけを読む。
+    private var speculationResumes: UInt64 = 0
     let length: UInt64
 
     init(base: any ByteSource, planner: HeaderReadPlanner, maximumReadSize: Int = Int.max) {
@@ -112,21 +114,14 @@ final class HeaderWindowByteSource: ByteSource, @unchecked Sendable {
         if let seed = seeds.last(where: { $0.contains(offset) }) { region = seed }
         else {
             if !window.contains(offset) {
-                let planned = planner.windowSize(offset: offset, request: buffer.count, length: length)
-                // 呼出側の小さな metadata 予算では、投機的な窓自体もその予算に収める。
-                let count = min(planned, max(buffer.count, maximumReadSize))
-                let bytes = try [UInt8](unsafeUninitializedCapacity: count) { storage, initialized in
-                    while initialized < count {
-                        // 大きな明示要求でも、base への各要求は呼出側の上限を守る。
-                        let request = min(count - initialized, maximumReadSize)
-                        let target = UnsafeMutableRawBufferPointer(rebasing: UnsafeMutableRawBufferPointer(storage)[initialized..<initialized + request])
-                        let actual = try base.read(into: target, at: offset + UInt64(initialized))
-                        guard actual >= 0, actual <= request else { throw KaitoError.truncated }
-                        if actual == 0 { break }
-                        initialized += actual
-                    }
+                let requested = Int(min(UInt64(buffer.count), length - offset))
+                var count = requested
+                if offset >= speculationResumes {
+                    let planned = planner.windowSize(offset: offset, request: buffer.count, length: length)
+                    // 呼出側の小さな metadata 予算では、投機的な窓自体もその予算に収める。
+                    count = min(planned, max(buffer.count, maximumReadSize))
                 }
-                window = Region(offset: offset, bytes: bytes)
+                window = try fill(at: offset, count: count, requested: requested)
             }
             region = window
         }
@@ -134,5 +129,34 @@ final class HeaderWindowByteSource: ByteSource, @unchecked Sendable {
         let count = min(buffer.count, region.bytes.count - start)
         if count > 0 { region.bytes.withUnsafeBytes { buffer.copyMemory(from: UnsafeRawBufferPointer(rebasing: $0[start..<start + count])) } }
         return count
+    }
+
+    /// `offset` から `count` byte を読んで窓にする。
+    ///
+    /// 求められたのは先頭の `requested` byte だけである。先読みの失敗は誰も求めていない byte の失敗なので報告せず、
+    /// 読めた分が求めを覆えばそれを窓に、覆わなければ求められた分だけを読み直してその結果に従う。
+    /// 同じ範囲を header ごとに先読みし直さないよう、失敗した読み出しの終わりを覚える。取消しはそのまま伝える。
+    private func fill(at offset: UInt64, count: Int, requested: Int) throws -> Region {
+        var speculationFailed = false
+        let bytes = try [UInt8](unsafeUninitializedCapacity: count) { storage, initialized in
+            while initialized < count {
+                // 大きな明示要求でも、base への各要求は呼出側の上限を守る。
+                let request = min(count - initialized, maximumReadSize)
+                let target = UnsafeMutableRawBufferPointer(rebasing: UnsafeMutableRawBufferPointer(storage)[initialized..<initialized + request])
+                do {
+                    let actual = try base.read(into: target, at: offset + UInt64(initialized))
+                    guard actual >= 0, actual <= request else { throw KaitoError.truncated }
+                    if actual == 0 { break }
+                    initialized += actual
+                } catch {
+                    guard count > requested, !(error is CancellationError) else { throw error }
+                    speculationResumes = offset + UInt64(initialized + request)
+                    speculationFailed = true
+                    break
+                }
+            }
+        }
+        if speculationFailed, bytes.count < requested { return try fill(at: offset, count: requested, requested: requested) }
+        return Region(offset: offset, bytes: bytes)
     }
 }

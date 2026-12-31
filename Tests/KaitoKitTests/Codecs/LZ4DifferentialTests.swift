@@ -42,8 +42,7 @@ final class LZ4DifferentialTests: XCTestCase {
         let root = TestFixtures.url("lz4-frame")
         for url in try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
             where url.lastPathComponent.hasSuffix(".lz4.b64") {
-            let encoded = try Data(contentsOf: url)
-            let bytes = try XCTUnwrap(Data(base64Encoded: encoded, options: .ignoreUnknownCharacters))
+            let bytes = try TestFixtures.base64(contentsOf: url)
             for output in [4_096, 65_537, 262_144] {
                 try compare(bytes, chunk: output, inputChunk: 7, valid: true)
             }
@@ -92,10 +91,8 @@ final class LZ4DifferentialTests: XCTestCase {
     }
 
     func testRandomCLIFramesBitFlipsAndTruncationsMatchSwift() throws {
-        guard let cli = ["/opt/homebrew/bin/lz4", "/usr/local/bin/lz4", "/usr/bin/lz4"]
-            .first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
-            throw XCTSkip("lz4 CLI is not installed")
-        }
+        try ExternalTool.lz4.require(reason: "lz4 CLI is not installed")
+        let cli = ExternalTool.lz4.path
         let temporary = try TestFixtures.makeTemporaryDirectory(label: "lz4-wave2")
         defer { try? FileManager.default.removeItem(at: temporary) }
         var random = Generator(state: 0x2026_1029_1a4)
@@ -184,7 +181,7 @@ final class LZ4DifferentialTests: XCTestCase {
     }
 
     private func word(_ value: UInt32) -> Data {
-        Data((0..<4).map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) })
+        Data(value.littleEndianBytes)
     }
 
     private func frame(_ block: [UInt8], flags: UInt8, blockDescriptor: UInt8 = 0x40) -> Data {

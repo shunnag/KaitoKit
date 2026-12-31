@@ -94,7 +94,7 @@ func runSHA(_ arguments: [String]) throws {
                 }
             }
             if let digest = result.digest {
-                let digestText = hexadecimal(digest)
+                let digestText = HexEncoding.lowercase(digest)
                 total?.update(data: Data(digestText.utf8))
                 print("\(stuffItFamily ? rows : entry.index)\t\(result.byteCount)\t\(digestText)\t\(oneLine(name))")
             } else {
@@ -116,7 +116,7 @@ func runSHA(_ arguments: [String]) throws {
     }
 
     // 欠落した member がある場合、完全な archive digest と誤認させない。
-    let totalText = total.map { hexadecimal($0.finalize()) } ?? String(totalBytes)
+    let totalText = total.map { HexEncoding.lowercase($0.finalize()) } ?? String(totalBytes)
     if failures > 0 {
         print("partial\t\(rows)\t\(totalText)\t")
         throw EntryFailures(count: failures)

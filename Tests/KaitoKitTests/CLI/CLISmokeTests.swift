@@ -355,6 +355,7 @@ final class CLISmokeTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: temporary) }
         let executable = try KaitoCLI.executableURL()
         for name in ["xar-plain.xar", "xar-links.xar"] {
+            // XarReaderTests と同じく、base64 以外の文字を許さずに解く。
             let text = try String(contentsOf: TestFixtures.url("container/\(name).b64"), encoding: .utf8)
             let archive = temporary.appendingPathComponent(name)
             try XCTUnwrap(Data(base64Encoded: text.trimmingCharacters(in: .whitespacesAndNewlines))).write(to: archive)
@@ -401,11 +402,10 @@ final class CLISmokeTests: XCTestCase {
     }
 
     func testArListAndSHA() throws {
-        let text = try String(contentsOf: TestFixtures.url("container/lib.a.b64"), encoding: .utf8)
         let temp = try TarTestSupport.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: temp) }
         let url = temp.appendingPathComponent("lib.a")
-        try XCTUnwrap(Data(base64Encoded: text, options: .ignoreUnknownCharacters)).write(to: url)
+        try TestFixtures.base64("container/lib.a").write(to: url)
         let output = try KaitoCLI.run(["list", url.path])
         XCTAssertEqual(output.split(separator: "\n").count, 2)
         XCTAssertTrue(output.contains("ar (stored)\tplain\ta.txt"))
@@ -419,13 +419,12 @@ final class CLISmokeTests: XCTestCase {
         let temp = try TarTestSupport.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: temp) }
         for (fixture, name, detected, method) in [
-            ("lzip/one.lz.b64", "one.lz", "lzip", "LZMA (lzip)"),
-            ("brotli/one.br.b64", "one.br", "brotli", "Brotli"),
-            ("pbzx/text.pbzx.b64", "text.pbzx", "pbzx", "XZ (pbzx)"),
+            ("lzip/one.lz", "one.lz", "lzip", "LZMA (lzip)"),
+            ("brotli/one.br", "one.br", "brotli", "Brotli"),
+            ("pbzx/text.pbzx", "text.pbzx", "pbzx", "XZ (pbzx)"),
         ] {
-            let text = try String(contentsOf: TestFixtures.url("\(fixture)"), encoding: .utf8)
             let url = temp.appendingPathComponent(name)
-            try XCTUnwrap(Data(base64Encoded: text, options: .ignoreUnknownCharacters)).write(to: url)
+            try TestFixtures.base64(fixture).write(to: url)
             XCTAssertEqual(try KaitoCLI.run(["detect", url.path]).trimmingCharacters(in: .whitespacesAndNewlines), detected, name)
             let listing = try KaitoCLI.run(["list", url.path])
             XCTAssertEqual(listing.split(separator: "\n").count, 1, name)
@@ -440,12 +439,11 @@ final class CLISmokeTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: temp) }
         var inputs: [(url: URL, detected: String, method: String)] = []
         for (fixture, name, detected, method) in [
-            ("snappy/text.sz.b64", "text.sz", "snappy", "Snappy"),
-            ("asar/app.asar.b64", "app.asar", "asar", "ASAR (stored)"),
+            ("snappy/text.sz", "text.sz", "snappy", "Snappy"),
+            ("asar/app.asar", "app.asar", "asar", "ASAR (stored)"),
         ] {
-            let text = try String(contentsOf: TestFixtures.url(fixture), encoding: .utf8)
             let url = temp.appendingPathComponent(name)
-            try XCTUnwrap(Data(base64Encoded: text, options: .ignoreUnknownCharacters)).write(to: url)
+            try TestFixtures.base64(fixture).write(to: url)
             inputs.append((url, detected, method))
         }
 
@@ -491,10 +489,8 @@ final class CLISmokeTests: XCTestCase {
         let temp = try TarTestSupport.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: temp) }
         for (fixture, detected) in [("udf201-512.img", "udf"), ("hybrid102.iso", "iso")] {
-            let text = try String(contentsOf: TestFixtures.url("udf/\(fixture).gz.b64"), encoding: .utf8)
-            let gzip = try ArchiveReader.open(data: try XCTUnwrap(Data(base64Encoded: text, options: .ignoreUnknownCharacters)))
             let url = temp.appendingPathComponent(fixture)
-            try gzip.read(gzip.entries[0]).write(to: url)
+            try TestFixtures.gzipBase64("udf/" + fixture).write(to: url)
             XCTAssertEqual(try KaitoCLI.run(["detect", url.path]).trimmingCharacters(in: .whitespacesAndNewlines), detected, fixture)
             let listing = try KaitoCLI.run(["list", url.path])
             XCTAssertTrue(listing.contains("\t2880\tfile\tUDF (stored)\tplain\treadme.txt"), "\(fixture): \(listing)")
@@ -511,9 +507,8 @@ final class CLISmokeTests: XCTestCase {
     func testDetectAndListWIM() throws {
         let temp = try TarTestSupport.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: temp) }
-        let text = try String(contentsOf: TestFixtures.url("wim/lzx.wim.b64"), encoding: .utf8)
         let url = temp.appendingPathComponent("lzx.wim")
-        try XCTUnwrap(Data(base64Encoded: text, options: .ignoreUnknownCharacters)).write(to: url)
+        try TestFixtures.base64("wim/lzx.wim").write(to: url)
         XCTAssertEqual(try KaitoCLI.run(["detect", url.path]).trimmingCharacters(in: .whitespacesAndNewlines), "wim")
         let listing = try KaitoCLI.run(["list", url.path])
         XCTAssertTrue(listing.contains("\t56270\tfile\tWIM LZX\tplain\ttext.txt"), listing)
@@ -529,9 +524,8 @@ final class CLISmokeTests: XCTestCase {
         for (fixture, detected, method) in [("readme.txt.bin", "macbinary", "MacBinary (stored)"),
                                             ("readme.txt.as", "applesingle", "AppleSingle (stored)"),
                                             ("readme.txt.hqx", "binhex", "BinHex 4.0 (RLE90)")] {
-            let text = try String(contentsOf: TestFixtures.url("macwrappers/\(fixture).b64"), encoding: .utf8)
             let url = temp.appendingPathComponent(fixture)
-            try XCTUnwrap(Data(base64Encoded: text, options: .ignoreUnknownCharacters)).write(to: url)
+            try TestFixtures.base64("macwrappers/" + fixture).write(to: url)
             XCTAssertEqual(try KaitoCLI.run(["detect", url.path]).trimmingCharacters(in: .whitespacesAndNewlines), detected, fixture)
             let listing = try KaitoCLI.run(["list", url.path])
             XCTAssertTrue(listing.contains("\t823\tfile\t\(method)\tplain\treadme.txt\tfork=data"), "\(fixture): \(listing)")
@@ -544,9 +538,8 @@ final class CLISmokeTests: XCTestCase {
         let temp = try TarTestSupport.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: temp) }
         for (fixture, method) in [("shrink.zip", "shrink"), ("reduce4.zip", "reduce4"), ("implode-8k-3trees.zip", "implode")] {
-            let text = try String(contentsOf: TestFixtures.url("zip-legacy/\(fixture).b64"), encoding: .utf8)
             let url = temp.appendingPathComponent(fixture)
-            try XCTUnwrap(Data(base64Encoded: text, options: .ignoreUnknownCharacters)).write(to: url)
+            try TestFixtures.base64("zip-legacy/" + fixture).write(to: url)
             let listing = try KaitoCLI.run(["list", url.path])
             XCTAssertTrue(listing.contains("\t31680\tfile\t\(method)\tplain\ttext.txt"), "\(fixture): \(listing)")
             let hashes = try KaitoCLI.run(["sha", url.path])
@@ -559,10 +552,8 @@ final class CLISmokeTests: XCTestCase {
     func testDetectAndListRawSectorImageAndCueSheet() throws {
         let temp = try TarTestSupport.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: temp) }
-        let text = try String(contentsOf: TestFixtures.url("bincue/mode1.bin.gz.b64"), encoding: .utf8)
-        let gzip = try ArchiveReader.open(data: try XCTUnwrap(Data(base64Encoded: text, options: .ignoreUnknownCharacters)))
         let bin = temp.appendingPathComponent("mode1.bin")
-        try gzip.read(gzip.entries[0]).write(to: bin)
+        try TestFixtures.gzipBase64("bincue/mode1.bin").write(to: bin)
         let cue = temp.appendingPathComponent("mode1.cue")
         try FileManager.default.copyItem(at: TestFixtures.url("bincue/mode1.cue"), to: cue)
         for url in [bin, cue] {
@@ -577,10 +568,8 @@ final class CLISmokeTests: XCTestCase {
     func testDetectAndListCompoundFile() throws {
         let temp = try TarTestSupport.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: temp) }
-        let text = try String(contentsOf: TestFixtures.url("cfb/v4.cfb.gz.b64"), encoding: .utf8)
-        let gzip = try ArchiveReader.open(data: try XCTUnwrap(Data(base64Encoded: text, options: .ignoreUnknownCharacters)))
         let url = temp.appendingPathComponent("v4.cfb")
-        try gzip.read(gzip.entries[0]).write(to: url)
+        try TestFixtures.gzipBase64("cfb/v4.cfb").write(to: url)
         XCTAssertEqual(try KaitoCLI.run(["detect", url.path]).trimmingCharacters(in: .whitespacesAndNewlines), "cfb")
         let listing = try KaitoCLI.run(["list", url.path])
         XCTAssertTrue(listing.contains("\t0\tdirectory\tstored\tplain\tStorage One/Deeper"), listing)
@@ -594,10 +583,8 @@ final class CLISmokeTests: XCTestCase {
     func testDetectAndListCHM() throws {
         let temp = try TarTestSupport.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: temp) }
-        let text = try String(contentsOf: TestFixtures.url("chm/basic.chm.gz.b64"), encoding: .utf8)
-        let gzip = try ArchiveReader.open(data: try XCTUnwrap(Data(base64Encoded: text, options: .ignoreUnknownCharacters)))
         let url = temp.appendingPathComponent("basic.chm")
-        try gzip.read(gzip.entries[0]).write(to: url)
+        try TestFixtures.gzipBase64("chm/basic.chm").write(to: url)
         XCTAssertEqual(try KaitoCLI.run(["detect", url.path]).trimmingCharacters(in: .whitespacesAndNewlines), "chm")
         let listing = try KaitoCLI.run(["list", url.path])
         XCTAssertTrue(listing.contains("\t70000\tfile\tLZX\tplain\timages/logo.bin"), listing)
@@ -612,9 +599,8 @@ final class CLISmokeTests: XCTestCase {
         let temp = try TarTestSupport.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: temp) }
         for fixture in ["basic.arj", "sfx.exe"] {
-            let text = try String(contentsOf: TestFixtures.url("arj/\(fixture).b64"), encoding: .utf8)
             let url = temp.appendingPathComponent(fixture)
-            try XCTUnwrap(Data(base64Encoded: text, options: .ignoreUnknownCharacters)).write(to: url)
+            try TestFixtures.base64("arj/" + fixture).write(to: url)
             XCTAssertEqual(try KaitoCLI.run(["detect", url.path]).trimmingCharacters(in: .whitespacesAndNewlines), "arj", fixture)
             let listing = try KaitoCLI.run(["list", url.path])
             XCTAssertTrue(listing.contains("\t26400\tfile\tcompressed most\tplain\tREADME.TXT"), "\(fixture): \(listing)")
@@ -630,10 +616,8 @@ final class CLISmokeTests: XCTestCase {
     func testDetectAndListDMG() throws {
         let temp = try TarTestSupport.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: temp) }
-        let text = try String(contentsOf: TestFixtures.url("dmg/hfs-lzfse.dmg.gz.b64"), encoding: .utf8)
-        let gzip = try ArchiveReader.open(data: try XCTUnwrap(Data(base64Encoded: text, options: .ignoreUnknownCharacters)))
         let url = temp.appendingPathComponent("hfs-lzfse.dmg")
-        try gzip.read(gzip.entries[0]).write(to: url)
+        try TestFixtures.gzipBase64("dmg/hfs-lzfse.dmg").write(to: url)
         XCTAssertEqual(try KaitoCLI.run(["detect", url.path]).trimmingCharacters(in: .whitespacesAndNewlines), "dmg")
         let listing = try KaitoCLI.run(["list", url.path])
         XCTAssertTrue(listing.contains("\t200000\tfile\tHFS+ (stored)\tplain\tfragmented.bin"), listing)
@@ -646,21 +630,18 @@ final class CLISmokeTests: XCTestCase {
         let compressedSHA = try XCTUnwrap(payload?["compressed.txt"]?["sha256"] as? String)
         XCTAssertTrue(compressedHashes.contains("\(compressedSHA)\tcompressed.txt"), compressedHashes)
         XCTAssertFalse(compressedHashes.contains("ERROR"), compressedHashes)
-        let rawText = try String(contentsOf: TestFixtures.url("dmg/hfs-raw.dmg.gz.b64"), encoding: .utf8)
-        let rawGzip = try ArchiveReader.open(data: try XCTUnwrap(Data(base64Encoded: rawText, options: .ignoreUnknownCharacters)))
         let rawURL = temp.appendingPathComponent("hfs-raw.dmg")
-        try rawGzip.read(rawGzip.entries[0]).write(to: rawURL)
+        try TestFixtures.gzipBase64("dmg/hfs-raw.dmg").write(to: rawURL)
         let hashes = try KaitoCLI.run(["sha", rawURL.path])
         XCTAssertTrue(hashes.contains("c6ced9f772ab08b591a1d3a1057bf4fd267ab64b1536d170f61722afb16677de\treadme.txt"), hashes)
         XCTAssertFalse(hashes.contains("ERROR"), hashes)
     }
 
     func testListCpioFixture() throws {
-        let text = try String(contentsOf: TestFixtures.url("container/newc.cpio.b64"), encoding: .utf8)
         let temp = try TarTestSupport.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: temp) }
         let url = temp.appendingPathComponent("newc.cpio")
-        try XCTUnwrap(Data(base64Encoded: text, options: .ignoreUnknownCharacters)).write(to: url)
+        try TestFixtures.base64("container/newc.cpio").write(to: url)
         let output = try KaitoCLI.run(["list", url.path])
         XCTAssertEqual(output.split(separator: "\n").count, 5)
         XCTAssertTrue(output.contains("cpio (stored)\tplain\t./a.txt"))
@@ -1044,9 +1025,7 @@ final class CLISmokeTests: XCTestCase {
     func testSolidCRCFailureLabelsFailedEntryAndSourceMember() throws {
         let temporary = try TarTestSupport.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: temporary) }
-        let fixture = ZipTestSupport.repositoryRoot.appendingPathComponent("Tests/Fixtures/rar4/solid_lz_rar300.rar.b64")
-        let encoded = try String(contentsOf: fixture, encoding: .utf8)
-        var bytes = Array(try XCTUnwrap(Data(base64Encoded: encoded, options: .ignoreUnknownCharacters)))
+        var bytes = Array(try TestFixtures.base64("rar4/solid_lz_rar300.rar"))
         var offset = 7
         while bytes[offset + 2] != 0x74 {
             offset += Int(bytes[offset + 5]) | Int(bytes[offset + 6]) << 8

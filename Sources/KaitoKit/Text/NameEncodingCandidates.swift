@@ -12,6 +12,10 @@ enum NameEncodingCandidates {
         let languages: [String]
         let form: Form
         let isMac: Bool
+        /// `NameEncodingScorer.Tuning.priors` の値。順位付けのたびに名前で引かない。
+        let prior: Double
+        /// CF の復号に方向制御が入る Mac Arabic / Farsi。採点用の表からは除き、返す名前は CF の復号を通す。
+        let stripsDirectionControls: Bool
         let singleByteTable: [[UInt32]?]
         let undefinedBytes: SIMD4<UInt64>
 
@@ -24,6 +28,9 @@ enum NameEncodingCandidates {
             self.languages = languages
             self.form = form
             isMac = name.contains("mac")
+            prior = NameEncodingScorer.Tuning.priors[name]!
+            let stripsDirectionControls = name == "x-mac-arabic" || name == "x-mac-farsi"
+            self.stripsDirectionControls = stripsDirectionControls
             let cf = CFStringConvertIANACharSetNameToEncoding(name as CFString)
             if name == "tcvn3" {
                 nameEncoding = .tcvn3
@@ -48,7 +55,7 @@ enum NameEncodingCandidates {
                 guard let decoded = CFStringCreateWithBytes(nil, &byte, 1, cf, false) else { return nil }
                 let scalars = (decoded as String).unicodeScalars.map(\.value)
                 // Mac Arabic/Farsi の CF が挿入する方向制御は文字の証拠に含めない。
-                return name == "x-mac-arabic" || name == "x-mac-farsi"
+                return stripsDirectionControls
                     ? scalars.filter { !(0x202A...0x202E).contains($0) && !(0x2066...0x2069).contains($0) } : scalars
             } : []
             var undefined = SIMD4<UInt64>.zero
@@ -117,7 +124,7 @@ enum NameEncodingCandidates {
             var index = 0
             var previousASCII = false
             func asciiLetter(_ byte: Int) -> Bool { (65...90).contains(byte) || (97...122).contains(byte) }
-            while index < bytes.count, result.count < 256 {
+            while index < bytes.count, result.count < NameEncodingScorer.Tuning.scoringScalarLimit {
                 let lead = Int(bytes[index])
                 if lead < 128 { result.append(Zone(score: 0, vendorIdeograph: false)); previousASCII = asciiLetter(lead); index += 1; continue }
                 if form == .cp932, (0xA1...0xDF).contains(lead) {
@@ -242,6 +249,18 @@ enum NameEncodingCandidates {
         Candidate("x-mac-thai", ["th"]),
     ]
 
-    // HKSCS の参加条件（CP950 の復号成否）を見るための CP950 の位置。
-    static let cp950Index = all.firstIndex { $0.name == "cp950" }!
+    // 個別の規則が指す候補の位置。`all` の名前から一度だけ求め、名前ごとの処理は位置だけを比べる。
+    // CP950 は HKSCS の参加条件（CP950 の復号成否）を見るために使う。
+    static let cp950Index = index(of: "cp950")
+    static let hkscsIndex = index(of: "big5-hkscs")
+    static let windows1251Index = index(of: "windows-1251")
+    static let macCyrillicIndex = index(of: "x-mac-cyrillic")
+    static let windows1252Index = index(of: "windows-1252")
+    static let latin9Index = index(of: "iso-8859-15")
+    static let cp874Index = index(of: "cp874")
+    static let windows1254Index = index(of: "windows-1254")
+    static let windows1255Index = index(of: "windows-1255")
+    static let visciiIndex = index(of: "viscii")
+
+    private static func index(of name: String) -> Int { all.firstIndex { $0.name == name }! }
 }

@@ -29,14 +29,10 @@ final class BrotliTests: XCTestCase {
 
     private func decode(_ bytes: Data, chunk: Int = 8_191, limits: ReadLimits = ReadLimits()) throws -> Data {
         let decoder = try BrotliDecompressor(source: DataByteSource(bytes), limits: limits)
-        var result = Data(), buffer = [UInt8](repeating: 0, count: chunk)
         XCTAssertEqual(try decoder.read(into: UnsafeMutableRawBufferPointer(start: nil, count: 0)), 0)
-        while true {
-            let count = try buffer.withUnsafeMutableBytes { try decoder.read(into: $0) }
-            if count == 0 { break }
-            result.append(contentsOf: buffer[..<count])
-        }
+        let result = try drain(decoder, bufferSize: chunk, until: .zeroRead)
         XCTAssertTrue(decoder.isFinished)
+        var buffer = [UInt8](repeating: 0, count: chunk)
         XCTAssertEqual(try buffer.withUnsafeMutableBytes { try decoder.read(into: $0) }, 0)
         return result
     }

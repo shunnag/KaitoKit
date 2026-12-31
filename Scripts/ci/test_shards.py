@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""macos-26-intel の 4 回の green run(38130584411, 38182290488, 38187939240,
-38187949085)の class 別所要秒(平均 / 最大)で分けた。最後の shard は残り全部
-(補集合)なので、新しい class や改名した class も必ずどこかで走る。
+"""macos-26-intel の green run の class 別所要秒で、各 shard の合計が近くなるように分ける。
+最後の shard は残り全部(補集合)なので、新しい class や改名した class も必ずどこかで走る。
 Intel は 2 shard にして定常時の macOS job を最大 4 個にする。
-予測: 37.1–46.4 分 / shard。運ぶ bundle の一覧と実行 log から全件実行を検査する。
+運ぶ bundle の一覧と実行 log から全件実行を検査する。
+class 別の所要秒は timings --log <shard の log> で出す(--class で method 別)。
 """
 
 import argparse
@@ -21,17 +21,22 @@ PLAN = {
     "macos-26-intel": {
         "shards": 2,
         "explicit": [
-            # shard 1: 平均約 43.0 分(4 run では 37.8 / 41.9 / 46.1 / 46.4 分)で実行する。
-            ["PPMdDifferentialTests",            # 1093.6 / 1284.6 s
-             "ZipLocalReadAheadTests",           #  474.5 /  517.4
-             "RARPasswordCompatibilityTests",    #  289.2 /  315.0
-             "ZstdDifferentialTests",            #  200.5 /  217.5
-             "StuffItXJPEGTests",                #  179.9 /  206.6
-             "ZipPPMdTests",                     #  124.2 /  135.9
-             "ParallelBzip2DecompressorTests",   #   81.7 /  117.5
-             "Deflate64DifferentialTests",       #   76.5 /   88.1
-             "SevenZipPublicValueGoldenTests"],  #   61.8 /   70.0
-            # shard 2 は補集合(37.1 / 41.3 / 45.6 / 46.2 分)と compat・LHA golden を実行する。
+            # shard 1: 所要時間の長い class から選ぶ。
+            ["PPMdDifferentialTests",
+             "ZipLocalReadAheadTests",
+             "RARPasswordCompatibilityTests",
+             "TarPublicValueGoldenTests",
+             "ZstdDifferentialTests",
+             "StuffItXJPEGTests",
+             "SevenZipEncryptedParallelDecodeTests",
+             "Deflate64DifferentialTests",
+             "RAR29R3Tests",
+             "TarEditDifferentialFuzzTests",
+             "ZipPPMdTests",
+             "NameEncodingMultilingualTests",
+             "ParallelBzip2DecompressorTests",
+             "SevenZipPublicValueGoldenTests"],
+            # shard 2 は補集合と compat・LHA golden を実行する。
         ],
     },
     "macos-26": {"shards": 1, "explicit": []},
@@ -169,8 +174,12 @@ def verify(inventory, os_name, module, shard, shards, log, output):
     return summary
 
 
-def coverage(inventory, directory):
-    pairs = {(os_name, module): [] for os_name in PLAN for module in ("KaitoKitTests", "KaitoKitCompatTests")}
+def coverage(inventory, directory, os_names=None):
+    # os_names は matrix で予定した OS。省けば PLAN の全 OS を必須にする。予定外の OS の summary は誤りにする。
+    expected_os = set(PLAN) if os_names is None else set(os_names)
+    if not expected_os or not expected_os <= PLAN.keys():
+        raise ShardError(f"Invalid runtime coverage OS: {sorted(expected_os)}")
+    pairs = {(os_name, module): [] for os_name in PLAN if os_name in expected_os for module in ("KaitoKitTests", "KaitoKitCompatTests")}
     for path in sorted(directory.rglob("*.json")):
         summary = json.loads(path.read_text(encoding="utf-8"))
         pair = (summary["os"], summary["module"])
@@ -221,6 +230,64 @@ def plan_check(inventory):
             if union != set(inventory[module]):
                 raise ShardError("shards do not cover inventory")
     print("plan OK")
+
+
+def timings(log, class_name=None):
+    # shard の log と、GitHub Actions の job の log(行頭に時刻が付く)のどちらも読む。
+    prefix = re.compile(r"^\d{4}-\d{2}-\d{2}T[\d:.]+Z ")
+    module = current = finished = None
+    seconds, tests, runs = Counter(), Counter(), Counter()
+    methods = {}
+    for line in log.read_text(encoding="utf-8").splitlines():
+        line = prefix.sub("", line)
+        suite = re.match(r"Test Suite '([^']+)' (started|passed|failed) at", line)
+        if suite:
+            name, event = suite.groups()
+            if finished:
+                raise ShardError("log has no execution time for " + finished)
+            if name in ("All tests", "Selected tests") or name.endswith(".xctest"):
+                if current:
+                    raise ShardError("log has an unfinished class: " + current)
+                module = name[:-len(".xctest")] if name.endswith(".xctest") else module
+            elif event == "started":
+                if current or not module:
+                    raise ShardError(f"unexpected class start: {name} (unfinished: {current})")
+                current = f"{module}.{name}"
+            else:
+                if current != f"{module}.{name}":
+                    raise ShardError(f"unexpected class end: {name} (unfinished: {current})")
+                current, finished = None, current
+            continue
+        executed = re.match(r"\s*Executed (\d+) tests?, with .* in ([\d.]+) \([\d.]+\) seconds", line)
+        if executed and finished:
+            tests[finished] += int(executed.group(1))
+            seconds[finished] += float(executed.group(2))
+            runs[finished] += 1
+            finished = None
+            continue
+        case = re.match(r"Test Case '-\[(\S+) (\S+)\]' (passed|failed|skipped) \(([\d.]+) seconds\)", line)
+        if case:
+            methods.setdefault(case.group(1), Counter())[case.group(2)] += float(case.group(4))
+    if current or finished:
+        raise ShardError("log has an unfinished class: " + (current or finished))
+    if not runs:
+        raise ShardError("log has zero classes")
+    if class_name is not None:
+        # inventory と同じ module 付きの名前と、PLAN と同じ短い名前を受け付ける。
+        matches = [name for name in runs if class_name in (name, name.split(".", 1)[1])]
+        if len(matches) != 1:
+            raise ShardError(f"class is not in the log exactly once: {class_name} {sorted(matches)}")
+        rows = methods.get(matches[0], Counter())
+        print(f" seconds  {matches[0]}")
+        for name, value in sorted(rows.items(), key=lambda item: (-item[1], item[0])):
+            print(f"{value:8.1f}  {name}")
+        print(f"{seconds[matches[0]]:8.1f}  total ({len(rows)} methods, {runs[matches[0]]} runs)")
+        return
+    # 同じ class を二度走らせた job の log(LHA golden)では、秒と件数を合計して runs に回数を出す。
+    print(" seconds  tests  runs  class")
+    for name, value in sorted(seconds.items(), key=lambda item: (-item[1], item[0])):
+        print(f"{value:8.1f}  {tests[name]:5}  {runs[name]:4}  {name}")
+    print(f"{sum(seconds.values()):8.1f}  {sum(tests.values()):5}  {sum(runs.values()):4}  total ({len(runs)} classes)")
 
 
 def sample_log(module, classes, count, outer):
@@ -283,6 +350,20 @@ def self_test():
                     outputs.append(output)
         assert len(outputs) == 5
         coverage(inventory, directory)
+        coverage(inventory, directory, list(PLAN) + ["macos-26"])
+        for os_name in PLAN:
+            # 一つの OS だけを予定した run では、その OS の summary だけで足り、他の OS のものは予定外にする。
+            must_fail(lambda: coverage(inventory, directory, [os_name]))
+            only = root / ("only-" + os_name)
+            only.mkdir()
+            for output in outputs:
+                if json.loads(output.read_text(encoding="utf-8"))["os"] == os_name:
+                    (only / output.name).write_bytes(output.read_bytes())
+            coverage(inventory, only, [os_name])
+            must_fail(lambda: coverage(inventory, only))
+            must_fail(lambda: coverage(inventory, only, list(PLAN)))
+            must_fail(lambda: coverage(inventory, only, [os_name, "macos-27"]))
+            must_fail(lambda: coverage(inventory, only, []))
         selected = first
         count = test_count(inventory, "KaitoKitTests", selected)
         valid_log = sample_log("KaitoKitTests", selected, count, "Selected tests")
@@ -331,6 +412,44 @@ def self_test():
         duplicate.unlink()
         target.unlink()
         must_fail(lambda: coverage(inventory, directory))
+        def timing_log(text, class_name=None):
+            log.write_text(text, encoding="utf-8")
+            with redirect_stdout(io.StringIO()) as output:
+                timings(log, class_name)
+            return output.getvalue().splitlines()
+        def timing_class(name, cases, module="KaitoKitTests"):
+            total = sum(value for _, value in cases)
+            noun = "test" if len(cases) == 1 else "tests"
+            return "".join([f"Test Suite '{name}' started at 2026-12-21 16:31:16.670.\n",
+                            *(f"Test Case '-[{module}.{name} {method}]' started.\noutput of {method}\n"
+                              f"Test Case '-[{module}.{name} {method}]' passed ({value:.3f} seconds).\n" for method, value in cases),
+                            f"Test Suite '{name}' passed at 2026-12-21 16:48:29.542.\n",
+                            f"\t Executed {len(cases)} {noun}, with 0 failures (0 unexpected) in {total:.3f} ({total + 9:.3f}) seconds\n"])
+        def timing_run(body, module="KaitoKitTests"):
+            return (f"Test Suite 'Selected tests' started at 2026-12-21 16:29:01.134.\nTest Suite '{module}.xctest' started at 2026-12-21 16:29:01.159.\n"
+                    f"{body}Test Suite '{module}.xctest' passed at 2026-12-21 17:08:55.586.\n\t Executed 9 tests, with 0 failures (0 unexpected) in 999.000 (999.000) seconds\n"
+                    "Test Suite 'Selected tests' passed at 2026-12-21 17:08:55.586.\n\t Executed 9 tests, with 0 failures (0 unexpected) in 999.000 (999.000) seconds\n")
+        fast, slow = [("testOnly", 0.25)], [("testShort", 1.5), ("testLong", 100.0)]
+        text = timing_run(timing_class("FastTests", fast) + timing_class("SlowTests", slow))
+        table = [" seconds  tests  runs  class",
+                 "   101.5      2     1  KaitoKitTests.SlowTests",
+                 "     0.2      1     1  KaitoKitTests.FastTests",
+                 "   101.8      3     2  total (2 classes)"]
+        assert timing_log(text) == table
+        assert timing_log("".join("2026-12-21T16:29:01.1596180Z " + line for line in text.splitlines(keepends=True))) == table
+        for name in ("SlowTests", "KaitoKitTests.SlowTests"):
+            assert timing_log(text, name) == [" seconds  KaitoKitTests.SlowTests", "   100.0  testLong", "     1.5  testShort", "   101.5  total (2 methods, 1 runs)"]
+        compat = timing_run(timing_class("FastTests", fast, "KaitoKitCompatTests"), "KaitoKitCompatTests")
+        rerun = timing_log(text + compat + timing_run(timing_class("SlowTests", slow)))
+        assert rerun[1:] == ["   203.0      4     2  KaitoKitTests.SlowTests", "     0.2      1     1  KaitoKitCompatTests.FastTests",
+                             "     0.2      1     1  KaitoKitTests.FastTests", "   203.5      6     4  total (3 classes)"]
+        must_fail(lambda: timing_log(text + compat, "FastTests"))
+        must_fail(lambda: timing_log(text, "MissingTests"))
+        must_fail(lambda: timing_log("no tests\n"))
+        unfinished = "Test Suite 'SlowTests' passed at"
+        must_fail(lambda: timing_log(text[:text.index(unfinished)]))
+        must_fail(lambda: timing_log(text[:text.index("\n", text.index(unfinished)) + 1]))
+        must_fail(lambda: timing_log(text.replace(unfinished, "Test Suite 'OtherTests' passed at")))
         data["tests"][0]["tests"][-1]["tests"].append({"name": "testOne"})
         helper.write_text(json.dumps(data), encoding="utf-8")
         must_fail(lambda: inventory_from_helpers([helper], root / "bad-inventory.txt"))
@@ -359,12 +478,18 @@ def main():
             subparser.add_argument("--output", type=Path, required=True)
         elif command == "coverage":
             subparser.add_argument("--summaries", type=Path, required=True)
+            subparser.add_argument("--os", action="append")
+    timings_parser = subparsers.add_parser("timings")
+    timings_parser.add_argument("--log", type=Path, required=True)
+    timings_parser.add_argument("--class", dest="class_name")
     try:
         args = parser.parse_args()
         if args.self_test:
             self_test()
         elif args.command == "inventory":
             inventory_from_helpers(args.helpers, args.output)
+        elif args.command == "timings":
+            timings(args.log, args.class_name)
         elif args.command:
             inventory = load_inventory(args.inventory)
             if args.command == "select":
@@ -373,7 +498,7 @@ def main():
             elif args.command == "verify":
                 verify(inventory, args.os, args.module, args.shard, args.shards, args.log, args.output)
             elif args.command == "coverage":
-                coverage(inventory, args.summaries)
+                coverage(inventory, args.summaries, args.os)
             else:
                 plan_check(inventory)
         else:

@@ -9,7 +9,7 @@
 
 static inline int kk_crc64_has_folding(void) {
 #if defined(__aarch64__)
-    return kk_crc16_has_folding(); // Apple FEAT_PMULL runtime query.
+    return kk_cpu_has_pmull(); // Apple FEAT_PMULL runtime query.
 #else
     return 0; // Including x86_64: retain Swift's slice-by-eight implementation.
 #endif

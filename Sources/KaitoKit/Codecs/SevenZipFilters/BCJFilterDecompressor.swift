@@ -518,13 +518,7 @@ struct SevenZipFilterBuffer {
             delivered += UInt64(count)
         }
         if delivered == expectedSize {
-            if !input.isFinished {
-                var extra: UInt8 = 0
-                let actual = try withUnsafeMutableBytes(of: &extra) { try input.read(into: $0) }
-                guard actual == 0, input.isFinished else {
-                    throw KaitoError.malformed("\(label) input exceeds its declared size")
-                }
-            }
+            try input.requireEnd(orThrow: .malformed("\(label) input exceeds its declared size"))
             isFinished = true
         }
         return count

@@ -38,17 +38,21 @@ final class ArReader: FormatReader {
 
     init(source: any ByteSource, options: ReaderOptions) throws {
         self.source = source
-        let prefix = try readByteRange(source: source, offset: 0, count: Checked.toInt(min(8, source.length)))
+        let limits = options.limits
+        // 本文を飛び越す header の走査だけを窓に通す。entry の stream は元の source を読む。
+        let window = HeaderWindowByteSource(base: source,
+            planner: HeaderReadPlanner(options.resolvedInputLatency(for: source) == .high ? .adaptive : .fixed(16 << 10)),
+            maximumReadSize: max(1, Int(clamping: limits.maxMetadataSize)))
+        let prefix = try readByteRange(source: window, offset: 0, count: Checked.toInt(min(8, source.length)))
         switch Self.magic(prefix) {
         case nil: throw KaitoError.unsupportedFormat
         case .thin: throw KaitoError.unsupportedMethod("thin ar archive")
         case .normal: break
         }
-        let limits = options.limits
         var offset: UInt64 = 8
         var table: (offset: UInt64, size: UInt64)?
         var tableBytes: [UInt8]?
-        var metadata: UInt64 = 0
+        let budget = MetadataBudget(limits)
         var pending: [Pending] = []
         func checkNameSize(_ size: UInt64) throws {
             guard size <= Self.maximumNameSize, size <= limits.maxMetadataSize else {
@@ -63,7 +67,7 @@ final class ArReader: FormatReader {
                 if options.recoverDamagedArchives { break }
                 throw KaitoError.truncated
             }
-            let header = try ArHeader(readByteRange(source: source, offset: offset, count: 60))
+            let header = try ArHeader(readByteRange(source: window, offset: offset, count: 60))
             guard header.size <= limits.maxEntrySize else { throw KaitoError.limitExceeded("ar entry size") }
             let layout = try header.layout(at: offset)
             var dataOffset = layout.data
@@ -79,7 +83,7 @@ final class ArReader: FormatReader {
                     if options.recoverDamagedArchives { break walk }
                     throw KaitoError.truncated
                 }
-                name = try readByteRange(source: source, offset: layout.data, count: Checked.toInt(length))
+                name = try readByteRange(source: window, offset: layout.data, count: Checked.toInt(length))
                 while name.last == 0 { name.removeLast() }
                 nameForm = "bsd-extended"
             case .stringTable:
@@ -87,8 +91,7 @@ final class ArReader: FormatReader {
                 guard header.size <= limits.maxMetadataSize else { throw KaitoError.limitExceeded("ar string table size") }
                 // 名前を決める metadata の欠損は recovery でも受理しない。
                 guard layout.end <= source.length else { throw KaitoError.truncated }
-                metadata = try Checked.add(metadata, header.size)
-                try Checked.size(metadata, limit: limits.maxTotalMetadataSize)
+                try budget.charge(header.size)
                 table = (layout.data, header.size)
                 hidden = true
             case .symbolTable:
@@ -98,6 +101,7 @@ final class ArReader: FormatReader {
                 guard let table else { throw KaitoError.malformed("ar string table missing") }
                 guard reference < table.size else { throw KaitoError.malformed("ar string table offset") }
                 if tableBytes == nil {
+                    // 表は走査位置より前にある。窓を巻き戻さず、一度だけ元の source から読む。
                     tableBytes = try readByteRange(source: source, offset: table.offset, count: Checked.toInt(table.size))
                 }
                 let bytes = tableBytes ?? []
@@ -125,13 +129,13 @@ final class ArReader: FormatReader {
             guard !incomplete || options.recoverDamagedArchives else { throw KaitoError.truncated }
             if !hidden {
                 guard pending.count < limits.maxEntryCount else { throw KaitoError.limitExceeded("ar entry count") }
-                metadata = try Checked.add(metadata, UInt64(256 + name.count))
-                try Checked.size(metadata, limit: limits.maxTotalMetadataSize)
+                try budget.charge(UInt64(256 + name.count))
                 let size = try Checked.sub(min(layout.end, source.length), dataOffset)
                 pending.append(Pending(name: name, nameForm: nameForm,
                     record: Record(header: header, headerOffset: offset, offset: dataOffset, size: size, incomplete: incomplete)))
             }
             guard layout.next > offset else { throw KaitoError.malformed("ar member does not advance") }
+            window.noteBlock(offset: offset, nextOffset: layout.next)
             // 奇数サイズの pad は ar_size の外。最後の pad だけ欠ける場合は許容する。
             offset = min(layout.next, source.length)
             if incomplete { break }
@@ -147,11 +151,11 @@ final class ArReader: FormatReader {
             var specific = ["nameForm": item.nameForm, "headerOffset": String(record.headerOffset)]
             if let uid = header.uid { specific["uid"] = String(uid) }
             if let gid = header.gid { specific["gid"] = String(gid) }
+            // 固定分の 256 byte と元の名前は pending で足したので、chargeEntry は使わず復号後の分だけを足す。
             var cost = UInt64(name.utf8.count + parts.count * MemoryLayout<String>.stride)
             for part in parts { cost = try Checked.add(cost, UInt64(part.utf8.count)) }
             for (key, value) in specific { cost = try Checked.add(cost, UInt64(key.utf8.count + value.utf8.count)) }
-            metadata = try Checked.add(metadata, cost)
-            try Checked.size(metadata, limit: limits.maxTotalMetadataSize)
+            try budget.charge(cost)
             entries.append(ArchiveEntry(index: entries.count,
                 rawName: RawName(bytes: item.name, declaredEncoding: nil, isDirectoryHint: false),
                 name: name, pathComponents: parts, kind: .file, uncompressedSize: record.size, compressedSize: record.size,
@@ -164,12 +168,25 @@ final class ArReader: FormatReader {
         nameCodec = names.archiveEncoding
     }
 
+    private init(source: any ByteSource, entries: [ArchiveEntry], nameCodec: ArchiveNameEncoding?, records: [Record]) {
+        self.source = source
+        self.entries = entries
+        self.nameCodec = nameCodec
+        self.records = records
+    }
+
+    func reopened(options: ReaderOptions) -> sending (any FormatReader)? {
+        // 一覧と record は不変で、reader ごとの可変状態は無い。
+        ArReader(source: source, entries: entries, nameCodec: nameCodec, records: records)
+    }
+
     func stream(for entry: ArchiveEntry, limits: ReadLimits) throws -> EntryStream {
         try recordIndex(of: entry, label: "ar")
         let record = records[entry.index]
         if record.incomplete {
-            let copy = try CopyDecompressor(source: source, offset: record.offset, compressedSize: record.size)
-            return try EntryStream(decompressor: RecoveryDecompressor(copy, maximumOutputSize: record.size),
+            // record.size は実在する byte 数なので、ZIP・LHA・RAR5 の無圧縮と同じく RecoveryDecompressor で包まずに一括で読む。
+            return try EntryStream(
+                decompressor: CopyDecompressor(source: source, offset: record.offset, compressedSize: record.size),
                 length: nil, expectedCRC32: nil, entryIndex: entry.index, limits: limits)
         }
         return try EntryStream(source: source, offset: record.offset, length: record.size, limits: limits)

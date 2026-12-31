@@ -106,20 +106,26 @@ final class StuffItXDeflate: Decompressor {
             isFinished = true
         } else { needHeader = true }
     }
-    @inline(__always) private func emit(_ byte: UInt8, to output: UnsafeMutableBufferPointer<UInt8>, at index: Int) {
-        history[Int(truncatingIfNeeded: position) & mask] = byte; output[index] = byte
-        remaining -= 1; position += 1
-    }
+    private static let lengthBases = [11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227]
     func read(into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
         if isFinished || buffer.isEmpty { return 0 }
-        let output = buffer.bindMemory(to: UInt8.self)
+        let output = buffer.bindMemory(to: UInt8.self).baseAddress!
         var written = 0
+        // position は出力した byte 数なので read の途中でも進める。窓には read の終わりにまとめて書き、誤りで抜けるときも
+        // それまでに出力した分だけを残す。
+        var windowPosition = Int(truncatingIfNeeded: position) & mask
+        defer {
+            appendLZHistory(window: history, windowMask: mask, windowPosition: &windowPosition, output: output, count: written)
+        }
         while written < buffer.count || remaining == 0 {
             if isFinished { break }
             if pending > 0 {
-                while pending > 0 && written < buffer.count {
-                    let byte = history[(Int(truncatingIfNeeded: position) - distance) & mask]
-                    emit(byte, to: output, at: written); written += 1; pending -= 1
+                let n = min(pending, buffer.count - written)
+                if n > 0 {
+                    // 検査済みの距離は窓の大きさ以下で、折り返しても変わらない。
+                    copyLZMatch(window: history, windowMask: mask, windowPosition: windowPosition,
+                                distance: ((distance - 1) & mask) + 1, output: output, outputPosition: written, count: n)
+                    written += n; pending -= n; remaining -= UInt64(n); position += UInt64(n)
                 }
                 if pending > 0 { break }
                 continue
@@ -127,7 +133,8 @@ final class StuffItXDeflate: Decompressor {
             if needHeader { try header() }
             if storedBlock {
                 while stored > 0 && written < buffer.count {
-                    emit(try input.byte(), to: output, at: written); written += 1; stored -= 1
+                    let n = try input.copyBytes(to: output + written, count: min(stored, buffer.count - written))
+                    written += n; stored -= n; remaining -= UInt64(n); position += UInt64(n)
                 }
                 if stored > 0 { break }
                 try endBlock(); continue
@@ -137,14 +144,15 @@ final class StuffItXDeflate: Decompressor {
             if symbol == 256 { try endBlock(); continue }
             guard remaining > 0 else { throw KaitoError.malformed("StuffIt X Deflate excess output") }
             if symbol < 256 {
-                emit(UInt8(symbol), to: output, at: written); written += 1; continue
+                output[written] = UInt8(symbol)
+                written += 1; remaining -= 1; position += 1
+                continue
             }
             guard symbol <= 285 else { throw KaitoError.malformed("StuffIt X Deflate reserved length") }
             if symbol <= 264 { pending = symbol - 254 }
             else if symbol == 285 { pending = 258 }
             else {
-                let bases = [11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227]
-                pending = bases[symbol - 265] + Int(try input.bits((symbol - 261) / 4))
+                pending = Self.lengthBases[symbol - 265] + Int(try input.bits((symbol - 261) / 4))
             }
             guard UInt64(pending) <= remaining else { throw KaitoError.malformed("StuffIt X Deflate match length") }
             let d = try distances.symbol(input)

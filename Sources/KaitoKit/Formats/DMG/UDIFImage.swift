@@ -163,6 +163,18 @@ final class UDIFDiskByteSource: ByteSource, @unchecked Sendable {
                                decodeThreads: decodeThreads, pool: pool, diagnostics: diagnostics)
     }
 
+    /// 検証済みの chunk 表を共有し、復号の状態（cache、先読み、予算）だけを新しくした同じ disk。
+    init(sharing disk: UDIFDiskByteSource, limits: ReadLimits, decodeThreads: Int) {
+        file = disk.file
+        trailer = disk.trailer
+        tables = disk.tables
+        chunks = disk.chunks
+        length = disk.length
+        self.limits = limits
+        cache = UDIFChunkCache(chunks: disk.chunks, budget: limits.resolvedParallelDecodeMemory(),
+                               decodeThreads: decodeThreads, pool: .shared, diagnostics: nil)
+    }
+
     deinit { cache.abandon() }
 
     /// `offset` を含む chunk の index（隙間なら nil）。
@@ -273,8 +285,8 @@ final class UDIFDiskByteSource: ByteSource, @unchecked Sendable {
             // UDIF の葉の内側では並列化しない。適格な LZMA2 chain は KaitoKit で復号し、
             // native 失敗時は既存の Compression replay を使う。宣言長と終端の検査は共通。
             let source = try BoundedByteSource(source: file, baseOffset: chunk.dataOffset, length: chunk.dataLength)
-            output = try Self.drain(ParallelXZDecompressor(source: source, limits: limits, workers: 1,
-                                                         expectedSize: chunk.byteCount), expected: expected, cancelled: cancelled)
+            output = try Self.drain(XZDecompressor.makeSerial(source: source, limits: limits, expectedSize: chunk.byteCount),
+                                    expected: expected, cancelled: cancelled)
         case .lzfse:
             let input = try readByteRange(source: file, offset: chunk.dataOffset, count: Int(chunk.dataLength))
             var result = [UInt8](repeating: 0, count: expected)

@@ -159,7 +159,7 @@ final class RAR13ReaderTests: XCTestCase {
     }
 
     func testRAR1402MultiVolumeEntriesMatchUnrarOutput() throws {
-        guard let path = ProcessInfo.processInfo.environment["KAITOKIT_RAR13_FIXTURES"] else {
+        guard let path = TestEnvironment.value("KAITOKIT_RAR13_FIXTURES") else {
             throw XCTSkip("set KAITOKIT_RAR13_FIXTURES")
         }
         let root = URL(fileURLWithPath: path, isDirectory: true)
@@ -213,7 +213,7 @@ final class RAR13ReaderTests: XCTestCase {
     }
 
     func testRAR1402ArchivesMatchUnrarOutput() throws {
-        guard let path = ProcessInfo.processInfo.environment["KAITOKIT_RAR13_FIXTURES"] else {
+        guard let path = TestEnvironment.value("KAITOKIT_RAR13_FIXTURES") else {
             throw XCTSkip("set KAITOKIT_RAR13_FIXTURES")
         }
         let root = URL(fileURLWithPath: path, isDirectory: true)
@@ -240,7 +240,7 @@ final class RAR13ReaderTests: XCTestCase {
     }
 
     func testRAR1402CommentsAreDecoded() throws {
-        guard let path = ProcessInfo.processInfo.environment["KAITOKIT_RAR13_FIXTURES"] else {
+        guard let path = TestEnvironment.value("KAITOKIT_RAR13_FIXTURES") else {
             throw XCTSkip("set KAITOKIT_RAR13_FIXTURES")
         }
         let root = URL(fileURLWithPath: path, isDirectory: true)
@@ -256,7 +256,7 @@ final class RAR13ReaderTests: XCTestCase {
     }
 
     func testRAR1402EncryptedEntriesMatchUnrarOutput() throws {
-        guard let path = ProcessInfo.processInfo.environment["KAITOKIT_RAR13_FIXTURES"] else {
+        guard let path = TestEnvironment.value("KAITOKIT_RAR13_FIXTURES") else {
             throw XCTSkip("set KAITOKIT_RAR13_FIXTURES")
         }
         let root = URL(fileURLWithPath: path, isDirectory: true)
@@ -320,7 +320,7 @@ final class RAR13ReaderTests: XCTestCase {
     }
 
     func testRAR1402SFXMatchesUnrarOutput() throws {
-        guard let path = ProcessInfo.processInfo.environment["KAITOKIT_RAR13_FIXTURES"] else {
+        guard let path = TestEnvironment.value("KAITOKIT_RAR13_FIXTURES") else {
             throw XCTSkip("set KAITOKIT_RAR13_FIXTURES")
         }
         let url = URL(fileURLWithPath: path, isDirectory: true).appendingPathComponent("SFXSRC.EXE")

@@ -90,12 +90,12 @@ final class HotLoopRegressionTests: XCTestCase {
         var expected = history, retained = history
         var frame: [UInt8] = [4, 34, 77, 24, 0x40, 0x60]
         frame.append(UInt8(truncatingIfNeeded: XXH32.digest([0x40, 0x60]) >> 8))
-        frame += leWord(UInt32(history.count) | 0x8000_0000) + history
+        frame += (UInt32(history.count) | 0x8000_0000).littleEndianBytes + history
         for block in blocks {
             let output = try LZ4Reference.decode(block, history: retained, maximumSize: 1_048_576)
             expected += output
             retained = Array((retained + output).suffix(65_536))
-            frame += leWord(UInt32(block.count)) + block
+            frame += UInt32(block.count).littleEndianBytes + block
         }
         frame += [0, 0, 0, 0]
         let decoder = try LZ4FrameDecompressor(source: DataByteSource(Data(frame)))
@@ -206,9 +206,6 @@ final class HotLoopRegressionTests: XCTestCase {
         return Data(zip(input, stream).map { $0 ^ $1 })
     }
 
-    private func leWord(_ value: UInt32) -> [UInt8] {
-        (0..<4).map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) }
-    }
     private func matchBlock(literals: [UInt8], distance: Int, count: Int) -> [UInt8] {
         var bytes = [UInt8(min(15, literals.count) << 4 | min(15, count - 4))]
         func extensionBytes(_ length: Int) -> [UInt8] {

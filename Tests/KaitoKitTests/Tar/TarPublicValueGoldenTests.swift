@@ -5,11 +5,10 @@ import XCTest
 
 final class TarPublicValueGoldenTests: XCTestCase {
     func testFrozenPublicValues() throws {
-        let env = ProcessInfo.processInfo.environment
-        if env["KAITOKIT_WRITE_TAR_GOLDEN_INPUTS"] == "1" { try TarGoldenCorpus.generateInputs() }
+        if TestEnvironment.flag("KAITOKIT_WRITE_TAR_GOLDEN_INPUTS") { try TarGoldenCorpus.generateInputs() }
         let inputs = try TarGoldenCorpus.inputs()
         let destination = TarGoldenCorpus.root.appendingPathComponent("public-values.json.lzfse")
-        if env["KAITOKIT_WRITE_TAR_GOLDEN_INPUTS"] == "1", !FileManager.default.fileExists(atPath: destination.path) { return }
+        if TestEnvironment.flag("KAITOKIT_WRITE_TAR_GOLDEN_INPUTS"), !FileManager.default.fileExists(atPath: destination.path) { return }
         let utc = TimeZone.current.secondsFromGMT() == 0
         var values: [String: Any] = [:], dated: [String: Any] = [:], full: [String: Any] = [:]
         for recording in [false, true] {
@@ -32,7 +31,7 @@ final class TarPublicValueGoldenTests: XCTestCase {
                 }
             }
         }
-        if env["KAITOKIT_WRITE_TAR_GOLDEN"] == "1" {
+        if TestEnvironment.flag("KAITOKIT_WRITE_TAR_GOLDEN") {
             guard utc else { throw TarTestSupportError.commandFailed("write tar golden with TZ=UTC") }
             let bytes = try TarGoldenCorpus.json(["values": values, "utcValues": dated])
             try ((bytes as NSData).compressed(using: .lzfse) as Data).write(to: destination)
@@ -41,7 +40,7 @@ final class TarPublicValueGoldenTests: XCTestCase {
                 atomically: true, encoding: .utf8)
         }
         let expectedBytes = try TarGoldenCorpus.publicValues()
-        if let path = env["KAITOKIT_DUMP_TAR_GOLDEN"] {
+        if let path = TestEnvironment.value("KAITOKIT_DUMP_TAR_GOLDEN") {
             try expectedBytes.write(to: URL(fileURLWithPath: path))
         }
         let expected = try XCTUnwrap(JSONSerialization.jsonObject(with: expectedBytes) as? [String: Any])

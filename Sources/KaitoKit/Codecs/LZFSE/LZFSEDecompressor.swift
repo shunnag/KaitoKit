@@ -38,14 +38,7 @@ final class LZFSEDecompressor: Decompressor {
     private let startOffset: UInt64
     private let endOffset: UInt64
     private let endsWithEndMarker: Bool
-    private var stream = compression_stream(
-        dst_ptr: UnsafeMutablePointer<UInt8>(bitPattern: 1)!,
-        dst_size: 0,
-        src_ptr: UnsafePointer<UInt8>(bitPattern: 1)!,
-        src_size: 0,
-        state: nil
-    )
-    private var streamWasInitialized = false
+    private let stream: AppleCompressionStream
     private var finished = false
 
     private static let endMarker: [UInt8] = [0x62, 0x76, 0x78, 0x24] // bvx$
@@ -63,17 +56,10 @@ final class LZFSEDecompressor: Decompressor {
         self.input = ChunkedSourceInput(
             source: source, offset: offset, endOffset: end, chunkSize: Self.chunkSize
         )
-        let status = compression_stream_init(&stream, COMPRESSION_STREAM_DECODE, COMPRESSION_LZFSE)
-        guard status != COMPRESSION_STATUS_ERROR else {
+        guard let stream = AppleCompressionStream(decoding: COMPRESSION_LZFSE) else {
             throw KaitoError.malformed("Compression could not initialize LZFSE decoding")
         }
-        streamWasInitialized = true
-    }
-
-    deinit {
-        if streamWasInitialized {
-            compression_stream_destroy(&stream)
-        }
+        self.stream = stream
     }
 
     var isFinished: Bool { finished }
@@ -90,35 +76,23 @@ final class LZFSEDecompressor: Decompressor {
             let availableInput = input.availableCount
             let inputExhausted = input.isSourceExhausted
             guard availableInput > 0 || inputExhausted else { throw KaitoError.truncated }
-            let availableOutput = outputCapacity - totalProduced
-            let flags = inputExhausted ? Int32(COMPRESSION_STREAM_FINALIZE.rawValue) : 0
 
-            let status: compression_status = try input.withUnsafeBytes { inputBytes in
-                guard let outputBase = buffer.baseAddress else {
+            let result = try input.withUnsafeBytes { inputBytes in
+                guard buffer.baseAddress != nil else {
                     throw KaitoError.malformed("LZFSE buffer has no storage")
                 }
-                stream.src_ptr = inputBytes.baseAddress?.assumingMemoryBound(to: UInt8.self)
-                    ?? UnsafePointer<UInt8>(bitPattern: 1)!
-                stream.src_size = availableInput
-                stream.dst_ptr = outputBase.assumingMemoryBound(to: UInt8.self).advanced(by: totalProduced)
-                stream.dst_size = availableOutput
-                defer {
-                    stream.src_ptr = UnsafePointer<UInt8>(bitPattern: 1)!
-                    stream.dst_ptr = UnsafeMutablePointer<UInt8>(bitPattern: 1)!
-                }
-                return compression_stream_process(&stream, flags)
+                return stream.process(
+                    inputBytes, into: UnsafeMutableRawBufferPointer(rebasing: buffer[totalProduced..<outputCapacity]),
+                    finalize: inputExhausted
+                )
             }
-
-            guard stream.src_size <= availableInput,
-                  stream.dst_size <= availableOutput else {
+            guard let step = result else {
                 throw KaitoError.malformed("Compression returned invalid LZFSE buffer accounting")
             }
-            let consumed = availableInput - stream.src_size
-            let produced = availableOutput - stream.dst_size
-            input.consume(consumed)
-            totalProduced += produced
+            input.consume(step.consumed)
+            totalProduced += step.produced
 
-            switch status {
+            switch step.status {
             case COMPRESSION_STATUS_END:
                 let streamEnd = try Self.streamEnd(source: source, offset: startOffset, endOffset: endOffset)
                 guard streamEnd == endOffset else {
@@ -129,7 +103,7 @@ final class LZFSEDecompressor: Decompressor {
 
             case COMPRESSION_STATUS_OK:
                 if totalProduced > 0 { return totalProduced }
-                if consumed == 0 {
+                if step.consumed == 0 {
                     throw inputExhausted ? KaitoError.truncated : KaitoError.malformed("LZFSE stream made no progress")
                 }
 

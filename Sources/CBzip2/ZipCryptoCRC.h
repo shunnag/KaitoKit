@@ -9,7 +9,9 @@
 #include <stddef.h>
 #include <sys/sysctl.h>
 
-static inline int kk_zipcrypto_has_crc32(void) {
+// CPU gate: Armv8 CRC32 instructions (IEEE CRC-32 and CRC-32C). Zero on x86-64,
+// whose SSE4.2 gate is kk_crc32c_supported in CRC32C.h.
+static inline int kk_cpu_has_crc32(void) {
 #if defined(__aarch64__)
     int supported = 0;
     size_t size = sizeof(supported);
@@ -19,6 +21,7 @@ static inline int kk_zipcrypto_has_crc32(void) {
     return 0;
 #endif
 }
+static inline int kk_zipcrypto_has_crc32(void) { return kk_cpu_has_crc32(); } // Former name.
 
 #if defined(__aarch64__)
 #include <arm_acle.h>

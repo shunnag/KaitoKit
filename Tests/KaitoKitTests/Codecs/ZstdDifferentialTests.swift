@@ -12,26 +12,18 @@ extension ZstdTuning {
 }
 
 final class ZstdDifferentialTests: XCTestCase {
-    // ExternalTool.zstd に寄せると KAITO_ZSTD と KAITO_REQUIRE_ZSTD を読み、CI では skip が失敗に変わる。その方針が決まるまで PATH だけを探して skip する。
+    // 場所だけ ExternalTool.zstd と共通にする。require() にすると KAITO_REQUIRE_ZSTD=1 の CI で skip が失敗に変わる。
+    // その方針が決まるまで、無ければ必ず skip する。
     private func tool() throws -> String {
-        let paths = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
-            + ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
-        guard let path = paths.map({ $0 + "/zstd" }).first(where: {
-            FileManager.default.isExecutableFile(atPath: $0)
-        }) else { throw XCTSkip("zstd CLI がありません") }
+        guard let path = ExternalTool.zstd.resolvedPath,
+              FileManager.default.isExecutableFile(atPath: path) else { throw XCTSkip("zstd CLI がありません") }
         return path
     }
 
     private func decode(_ encoded: Data, chunk: Int = 65_536, tuning: ZstdTuning = .default) throws -> Data {
         let limits = ReadLimits(maxEntrySize: 8 << 20, maxDictionarySize: 128 << 20)
         let decoder = try ZstdDecompressor(source: DataByteSource(encoded), limits: limits, tuning: tuning)
-        var buffer = [UInt8](repeating: 0, count: chunk)
-        var result = Data()
-        while true {
-            let count = try buffer.withUnsafeMutableBytes { try decoder.read(into: $0) }
-            if count == 0 { return result }
-            result.append(contentsOf: buffer.prefix(count))
-        }
+        return try drain(decoder, bufferSize: chunk, until: .zeroRead)
     }
 
     private func randomBytes(_ count: Int) -> Data {

@@ -226,6 +226,21 @@ struct SevenZipHeaderCursor {
         offset += count
     }
 
+    /// 現在位置から 2 byte ずつ見て、値が 0 の UTF-16 unit までの byte 数を返す。位置は動かさない。
+    /// 範囲内に無ければ、2 byte 単位で読める全体の長さと `terminated == false`。
+    func utf16UnitsBeforeTerminator() -> (byteCount: Int, terminated: Bool) {
+        let limit = remaining & ~1
+        return bytes.withUnsafeBufferPointer { storage in
+            // offset + limit <= upperBound <= bytes.count。
+            var length = 0
+            while length < limit {
+                if storage[offset + length] | storage[offset + length + 1] == 0 { return (length, true) }
+                length += 2
+            }
+            return (limit, false)
+        }
+    }
+
     mutating func readBitVector(count: Int) throws -> [Bool] {
         guard count >= 0 else { throw KaitoError.malformed("negative 7z bit-vector size") }
         let byteCount = (count + 7) / 8

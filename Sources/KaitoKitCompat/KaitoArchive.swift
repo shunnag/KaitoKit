@@ -174,8 +174,8 @@ public final class KaitoArchive {
         guard entry.kind == .directory else { return entry.name }
 
         var name = entry.name
-        while name.last == "/" || name.last == "\\" {
-            name.removeLast()
+        while let last = name.utf8.last, last == 0x2F || last == 0x5C {
+            name.unicodeScalars.removeLast()
         }
         return name
     }

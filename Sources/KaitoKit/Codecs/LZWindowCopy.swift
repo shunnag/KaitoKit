@@ -1,7 +1,11 @@
 import Darwin
 
 /// Copies a previously validated LZ match into the caller buffer and the
-/// power-of-two history window for the Deflate64 token loop.
+/// power-of-two history window.
+///
+/// Test and baseline support: no decoder in Sources calls it. LZWindowCopyTests,
+/// LHAStaticHuffmanDecoderTests and the frozen R3BaselineRAR29Decoder do; the
+/// decoders use `copyLZMatch` per match and `appendLZHistory` per output batch.
 ///
 /// Token decoders validate the distance, remaining length, and output bounds
 /// before entering their symbol loops. Keeping those checks at the token

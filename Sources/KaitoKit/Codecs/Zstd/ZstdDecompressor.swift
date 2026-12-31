@@ -1,5 +1,58 @@
 import Foundation
 
+/// 全 frame の枠を一度歩いた結果。合計サイズと並列の単位の両方をここから作る。block の実体は展開しない。
+struct ZstdFrameIndex: Sendable {
+    struct Frame: Sendable {
+        let offset: UInt64
+        let compressedSize: UInt64
+        let contentSize: UInt64
+        let retainedWindowSize: Int
+    }
+
+    /// 並列に復号できる frame の列。サイズを宣言しない frame があるか、記録数の上限を超えるなら nil。
+    let frames: [Frame]?
+    /// 宣言サイズの合計。宣言しない frame があれば nil。
+    let contentSize: UInt64?
+
+    /// `stopsWhenSerial` なら、並列にできないと分かった frame で走査をやめる。合計も求まらない。
+    init(source: any ByteSource, limits: ReadLimits, stopsWhenSerial: Bool = false) throws {
+        let input = try ZstdInput(source: source, offset: 0, size: source.length)
+        guard input.remaining > 0 else { throw KaitoError.truncated }
+        var frames: [Frame]? = []
+        var total: UInt64 = 0
+        var known = true
+        while input.remaining > 0 {
+            let offset = input.position
+            let magic = try input.integer(4)
+            if ZstdFrameHeader.isSkippable(magic) {
+                try input.skip(input.integer(4))
+                continue
+            }
+            guard magic == ZstdFrameHeader.magic else { throw KaitoError.malformed("zstd frame magic") }
+            let header = try ZstdFrameHeader(input: input, limits: limits)
+            if header.contentSize == nil || (frames?.count ?? 0) >= limits.maxMetadataRecordCount { frames = nil }
+            if stopsWhenSerial, frames == nil { known = false; break }
+            if let size = header.contentSize {
+                total = try Checked.add(total, size)
+                try Checked.size(total, limit: limits.maxEntrySize)
+            } else { known = false }
+            var last = false
+            while !last {
+                let block = try header.blockHeader(input)
+                try input.skip(UInt64(block.type == .rle ? 1 : block.size))
+                last = block.last
+            }
+            if header.checksum { try input.skip(4) }
+            if let size = header.contentSize {
+                frames?.append(Frame(offset: offset, compressedSize: input.position - offset, contentSize: size,
+                                     retainedWindowSize: header.retainedWindowSize))
+            }
+        }
+        self.frames = frames
+        contentSize = known ? total : nil
+    }
+}
+
 // 指定範囲をブロック単位で読み、独立したフレームを連続出力として公開する。
 final class ZstdDecompressor: Decompressor {
     private let input: ZstdInput
@@ -73,10 +126,11 @@ final class ZstdDecompressor: Decompressor {
         }
     }
 
+    /// `index` は同じ source と上限で求めたもの。無ければここで走査する。
     static func parallel(source: any ByteSource, limits: ReadLimits, workers: Int,
-                         expectedSize: UInt64? = nil) throws -> any Decompressor {
+                         expectedSize: UInt64? = nil, index: ZstdFrameIndex? = nil) throws -> any Decompressor {
         if let expectedSize { try Checked.size(expectedSize, limit: limits.maxEntrySize) }
-        if workers > 1, let units = try? parallelUnits(source: source, limits: limits),
+        if workers > 1, let units = try? parallelUnits(source: source, limits: limits, index: index),
            expectedSize == nil || units.reduce(UInt64(0), { $0 + UInt64($1.outputSize) }) == expectedSize,
            let decoder = ParallelIndependentDecompressor(units: units, limits: limits, workers: workers) {
             return decoder
@@ -85,65 +139,20 @@ final class ZstdDecompressor: Decompressor {
         return try ZstdDecompressor(source: source, expectedSize: expectedSize, limits: limits)
     }
 
-    static func parallelUnits(source: any ByteSource, limits: ReadLimits) throws -> [ParallelIndependentDecompressor.Unit]? {
-        let input = try ZstdInput(source: source, offset: 0, size: source.length)
-        var units: [ParallelIndependentDecompressor.Unit] = []
-        var total: UInt64 = 0
-        while input.remaining > 0 {
-            let offset = input.position
-            let magic = try input.integer(4)
-            if ZstdFrameHeader.isSkippable(magic) {
-                try input.skip(input.integer(4))
-                continue
-            }
-            guard magic == ZstdFrameHeader.magic else { throw KaitoError.malformed("zstd frame magic") }
-            let header = try ZstdFrameHeader(input: input, limits: limits)
-            guard let size = header.contentSize, units.count < limits.maxMetadataRecordCount else { return nil }
-            total = try Checked.add(total, size)
-            try Checked.size(total, limit: limits.maxEntrySize)
-            var last = false
-            while !last {
-                let block = try header.blockHeader(input)
-                try input.skip(UInt64(block.type == .rle ? 1 : block.size))
-                last = block.last
-            }
-            if header.checksum { try input.skip(4) }
-            let compressedSize = input.position - offset
+    static func parallelUnits(source: any ByteSource, limits: ReadLimits,
+                              index: ZstdFrameIndex? = nil) throws -> [ParallelIndependentDecompressor.Unit]? {
+        let index = try index ?? ZstdFrameIndex(source: source, limits: limits, stopsWhenSerial: true)
+        return try index.frames?.map { frame in
             // prepareBlock の倍増上限（再確保時は旧 buffer も生存）+ scratch / entropy tables / 先読み。
-            let scratch = try Checked.add(Checked.mul(UInt64(header.retainedWindowSize), 4), 1_048_576)
-            units.append(try .init(outputSize: size, scratchBytes: scratch) {
-                try ZstdDecompressor(source: source, offset: offset, compressedSize: compressedSize, limits: limits)
-            })
+            let scratch = try Checked.add(Checked.mul(UInt64(frame.retainedWindowSize), 4), 1_048_576)
+            return try .init(outputSize: frame.contentSize, scratchBytes: scratch) {
+                try ZstdDecompressor(source: source, offset: frame.offset, compressedSize: frame.compressedSize, limits: limits)
+            }
         }
-        return units
     }
 
     // ブロックの実体を展開せず、全フレームの宣言サイズと構造を確認する。
     static func contentSize(source: any ByteSource, limits: ReadLimits) throws -> UInt64? {
-        let input = try ZstdInput(source: source, offset: 0, size: source.length)
-        guard input.remaining > 0 else { throw KaitoError.truncated }
-        var total: UInt64 = 0
-        var known = true
-        while input.remaining > 0 {
-            let magic = try input.integer(4)
-            if ZstdFrameHeader.isSkippable(magic) {
-                try input.skip(input.integer(4))
-                continue
-            }
-            guard magic == ZstdFrameHeader.magic else { throw KaitoError.malformed("zstd frame magic") }
-            let header = try ZstdFrameHeader(input: input, limits: limits)
-            if let size = header.contentSize {
-                total = try Checked.add(total, size)
-                try Checked.size(total, limit: limits.maxEntrySize)
-            } else { known = false }
-            var last = false
-            while !last {
-                let block = try header.blockHeader(input)
-                try input.skip(UInt64(block.type == .rle ? 1 : block.size))
-                last = block.last
-            }
-            if header.checksum { try input.skip(4) }
-        }
-        return known ? total : nil
+        try ZstdFrameIndex(source: source, limits: limits).contentSize
     }
 }

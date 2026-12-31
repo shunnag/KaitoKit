@@ -44,7 +44,7 @@ final class ZipScaleProbeSource: ByteSource {
     }
     func reset() { state.withLock { $0 = Counts() } }
     static func corpus() throws -> URL {
-        guard let path = ProcessInfo.processInfo.environment["KAITOKIT_ZIP_SCALE_PROBE"] else { throw XCTSkip("set KAITOKIT_ZIP_SCALE_PROBE to a 500k ZIP") }
+        guard let path = TestEnvironment.value("KAITOKIT_ZIP_SCALE_PROBE") else { throw XCTSkip("set KAITOKIT_ZIP_SCALE_PROBE to a 500k ZIP") }
         return URL(fileURLWithPath: path)
     }
     static func milliseconds(_ duration: Duration) -> Double {

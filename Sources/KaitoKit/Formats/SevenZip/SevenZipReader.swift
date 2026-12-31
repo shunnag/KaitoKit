@@ -29,7 +29,7 @@ final class SevenZipReader: FormatReader {
     private let decodeThreads: Int
     private let maximumAESCyclesPower: UInt8
     private let streams: SevenZipStreamsInfo?
-    private let packedRanges: [[Int: SevenZipPackRange]]
+    private let packedRanges: [SevenZipPackRanges]
     private let records: [Record]
     private let editState: SevenZipEditState?
     private let keyCache: SevenZipAESKeyCache
@@ -37,7 +37,8 @@ final class SevenZipReader: FormatReader {
     let entryKDFBudget: KDFWorkBudget
     private let packedStreamVerifier: SevenZipPackedStreamVerifier
     private var coordinators: [Int: SevenZipFolderCoordinator] = [:]
-    private var resetIndexCaches: [Int: SevenZipLZMA2ResetIndexCache] = [:]
+    private let discardBuffer = SevenZipDiscardBuffer()
+    private var resetIndexCaches: [Int: LZMA2ResetIndexCache] = [:]
     private var password: String?
 
     // 非 solid folder の先行復号。順方向の読み（直前より後ろの entry）を観測してから始め、
@@ -62,6 +63,9 @@ final class SevenZipReader: FormatReader {
     var hasRetainedDecoderState: Bool {
         coordinators.values.contains { $0.hasRetainedDecoderState }
     }
+
+    // Test hook: 開き直しをまたいで reset index を残している folder。
+    var foldersWithResetIndex: Set<Int> { Set(resetIndexCaches.keys) }
 
     // Test hook: 先行復号の利用状況。prefetcher が作られていなければ nil。
     var prefetchStatistics: (batches: Int, servedFolders: Int, heldBytes: Int)? {
@@ -101,7 +105,7 @@ final class SevenZipReader: FormatReader {
         let decodedHeader = try decoder.decodeNextHeader(nextHeader.bytes)
         let header = try decoder.parseHeader(decodedHeader)
 
-        let ranges: [[Int: SevenZipPackRange]]
+        let ranges: [SevenZipPackRanges]
         if let streams = header.streams {
             ranges = try SevenZipFolderLayout.ranges(
                 for: streams,
@@ -132,7 +136,7 @@ final class SevenZipReader: FormatReader {
     }
 
     private init(source: any ByteSource, options: ReaderOptions, entries: [ArchiveEntry],
-                 streams: SevenZipStreamsInfo?, packedRanges: [[Int: SevenZipPackRange]], records: [Record],
+                 streams: SevenZipStreamsInfo?, packedRanges: [SevenZipPackRanges], records: [Record],
                  editState: SevenZipEditState?, openedWithCredentials: Bool) {
         self.openedWithCredentials = openedWithCredentials
         self.solidHistoryBudget = options.solidHistoryBudget
@@ -169,6 +173,8 @@ final class SevenZipReader: FormatReader {
         editState?.snapshot(streams: streams)
     }
 
+    var editingHeader: SevenZipEditHeader? { editState?.header }
+
     func decryptedPackedStream(folder index: Int, packedInput: Int) throws -> EntryStream {
         guard let streams, streams.folders.indices.contains(index) else {
             throw KaitoError.notFound("7z folder \(index)")
@@ -195,13 +201,6 @@ final class SevenZipReader: FormatReader {
             guard let streams, streams.folders.indices.contains(index) else { return false }
             return !streams.folders[index].coders.contains { SevenZipMethod.kind(for: $0.methodID) == .aes }
         }
-    }
-
-    private func resetIndexCache(for folderIndex: Int) -> SevenZipLZMA2ResetIndexCache {
-        if let cached = resetIndexCaches[folderIndex] { return cached }
-        let cache = SevenZipLZMA2ResetIndexCache()
-        resetIndexCaches[folderIndex] = cache
-        return cache
     }
 
     func stream(for entry: ArchiveEntry, limits: ReadLimits) throws -> EntryStream {
@@ -282,13 +281,14 @@ final class SevenZipReader: FormatReader {
                 maximumAESCyclesPower: maximumAESCyclesPower,
                 packedStreamVerifier: packedStreamVerifier,
                 workers: decodeThreads,
-                resetIndexCache: resetIndexCache(for: substream.folderIndex),
+                resetIndexCache: resetIndexCaches[substream.folderIndex] ?? LZMA2ResetIndexCache(),
                 avoidsHeaderScans: avoidsHeaderScans,
                 entryKDFBudget: entryKDFBudget
             )
+            if factory.usesResetIndex { resetIndexCaches[substream.folderIndex] = factory.resetIndexCache }
             let history = solidHistoryBudget != nil && folderHasMultipleSubstreams && password == nil && allowsSolidHistory
                 ? SolidOutputHistory(budget: solidHistoryBudget, maximumSize: limits.maxInMemorySize, usefulBytes: factory.finalSize) : nil
-            coordinator = SevenZipFolderCoordinator(factory: factory, history: history)
+            coordinator = SevenZipFolderCoordinator(factory: factory, history: history, discardBuffer: discardBuffer)
             if folderHasMultipleSubstreams {
                 coordinators[substream.folderIndex] = coordinator
             }
@@ -420,7 +420,7 @@ final class SevenZipReader: FormatReader {
 
     /// folder の coder 列が出力以外に使う memory の見積り。見積もれない coder（zstd・AES・未対応）は nil。
     private static func prefetchScratchEstimate(
-        folder: SevenZipFolder, packedRanges: [Int: SevenZipPackRange]
+        folder: SevenZipFolder, packedRanges: SevenZipPackRanges
     ) -> UInt64? {
         var total: UInt64 = 0
         var hasCompression = false
@@ -477,7 +477,7 @@ final class SevenZipReader: FormatReader {
     private static func makeEntries(
         files: [SevenZipFileMetadata],
         streams: SevenZipStreamsInfo?,
-        packedRanges: [[Int: SevenZipPackRange]],
+        packedRanges: [SevenZipPackRanges],
         limits: ReadLimits,
         metadataBudget: SevenZipMetadataBudget
     ) throws -> (entries: [ArchiveEntry], records: [Record]) {
@@ -487,10 +487,10 @@ final class SevenZipReader: FormatReader {
             throw KaitoError.malformed("7z file and substream counts differ")
         }
 
-        var folderSubstreamCounts: [Int: Int] = [:]
+        var folderSubstreamCounts = [Int](repeating: 0, count: streams?.folders.count ?? 0)
         for (index, stream) in substreams.enumerated() {
             try checkCancellation(every: index)
-            folderSubstreamCounts[stream.folderIndex, default: 0] += 1
+            folderSubstreamCounts[stream.folderIndex] += 1
         }
         var folderPackedSizes: [UInt64] = []
         if let streams {
@@ -516,31 +516,46 @@ final class SevenZipReader: FormatReader {
         )
         entries.reserveCapacity(files.count)
         records.reserveCapacity(files.count)
+        // substream は folder の順に並ぶので、直前の folder の値を持てば folder ごとに一度だけ求まる。
+        var folderSummary: (index: Int, isEncrypted: Bool, method: String)?
         var streamIndex = 0
-        var specificCache = FormatSpecificCache()
+        var specificCache = BoundedFIFOCache<FormatSpecificKey, [String: String]>()
+        var pathSplitter = PathComponentSplitter()
 
         for (index, file) in files.enumerated() {
             try checkCancellation(every: index)
             let substream: SevenZipSubstream?
-            let folder: SevenZipFolder?
+            let encrypted: Bool
+            let method: String
             if file.hasStream {
                 guard streamIndex < substreams.count, let streams else {
                     throw KaitoError.malformed("missing 7z file substream")
                 }
-                substream = substreams[streamIndex]
-                folder = streams.folders[substreams[streamIndex].folderIndex]
+                let current = substreams[streamIndex]
+                let summary: (index: Int, isEncrypted: Bool, method: String)
+                if let folderSummary, folderSummary.index == current.folderIndex {
+                    summary = folderSummary
+                } else {
+                    let coders = streams.folders[current.folderIndex].coders
+                    summary = (current.folderIndex,
+                               coders.contains { SevenZipMethod.kind(for: $0.methodID) == .aes },
+                               SevenZipMethod.description(for: coders))
+                    folderSummary = summary
+                }
+                substream = current
+                encrypted = summary.isEncrypted
+                method = summary.method
                 streamIndex += 1
             } else {
                 substream = nil
-                folder = nil
+                encrypted = false
+                method = "Copy"
             }
             let size = substream?.size ?? 0
             try Checked.size(size, limit: limits.maxEntrySize)
 
             let (kind, unixMode) = classify(file: file)
-            let components = file.name
-                .utf8.split(separator: 0x2F, omittingEmptySubsequences: true)
-                .map { String(decoding: $0, as: UTF8.self) }
+            let components = pathSplitter.split(file.name)
             guard !components.isEmpty else {
                 throw KaitoError.malformed("7z entry has an empty path")
             }
@@ -548,10 +563,6 @@ final class SevenZipReader: FormatReader {
                 throw KaitoError.limitExceeded("7z path component count")
             }
 
-            let encrypted = folder?.coders.contains {
-                SevenZipMethod.kind(for: $0.methodID) == .aes
-            } ?? false
-            let methods = folder?.coders.map(SevenZipMethod.description(for:)) ?? ["Copy"]
             let specific = formatSpecific(for: file, kind: kind, isEncrypted: encrypted, cache: &specificCache)
 
             var entryMetadata = try Checked.add(
@@ -572,8 +583,7 @@ final class SevenZipReader: FormatReader {
 
             let compressedSize = substream.map { folderPackedSizes[$0.folderIndex] }
             let solidGroup: Int
-            if let substream,
-               folderSubstreamCounts[substream.folderIndex, default: 0] > 1 {
+            if let substream, folderSubstreamCounts[substream.folderIndex] > 1 {
                 solidGroup = substream.folderIndex
             } else {
                 solidGroup = -1
@@ -595,7 +605,7 @@ final class SevenZipReader: FormatReader {
                 isEncrypted: encrypted,
                 solidGroup: solidGroup,
                 crc32: substream?.digest.value,
-                methodDescription: methods.joined(separator: "+"),
+                methodDescription: method,
                 formatSpecific: specific
             ))
             records.append(Record(substream: substream, isEncrypted: encrypted))
@@ -636,48 +646,28 @@ final class SevenZipReader: FormatReader {
         let symlink: Bool
     }
 
-    /// Bounded per-parse FIFO, matching ZIP's COW dictionary sharing.
-    private struct FormatSpecificCache {
-        private var slots: [(key: FormatSpecificKey, value: [String: String])] = []
-        private var nextReplacement = 0
-        init() { slots.reserveCapacity(8) }
-        func value(for key: FormatSpecificKey) -> [String: String]? {
-            slots.first(where: { $0.key == key })?.value
-        }
-        mutating func insert(_ value: [String: String], for key: FormatSpecificKey) {
-            if slots.count < 8 { slots.append((key, value)) }
-            else {
-                slots[nextReplacement] = (key, value)
-                nextReplacement = (nextReplacement + 1) % 8
-            }
-        }
-    }
-
     /// `ArchiveEntry.formatSpecific` に載せる 7z 固有の値。
     private static func formatSpecific(
         for file: SevenZipFileMetadata,
         kind: EntryKind,
         isEncrypted: Bool,
-        cache: inout FormatSpecificCache
+        cache: inout BoundedFIFOCache<FormatSpecificKey, [String: String]>
     ) -> [String: String] {
         let key = FormatSpecificKey(encrypted: isEncrypted, anti: file.isAnti,
                                     emptyFile: file.isEmptyFile, hasStream: file.hasStream,
                                     attributes: file.windowsAttributes, symlink: kind == .symlink)
-        var specific: [String: String]
-        if let cached = cache.value(for: key) {
-            specific = cached
-        } else {
-            specific = [
+        var specific = cache.value(for: key) {
+            var shared = [
                 "encryption": isEncrypted ? "7zAES-256" : "none",
                 "anti": file.isAnti ? "true" : "false",
                 "emptyFile": file.isEmptyFile ? "true" : "false",
                 "emptyStream": file.hasStream ? "false" : "true"
             ]
             if let attributes = file.windowsAttributes {
-                specific["windowsAttributes"] = hexadecimalAttributes(attributes)
+                shared["windowsAttributes"] = HexEncoding.lowercase(attributes, minimumWidth: 8, prefixed: true)
             }
-            if kind == .symlink { specific["linkTargetStoredAsData"] = "true" }
-            cache.insert(specific, for: key)
+            if kind == .symlink { shared["linkTargetStoredAsData"] = "true" }
+            return shared
         }
         if let startPosition = file.startPosition {
             specific["startPosition"] = String(startPosition)
@@ -689,17 +679,5 @@ final class SevenZipReader: FormatReader {
             specific["accessTime"] = String(accessTime.timeIntervalSince1970)
         }
         return specific
-    }
-
-    /// `String(format: "0x%08x", value)` と同じ表記（小文字、8 桁）。entry 数万件の open で
-    /// Foundation の format 解析を繰り返さない。
-    private static func hexadecimalAttributes(_ value: UInt32) -> String {
-        let digits: [UInt8] = Array("0123456789abcdef".utf8)
-        var bytes: [UInt8] = [0x30, 0x78]
-        bytes.reserveCapacity(10)
-        for shift in stride(from: 28, through: 0, by: -4) {
-            bytes.append(digits[Int((value >> UInt32(shift)) & 0xF)])
-        }
-        return String(decoding: bytes, as: UTF8.self)
     }
 }

@@ -292,7 +292,8 @@ decoder を一つだけ動かす場合の時間、CPU 時間、命令数、最�
 
 ## 確かめていないこと
 
-- macOS 26、Intel、iOS での実行と、network volume、実際の NAS での時間。
+- macOS 26 と Intel での時間。test は、macOS 26 の Apple Silicon では CI で全 2,757 件（省略 162）が通り、Intel では main への merge 後の CI で検査する。
+- iOS での実行と、network volume、実際の NAS での時間。
 - アプリからの通しの展開時間。
 - 今回一覧を共有するようにした形式で、開いた後に切り詰めた file と、内容だけを書き換えた file を読んだときの結果。
   `reopen()` は source を読まないので、切り詰めはその範囲を読むまで現れず、書き換えは検出されないことがある。

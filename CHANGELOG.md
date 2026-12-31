@@ -4,7 +4,7 @@
 [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に、
 バージョニングは [Semantic Versioning](https://semver.org/lang/ja/) に従う。
 
-## [Unreleased]
+## [0.28.0] - 2026-12-31
 
 書庫を開く処理、開き直し、小さい file の多い書庫の復号を短くし、壊れた入力と名前の区切りの扱いを直した。対応形式、ビルド要件、実行環境は 0.27.0 と同じ。数値は Mac mini（M4）で変更ごとに直前の版と比べたもので、全体を 0.27.0 と通しで比べた値ではない。条件、遅くなる入力、取り消した変更は [検証記録](Documentation/verification/2026-12-30-refactoring.md) にまとめた。
 
